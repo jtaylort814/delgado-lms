@@ -1,0 +1,44 @@
+import { resolve } from "node:path";
+import "dotenv/config";
+
+const isProduction = process.env.NODE_ENV === "production";
+
+export const config = {
+  port: Number(process.env.PORT || 8000),
+  host: process.env.HOST || (isProduction ? "0.0.0.0" : "127.0.0.1"),
+  databaseUrl: process.env.DATABASE_URL || "",
+  authMode: process.env.AUTH_MODE || (isProduction ? "cognito" : "local"),
+  sessionSecret: process.env.SESSION_SECRET || (isProduction ? "" : "local-only-session-signing-key-change-me"),
+  sessionCookie: "delgado_session",
+  localAdminEmail: process.env.LOCAL_ADMIN_EMAIL || "admin@delgado.local",
+  localAdminPassword: process.env.LOCAL_ADMIN_PASSWORD || "local-only-change-me",
+  localDriverEmail: process.env.LOCAL_DRIVER_EMAIL || "driver@delgado.local",
+  localDriverPassword: process.env.LOCAL_DRIVER_PASSWORD || "local-only-change-me",
+  localDriverId: process.env.LOCAL_DRIVER_ID || "DRV-LOCAL",
+  cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
+  cognitoClientId: process.env.COGNITO_CLIENT_ID || "",
+  cognitoClientSecret: process.env.COGNITO_CLIENT_SECRET || "",
+  cognitoDomain: process.env.COGNITO_DOMAIN || "",
+  cognitoRedirectUri: process.env.COGNITO_REDIRECT_URI || "",
+  s3Bucket: process.env.S3_BUCKET || "",
+  awsRegion: process.env.AWS_REGION || "us-east-1",
+  localStoragePath: resolve(process.env.LOCAL_STORAGE_PATH || "./data/uploads"),
+  staticPath: resolve(process.env.STATIC_PATH || "./_site")
+};
+
+export function validateConfig() {
+  if (!config.databaseUrl) throw new Error("DATABASE_URL is required.");
+  if (config.authMode === "local") {
+    if (process.env.NODE_ENV === "production") throw new Error("Local authentication is disabled in production.");
+    return;
+  }
+  if (config.authMode !== "cognito") throw new Error("AUTH_MODE must be 'local' or 'cognito'.");
+  for (const [name, value] of Object.entries({
+    COGNITO_USER_POOL_ID: config.cognitoUserPoolId,
+    COGNITO_CLIENT_ID: config.cognitoClientId,
+    COGNITO_DOMAIN: config.cognitoDomain,
+    COGNITO_REDIRECT_URI: config.cognitoRedirectUri
+  })) {
+    if (!value) throw new Error(`${name} is required when AUTH_MODE=cognito.`);
+  }
+}

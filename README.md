@@ -1,8 +1,8 @@
 # Delgado Logistics LMS
 
-A browser-based fleet safety training prototype with a managed course library, mixed-media content, resumable progress, assessment controls, recurring assignments, remedial training, reports, and downloadable completion certificates.
+A responsive fleet-safety training prototype with a managed course library, mixed-media content, resumable progress, assignments, reports, certificates, and an authenticated Question Bank and Test Builder backend.
 
-## Run locally
+## Run the browser-local prototype
 
 Requirements: Node.js 20+ and npm.
 
@@ -11,37 +11,57 @@ npm install
 npm start
 ```
 
-Open `http://localhost:8000`. The application is also available through the GitHub Actions Pages workflow.
+Open `http://localhost:8000`. The existing GitHub Pages workflow continues to build and publish this static prototype.
 
-## Training content management
+The original course library, assignments, driver demo switch, reports, and certificates remain browser-local: course metadata and progress use localStorage; uploaded content uses IndexedDB. This demo mode is not authenticated and is not suitable for real employee records.
 
-Administrators can create courses containing:
+### Existing training features
 
-- Required or optional lesson text
-- Multiple PDF documents rendered with PDF.js
-- Multiple `.pptx` presentations rendered locally from slide text and embedded images
-- Multiple `.mp4` narrated presentations with playback progress
-- Multiple-choice assessments with configurable pass scores and attempt limits
+Administrators can create courses with required or optional lesson text, PDF documents, PPTX presentations, MP4 narrated presentations, and configurable multiple-choice assessments. Course content can be reordered, appended, or removed, and drivers can resume progress after reloads. Required content must be completed before the course assessment unlocks.
 
-Administrators can edit existing courses to append files individually or in batches, remove individual files, change whether each file is mandatory, and reorder training content. The course library displays each attached filename and file type. Course metadata and file sequence persist in localStorage; uploaded file data persists in IndexedDB across page reloads and browser restarts.
+Administrators can assign courses to fictional drivers with due dates, expiration dates, monthly/quarterly/annual recurrence, passing scores, and attempt limits. The prototype tracks completion and remedial history, exports a CSV register, and provides printable HTML completion certificates. Failed assessments can create remedial assignments; passing recurring assignments can schedule the next occurrence.
 
-Uploaded files are stored in browser IndexedDB. Course metadata and progress are stored in localStorage. Drivers can resume where they stopped, and required PDF, PPTX, video, and text content must be completed before an assessment unlocks. PDF and PPTX navigation is sequential; video seeking ahead is prevented.
+## Run the authenticated backend locally
 
-The PPTX viewer is intentionally a browser-native, content-preserving preview rather than a PowerPoint fidelity renderer. Complex layouts, animations, embedded fonts, and embedded media may display differently.
+The backend runs locally with PostgreSQL, local-only demo sign-in, and local file storage. It needs no AWS account or paid services.
 
-## Assignments and records
+```sh
+cp .env.example .env
+npm run db:up
+npm run start:backend
+```
 
-Administrators can:
+Open `http://127.0.0.1:8000`. Local credentials:
 
-- Assign a course to a fictional driver
-- Set due and expiration dates
-- Establish monthly, quarterly, or annual recurrence
-- Preview courses before assignment
-- Set minimum passing scores and maximum attempts
-- Review completion, score, attempt, and remedial history
-- Export the training register as CSV
+- Administrator: `admin@delgado.local` / `local-only-change-me`
+- Driver: `driver@delgado.local` / `local-only-change-me`
 
-Failed assessments automatically create a remedial assignment when the configured attempt limit is reached. Passing a recurring assignment schedules the next occurrence. Completion certificates are downloadable as self-contained HTML and printable.
+These are development-only credentials; change them in `.env` before sharing a local environment. `npm run db:down` stops PostgreSQL and preserves its local Docker volume.
+
+### Question Bank and Test Builder
+
+The authenticated administrator dashboard can create, edit, duplicate, archive, restore, and delete multiple-choice and true/false questions; organize them into named banks by course and category; filter and search them; and import CSV files. Tests can draw configured counts from multiple banks, randomize question and answer order, set passing scores, time limits, and attempt limits, preview, and publish.
+
+The API selects each attempt on the server, returns no answer keys to drivers, checks time and attempt limits, and grades submissions server-side. PostgreSQL stores test settings and immutable question, answer-key, and scoring snapshots for attempts, so later edits or deletion do not rewrite completed records. Publishing is rejected if the selected banks do not contain enough active questions of each requested type.
+
+CSV headers:
+
+```csv
+question,type,option_a,option_b,option_c,option_d,correct_answer,explanation
+```
+
+`type` is `multiple-choice` or `true-false`. For multiple choice, `correct_answer` is a letter (`A`–`F`), option number (`1`–`6`), or exact option text. For true/false, use `True` or `False`. True/false questions use the standard `True` and `False` options.
+
+## AWS deployment configuration
+
+No AWS resources are provisioned or deployed by this branch. The backend is designed to run as a Node service alongside PostgreSQL (for example, on ECS with RDS), with:
+
+- PostgreSQL via `DATABASE_URL`; set `PG_SSL=true` for a TLS connection.
+- Cognito Hosted UI authorization-code sign-in with PKCE. Set `AUTH_MODE=cognito`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN`, and `COGNITO_REDIRECT_URI`. The optional app-client secret stays server-side. Local password sign-in is disabled in production.
+- Cognito users explicitly allow-listed in PostgreSQL. After applying the database schema, grant a user with `npm run provision:cognito-user -- <email> <admin|driver> <cognito-sub> [driver-id]`.
+- An object-store adapter that uses local disk by default and Amazon S3 when `S3_BUCKET` and `AWS_REGION` are configured. S3 access uses the AWS SDK credential chain and server-side encryption; use a least-privilege task role in AWS.
+
+The static GitHub Pages deployment does not host this API. To enable authenticated Question Bank and Test Builder workflows, deploy the Node backend and static assets together on a same-origin HTTPS host, configure the database and Cognito, and provision authorized users. Existing course editing, course assignments, course progress, and course-file uploads are still the browser-local prototype and have not been migrated to PostgreSQL/S3 by this change.
 
 ## Tests
 
@@ -51,22 +71,8 @@ npm run test:unit
 npm run test:e2e
 ```
 
-The unit suite validates course, assignment, progress, scoring, recurrence, remedial, persistence, and CSV behavior. The Playwright suite launches real Chromium and verifies PDF, PPTX, and MP4 uploads, preview playback, assessment gating, resume-after-reload, completion, and certificate download.
+Backend API tests use PGlite, a local embedded PostgreSQL-compatible test database; they do not require Docker, AWS credentials, or cloud resources. Playwright covers both the preserved prototype and the authenticated administrator/driver test flow.
 
-## Backend and integration boundaries
+## Existing integration boundaries
 
-This static prototype intentionally does not claim to provide production compliance controls.
-
-The following require a backend server, database, or third-party service:
-
-- Legacy `.ppt` conversion to PPTX or PDF
-- Cross-device or cross-browser storage and synchronization
-- Permanent file retention, backup, retention policies, and malware scanning
-- Authentication, authorization, and role security
-- Tamper-resistant audit records and immutable completion evidence
-- Server-side assessment enforcement and trusted completion timestamps
-- Production certificate signatures and certificate verification
-- McLeod and Samsara integrations
-- Company-managed identity, notification, and document-management systems
-
-The browser-local implementation is suitable for demonstrations only. Do not enter real employee data, credentials, company documents, or proprietary training content.
+The prototype still does not provide legacy `.ppt` conversion, cross-device course/assignment synchronization, permanent course-file retention, malware scanning, production certificate signatures, or McLeod and Samsara integrations. The new backend persists its own test-bank, configuration, score, and attempt records; it does not migrate browser-local course records.

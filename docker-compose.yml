@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: delgado_lms
+      POSTGRES_USER: delgado
+      POSTGRES_PASSWORD: local-development-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U delgado -d delgado_lms"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - delgado-postgres:/var/lib/postgresql/data
+
+volumes:
+  delgado-postgres:

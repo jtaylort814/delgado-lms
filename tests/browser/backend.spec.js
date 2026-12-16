@@ -1,0 +1,164 @@
+import { once } from "node:events";
+import { expect, test } from "@playwright/test";
+import { PGlite } from "@electric-sql/pglite";
+import { createApp } from "../../server/app.js";
+import { initializeDatabase } from "../../server/database.js";
+
+let db;
+let server;
+let backendUrl;
+
+async function clickNavigation(page, label) {
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const toggle = page.locator("#nav-toggle");
+  if (await toggle.isVisible()) {
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  } else if (!(await nav.getByRole("button", { name: label }).isVisible())) {
+    await page.locator("#sidebar-brand-toggle").hover();
+  }
+  await nav.getByRole("button", { name: label }).click();
+}
+
+async function signIn(page, email, password) {
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", {
+    name: email.startsWith("driver") ? "Welcome, Driver" : "Training overview"
+  })).toBeVisible();
+}
+
+test.beforeAll(async () => {
+  db = new PGlite();
+  await initializeDatabase(db);
+  server = createApp({ db }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  backendUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+test.afterAll(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await db?.close();
+});
+
+test("authenticated admin builds and publishes tests; drivers receive server-graded attempts", async ({ page }) => {
+  const browserErrors = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  const healthCheck = await fetch(`${backendUrl}/api/health`);
+  expect(healthCheck.ok, `backend should answer at ${backendUrl}`).toBe(true);
+  await page.goto(backendUrl);
+  await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
+  await signIn(page, "admin@delgado.local", "local-only-change-me");
+
+  await clickNavigation(page, "Question bank");
+  await page.getByRole("button", { name: "Create question bank" }).click();
+  await page.getByLabel("Question bank name").fill("Defensive Driving Safety");
+  await page.locator("#bank-course").fill("Defensive Driving");
+  await page.locator("#bank-category").fill("Safety");
+  await page.getByRole("button", { name: "Create question bank" }).last().click();
+  await expect(page.getByText("Question bank created.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add question" }).click();
+  await page.locator("#question-prompt").fill("What should a defensive driver do?");
+  await page.locator("#question-kind").selectOption("multiple-choice");
+  await page.getByLabel("Answer options (one per line; 2–6)").fill("Follow closely\nMaintain following distance\nSpeed up");
+  await page.getByLabel("Correct answer number").fill("2");
+  await page.getByLabel("Answer explanation (optional)").fill("Maintaining space leaves time to respond.");
+  await page.getByRole("button", { name: "Add question" }).last().click();
+  await expect(page.getByText("Question added.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add question" }).click();
+  await page.locator("#question-prompt").fill("Should drivers inspect their surroundings?");
+  await page.locator("#question-kind").selectOption("true-false");
+  await page.getByLabel("Correct answer number").fill("1");
+  await page.getByLabel("Answer explanation (optional)").fill("Check before moving.");
+  await page.getByRole("button", { name: "Add question" }).last().click();
+  await expect(page.getByText("Question added.")).toBeVisible();
+
+  await clickNavigation(page, "Test builder");
+  await page.getByRole("button", { name: "Create test" }).click();
+  await page.getByLabel("Test title").fill("Defensive Driving Check");
+  await page.getByLabel("Description (optional)").fill("A short safety knowledge check.");
+  await page.getByLabel("Multiple-choice questions").fill("1");
+  await page.getByLabel("True/false questions").fill("1");
+  await page.getByLabel("Passing score (%)").fill("70");
+  await page.getByLabel("Time limit in minutes (optional)").fill("5");
+  await page.getByLabel("Maximum attempts").fill("2");
+  await page.getByLabel("Randomize multiple-choice answers").uncheck();
+  await page.locator("#test-form").getByRole("button", { name: "Create test draft" }).click();
+  await expect(page.getByText("Test draft created. Preview it before publishing.")).toBeVisible();
+  const testCard = page.getByRole("article").filter({ hasText: "Defensive Driving Check" });
+  await testCard.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByText("Correct answer · Correct answer")).toHaveCount(0);
+  await expect(page.getByText(/Correct answer/).first()).toBeVisible();
+  await page.getByRole("button", { name: "Publish test" }).click();
+  await expect(page.getByText('"Defensive Driving Check" is published.')).toBeVisible();
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
+  await signIn(page, "driver@delgado.local", "local-only-change-me");
+  await expect(page.getByRole("button", { name: "Question bank" })).toHaveCount(0);
+  await clickNavigation(page, "My tests");
+  await page.getByRole("button", { name: "Start test" }).click();
+  await expect(page.getByRole("heading", { name: "Defensive Driving Check" })).toBeVisible();
+  await expect(page.locator("#main")).not.toContainText("Maintaining space leaves time to respond.");
+  await expect(page.locator("#main")).not.toContainText("Check before moving.");
+  await expect(page.locator("#main")).not.toContainText("Correct answer");
+
+  const multipleChoice = page.locator(".quiz-question").filter({ hasText: "What should a defensive driver do?" });
+  await multipleChoice.getByLabel("Maintain following distance").check();
+  const trueFalse = page.locator(".quiz-question").filter({ hasText: "Should drivers inspect their surroundings?" });
+  await trueFalse.getByLabel("True").check();
+  const firstAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
+  await page.getByRole("button", { name: "Submit test" }).click();
+  await expect(page.getByRole("heading", { name: "Passed" })).toBeVisible();
+  await expect(page.getByText("100%", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Return to my tests" }).click();
+  await expect(page.getByRole("button", { name: "Retake test" })).toBeEnabled();
+  await page.getByRole("button", { name: "Retake test" }).click();
+  const secondAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
+  expect(secondAttemptId).not.toBe(firstAttemptId);
+  await page.locator(".quiz-question").filter({ hasText: "What should a defensive driver do?" }).getByLabel("Follow closely").check();
+  await page.locator(".quiz-question").filter({ hasText: "Should drivers inspect their surroundings?" }).getByLabel("False").check();
+  await page.getByRole("button", { name: "Submit test" }).click();
+  await expect(page.getByRole("heading", { name: "Not passed" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Return to my tests" }).click();
+  await expect(page.getByRole("button", { name: "Retake test" })).toBeDisabled();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await signIn(page, "admin@delgado.local", "local-only-change-me");
+  await clickNavigation(page, "Test builder");
+  const savedCard = page.getByRole("article").filter({ hasText: "Defensive Driving Check" });
+  await savedCard.getByRole("button", { name: "Attempts" }).click();
+  await page.getByText("View snapshot").first().click();
+  await expect(page.getByText("What should a defensive driver do?").first()).toBeVisible();
+  await expect(page.getByText("Maintain following distance · Correct").first()).toBeVisible();
+  await expect(page.getByText("Should drivers inspect their surroundings?").first()).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  for (const width of [375, 768]) {
+    await page.setViewportSize({ width, height: width === 768 ? 1024 : 900 });
+    await clickNavigation(page, "Question bank");
+    await expect(page.getByRole("heading", { name: "Question bank" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.getByRole("button", { name: "Add question" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const questionDialog = await dialog.boundingBox();
+    expect(questionDialog).not.toBeNull();
+    expect(questionDialog.x).toBeGreaterThanOrEqual(0);
+    expect(questionDialog.x + questionDialog.width).toBeLessThanOrEqual(width);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await clickNavigation(page, "Test builder");
+    await expect(page.getByRole("heading", { name: "Test builder" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.getByRole("button", { name: "Create test" }).click();
+    await expect(dialog).toBeVisible();
+    const testDialog = await dialog.boundingBox();
+    expect(testDialog).not.toBeNull();
+    expect(testDialog.x).toBeGreaterThanOrEqual(0);
+    expect(testDialog.x + testDialog.width).toBeLessThanOrEqual(width);
+    await page.getByRole("button", { name: "Cancel" }).click();
+  }
+  expect(browserErrors).toEqual([]);
+});

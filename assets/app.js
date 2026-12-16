@@ -20,6 +20,13 @@ import {
   deleteDriver
 } from "./model.js?v=20261216";
 import { clearFiles, deleteFile, getFile, storeFile } from "./storage.js?v=20261216";
+import {
+  apiRequest,
+  configureBackendUi,
+  renderDriverTests,
+  renderQuestionBank,
+  renderTestBuilder
+} from "./backend.js?v=20261217";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
@@ -38,6 +45,9 @@ const shell = document.querySelector(".shell");
 let state = loadState(localStorage);
 let view = "dashboard";
 let selectedRole = "admin";
+let backendMode = false;
+let backendAuthMode = "local";
+let backendUser = null;
 let toastTimer;
 let activeAssignmentId = "";
 let previewCourseId = "";
@@ -84,6 +94,8 @@ const adminViews = [
   ["integrations", "Integrations"]
 ];
 
+configureBackendUi({ main, dialog, toast });
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -129,6 +141,24 @@ function setView(nextView) {
 }
 
 function renderRoleOptions() {
+  if (backendMode) {
+    roleSelect.hidden = true;
+    document.querySelector("#backend-logout").hidden = !backendUser;
+    document.querySelector(".avatar").textContent = backendUser
+      ? backendUser.email.split("@")[0].slice(0, 2).toUpperCase()
+      : "DL";
+    document.querySelector(".workspace").innerHTML = backendUser
+      ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : "Driver")} account`
+      : '<span class="status-dot"></span> Sign-in required';
+    document.querySelector("footer").textContent = backendUser
+      ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
+      : "Delgado Logistics LMS · Sign in required";
+    document.querySelector("#reset").hidden = true;
+    return;
+  }
+  roleSelect.hidden = false;
+  document.querySelector("#backend-logout").hidden = true;
+  document.querySelector("#reset").hidden = false;
   roleSelect.innerHTML = [
     '<option value="admin">Admin demo view</option>',
     ...state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (driver)</option>`)
@@ -137,9 +167,13 @@ function renderRoleOptions() {
 }
 
 function renderNav() {
-  const items = selectedRole === "admin"
-    ? adminViews
-    : [["dashboard", "My training"], ["certificate", "Certificate"]];
+  const items = backendMode
+    ? backendUser?.role === "admin"
+      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"]]
+      : [["dashboard", "My training"], ["my-tests", "My tests"], ["certificate", "Certificate"]]
+    : selectedRole === "admin"
+      ? adminViews
+      : [["dashboard", "My training"], ["certificate", "Certificate"]];
   nav.innerHTML = items.map(([id, label]) =>
     `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}">${label}</button>`
   ).join("");
@@ -329,10 +363,72 @@ function renderCertificate() {
 
 function render() {
   renderRoleOptions();
+  if (backendMode && !backendUser) {
+    nav.innerHTML = "";
+    breadcrumb.textContent = "Sign in";
+    const authError = new URLSearchParams(location.search).get("authError");
+    main.innerHTML = `
+      <div class="auth-panel card">
+        <div class="eyebrow">DELGADO LOGISTICS · SECURE WORKSPACE</div>
+        <h1>Sign in to the Training Center</h1>
+        <p class="lead">${backendAuthMode === "cognito"
+          ? "Use your company account to access training and assessments."
+          : "Use a local development account. No AWS account is required for local development."}</p>
+        ${authError ? `<div class="notice error section">${escapeHtml(authError)}</div>` : ""}
+        ${backendAuthMode === "local" ? `<form id="backend-login-form" class="form-grid section">
+          <div class="field full"><label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="username" required></div>
+          <div class="field full"><label for="login-password">Password</label><input id="login-password" name="password" type="password" autocomplete="current-password" required></div>
+          <div id="login-error" class="field full" aria-live="polite"></div>
+          <div class="actions field full"><button class="btn" type="submit">Sign in</button></div>
+        </form>` : `<a class="btn section" href="/api/auth/cognito/login">Sign in with company account</a>`}
+      </div>`;
+    return;
+  }
+  if (backendMode && backendUser) {
+    selectedRole = backendUser.role === "admin" ? "admin" : backendUser.driverId;
+  }
   renderNav();
-  if (selectedRole !== "admin" && !["dashboard", "certificate"].includes(view)) view = "dashboard";
-  const renderers = { dashboard: renderDashboard, courses: renderCourses, drivers: renderDrivers, assignments: renderAssignments, reports: renderReports, integrations: renderIntegrations, certificate: renderCertificate };
+  if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests"] : [])].includes(view)) view = "dashboard";
+  const renderers = {
+    dashboard: renderDashboard,
+    courses: renderCourses,
+    drivers: renderDrivers,
+    assignments: renderAssignments,
+    reports: renderReports,
+    integrations: renderIntegrations,
+    certificate: renderCertificate,
+    "question-bank": renderQuestionBank,
+    "test-builder": renderTestBuilder,
+    "my-tests": renderDriverTests
+  };
   (renderers[view] || renderDashboard)();
+}
+
+async function initializeBackendMode() {
+  try {
+    const health = await fetch("/api/health", { cache: "no-store" });
+    if (health.status === 404) return;
+    if (!health.ok) throw new Error(`LMS service is unavailable (${health.status}).`);
+    const configuration = await health.json();
+    backendMode = true;
+    backendAuthMode = configuration.authMode;
+    try {
+      const session = await apiRequest("/api/session");
+      backendUser = session.user;
+    } catch (error) {
+      if (!/sign in|session is invalid|expired/i.test(error.message)) throw error;
+      backendUser = null;
+    }
+    render();
+  } catch (error) {
+    if (backendMode) {
+      main.innerHTML = `<div class="notice error">Unable to reach the authenticated LMS service: ${escapeHtml(error.message)}</div>`;
+      return;
+    }
+    if (!(error instanceof TypeError)) {
+      main.innerHTML = `<div class="notice error">Unable to initialize the LMS service: ${escapeHtml(error.message)}</div>`;
+    }
+  }
 }
 
 function openDialog(title, body, wide = false) {
@@ -836,10 +932,17 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #backend-logout, #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     setNavigationOpen(!isCompactNavigation());
+  }
+  if (target?.id === "backend-logout") {
+    apiRequest("/api/auth/logout", { method: "POST" }).then(() => {
+      backendUser = null;
+      view = "dashboard";
+      render();
+    }).catch((error) => notify(`Could not sign out: ${error.message}`));
   }
   if (target?.hasAttribute("data-open")) {
     if (target.dataset.open === "course-form") courseForm();
@@ -950,6 +1053,24 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.matches("#backend-login-form")) {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector('[type="submit"]');
+    button.disabled = true;
+    apiRequest("/api/auth/local", {
+      method: "POST",
+      body: Object.fromEntries(new FormData(form))
+    }).then(({ user }) => {
+      backendUser = user;
+      view = "dashboard";
+      render();
+    }).catch((error) => {
+      document.querySelector("#login-error").innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+      button.disabled = false;
+    });
+    return;
+  }
   if (event.target.matches("#course-form, #driver-form, #assignment-form, #quiz-form")) {
     event.preventDefault();
     handleForm(event.target);
@@ -974,6 +1095,7 @@ document.addEventListener("change", (event) => {
 });
 
 roleSelect.addEventListener("change", () => {
+  if (backendMode) return;
   selectedRole = roleSelect.value;
   view = "dashboard";
   setNavigationOpen(false);
@@ -1013,3 +1135,4 @@ document.querySelector("#reset").addEventListener("click", async () => {
 });
 
 render();
+initializeBackendMode();
