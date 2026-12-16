@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+!.env.example
+_site/
+assets/vendor/
+test-results/
+playwright-report/
+tests/fixtures/
+.DS_Store

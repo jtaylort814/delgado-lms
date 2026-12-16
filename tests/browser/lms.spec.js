@@ -1,0 +1,512 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test, expect } from "@playwright/test";
+import ffmpeg from "ffmpeg-static";
+import JSZip from "jszip";
+
+const fixturesDir = join(process.cwd(), "tests", "fixtures");
+
+async function clickNavigation(page, label) {
+  const compactToggle = page.locator("#nav-toggle");
+  if (await compactToggle.isVisible()) {
+    if (await compactToggle.getAttribute("aria-expanded") !== "true") await compactToggle.click();
+  } else if (!(await page.locator("#sidebar").evaluate((element) => element.classList.contains("is-open")))) {
+    await page.locator("#sidebar-brand-toggle").hover();
+  }
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: label }).click();
+}
+
+function pdfFixture() {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 150] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    "<< /Length 45 >>\nstream\nBT /F1 18 Tf 40 80 Td (Delgado LMS PDF) Tj ET\nendstream",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.slice(1).forEach((offset) => {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+
+async function pptxFixture() {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+  zip.file("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>');
+  zip.file("ppt/presentation.xml", '<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst></p:presentation>');
+  zip.file("ppt/_rels/presentation.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>');
+  zip.file("ppt/slides/slide1.xml", '<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Delgado safety slide one</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
+  zip.file("ppt/slides/slide2.xml", '<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Delgado safety slide two</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>');
+  zip.file("ppt/slides/_rels/slide1.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+  zip.file("ppt/slides/_rels/slide2.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+test.beforeAll(async () => {
+  await mkdir(fixturesDir, { recursive: true });
+  await writeFile(join(fixturesDir, "training.pdf"), pdfFixture());
+  await writeFile(join(fixturesDir, "safety.pptx"), await pptxFixture());
+  await writeFile(join(fixturesDir, "legacy.ppt"), Buffer.from("Legacy PowerPoint fixture"));
+  const result = spawnSync(ffmpeg, [
+    "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=3",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+    join(fixturesDir, "narration.mp4")
+  ], { stdio: "ignore" });
+  if (result.status !== 0) throw new Error("Could not generate MP4 fixture");
+});
+
+test("uploads, previews, resumes, enforces, completes, and downloads", async ({ page }) => {
+  page.on("pageerror", (error) => console.error("Browser error:", error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") console.error("Browser console:", message.text());
+  });
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+
+  await clickNavigation(page, "Course library");
+  await page.locator("#main").getByRole("button", { name: "Create course" }).click();
+  await page.getByLabel("Course title").fill("Browser Verified Safety");
+  await page.getByLabel("Category").fill("Safety");
+  await page.getByLabel("Description").fill("Browser-tested mixed media training.");
+  await page.getByLabel("Optional introductory text").fill("Review every item before the assessment.");
+  await page.getByLabel("Minimum passing score").fill("80");
+  await page.getByLabel("Maximum assessment attempts").fill("2");
+  await page.getByLabel("Default expiration (days)").fill("180");
+  await page.getByLabel("Training files").setInputFiles([
+    join(fixturesDir, "training.pdf"),
+    join(fixturesDir, "safety.pptx"),
+    join(fixturesDir, "narration.mp4")
+  ]);
+  await page.getByLabel("Question").fill("Which action is safest?");
+  await page.getByLabel("Option 1").fill("Continue without checking");
+  await page.getByLabel("Option 2").fill("Pause and verify");
+  await page.getByLabel("Option 3").fill("Guess");
+  await page.getByLabel("Option 4").fill("Ignore the warning");
+  await page.getByLabel("Correct option").selectOption("1");
+  await page.locator("#course-form").getByRole("button", { name: "Create course" }).click();
+  await expect(page.getByText("Browser Verified Safety")).toBeVisible();
+
+  await page.getByRole("button", { name: "Preview course" }).last().click();
+  await expect(page.getByRole("heading", { name: "Course introduction" })).toBeVisible();
+  await page.getByRole("button", { name: "Mark lesson complete" }).click();
+  await page.getByRole("button", { name: /training.pdf/ }).click();
+  await expect(page.locator("#pdf-canvas")).toBeVisible();
+  await expect(page.getByText("Page 1 of 1")).toBeVisible();
+  await page.getByRole("button", { name: /safety.pptx/ }).click();
+  await expect(page.getByText("Delgado safety slide one")).toBeVisible();
+  await page.getByRole("button", { name: "Next slide" }).click();
+  await expect(page.getByText("Delgado safety slide two")).toBeVisible();
+  await page.getByRole("button", { name: /narration.mp4/ }).click();
+  await expect(page.locator("#training-video")).toBeVisible();
+  await page.locator("#training-video").evaluate((video) => video.play());
+  await expect(page.getByText("100% watched")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Close" }).click();
+
+  await clickNavigation(page, "Assignments");
+  await page.locator("#main").getByRole("button", { name: "Assign training" }).click();
+  await page.getByLabel("Demo driver").selectOption("DRV-101");
+  await page.getByLabel("Course").selectOption({ label: "Browser Verified Safety" });
+  await page.getByLabel("Due date").fill("2027-01-15");
+  await page.getByLabel("Expiration date").fill("2027-06-15");
+  await page.locator("#assignment-form").getByRole("button", { name: "Assign training" }).click();
+
+  await page.getByLabel("Demo view").selectOption("DRV-101");
+  await page.getByRole("row", { name: /Browser Verified Safety/ }).getByRole("button", { name: "Start" }).click();
+  await expect(page.getByText("Complete all required training content")).toBeVisible();
+  await page.getByRole("button", { name: "Mark lesson complete" }).click();
+  await page.getByRole("button", { name: /training.pdf/ }).click();
+  await expect(page.getByText("Page 1 of 1")).toBeVisible();
+  await page.getByRole("button", { name: /safety.pptx/ }).click();
+  await page.getByRole("button", { name: "Next slide" }).click();
+  await expect(page.getByText("Delgado safety slide two")).toBeVisible();
+
+  await page.reload();
+  await page.getByLabel("Demo view").selectOption("DRV-101");
+  await page.getByRole("row", { name: /Browser Verified Safety/ }).getByRole("button", { name: "Resume" }).click();
+  await expect(page.getByText("75% complete")).toBeVisible();
+
+  await page.getByRole("button", { name: /narration.mp4/ }).click();
+  await page.locator("#training-video").evaluate((video) => video.play());
+  await expect(page.getByText("100% watched")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".training-progress").getByText("99% complete")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit assessment" })).toBeEnabled();
+  await page.getByLabel("Pause and verify").check();
+  await page.getByRole("button", { name: "Submit assessment" }).click();
+  await expect(page.getByText("Passed with 100%.")).toBeVisible();
+
+  await clickNavigation(page, "Certificate");
+  await expect(page.getByText("Certificate of Completion")).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download HTML" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/delgado-certificate-ASN-/);
+});
+
+test("uploads legacy PPT and identifies server conversion requirement", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Course library");
+  await page.locator("#main").getByRole("button", { name: "Create course" }).click();
+  await page.getByLabel("Course title").fill("Legacy Presentation");
+  await page.getByLabel("Description").fill("Legacy PPT upload boundary test.");
+  await page.getByLabel("Training files").setInputFiles(join(fixturesDir, "legacy.ppt"));
+  await page.getByLabel("Require uploaded content before assessment").uncheck();
+  await page.getByLabel("Question").fill("Is the file uploaded?");
+  await page.getByLabel("Option 1").fill("Yes");
+  await page.getByLabel("Option 2").fill("No");
+  await page.getByLabel("Option 3").fill("Unknown");
+  await page.getByLabel("Option 4").fill("Not applicable");
+  await page.locator("#course-form").getByRole("button", { name: "Create course" }).click();
+  await page.getByRole("button", { name: "Preview course" }).last().click();
+  await page.getByRole("button", { name: /legacy.ppt/ }).click();
+  await expect(page.getByText(/server-side converter/)).toBeVisible();
+  await expect(page.getByRole("link", { name: "Download original PPT" })).toBeVisible();
+});
+
+test("adds files in separate selections while creating a course", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Course library");
+  await page.locator("#main").getByRole("button", { name: "Create course" }).click();
+  await page.getByLabel("Course title").fill("Multi-file Creation");
+  await page.getByLabel("Description").fill("Add files through separate selections.");
+  await page.getByLabel("Training files").setInputFiles(join(fixturesDir, "training.pdf"));
+  await expect(page.locator("#course-content-list")).toContainText("training.pdf");
+
+  const chooserPromise = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add More Training Files" }).click();
+  await (await chooserPromise).setFiles([
+    join(fixturesDir, "safety.pptx"),
+    join(fixturesDir, "narration.mp4")
+  ]);
+  await expect(page.locator("#course-content-list")).toContainText("safety.pptx");
+  await expect(page.locator("#course-content-list")).toContainText("narration.mp4");
+  await page.getByLabel("Question").fill("Which action is safest?");
+  await page.getByLabel("Option 1").fill("Pause and verify");
+  await page.getByLabel("Option 2").fill("Guess");
+  await page.getByLabel("Option 3").fill("Ignore the warning");
+  await page.getByLabel("Option 4").fill("Continue without checking");
+  await page.locator("#course-form").getByRole("button", { name: "Create course" }).click();
+  await expect(page.locator("#dialog")).not.toBeVisible();
+
+  const course = await page.evaluate(() => JSON.parse(localStorage.getItem("delgado-lms-state-v2")).courses.find((item) => item.title === "Multi-file Creation"));
+  expect(course.content.map((item) => item.fileName)).toEqual(["training.pdf", "safety.pptx", "narration.mp4"]);
+});
+
+test("adds, orders, removes, and persists multiple files on an existing course", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Course library");
+  const courseCard = page.getByRole("article").filter({ hasText: "Hours of Service Essentials" });
+  await courseCard.getByRole("button", { name: "Edit course" }).click();
+
+  const firstChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add More Training Files" }).click();
+  await (await firstChooser).setFiles([
+    join(fixturesDir, "training.pdf"),
+    join(fixturesDir, "safety.pptx")
+  ]);
+  await expect(page.getByText("training.pdf", { exact: true })).toBeVisible();
+  await expect(page.getByText(/PDF document/)).toBeVisible();
+  await page.getByRole("button", { name: "Move safety.pptx up" }).click();
+  await page.getByRole("button", { name: "Save course" }).click();
+  await expect(page.locator("#dialog")).not.toBeVisible();
+  await expect(page.getByText("Managed course updated.")).toBeVisible();
+
+  let savedCourse = await page.evaluate(() => JSON.parse(localStorage.getItem("delgado-lms-state-v2")).courses.find((item) => item.id === "COURSE-001"));
+  expect(savedCourse.content.map((item) => item.fileName || item.title)).toEqual([
+    "Hours of Service lesson",
+    "safety.pptx",
+    "training.pdf"
+  ]);
+
+  await page.getByRole("article").filter({ hasText: "Hours of Service Essentials" }).getByRole("button", { name: "Edit course" }).click();
+  const secondChooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Add More Training Files" }).click();
+  await (await secondChooser).setFiles(join(fixturesDir, "narration.mp4"));
+  await expect(page.locator("#course-content-list")).toContainText("narration.mp4");
+  await page.getByRole("button", { name: "Remove training.pdf" }).click();
+  await expect(page.locator("#course-content-list")).not.toContainText("training.pdf");
+  await page.getByRole("button", { name: "Save course" }).click();
+  await expect(page.locator("#dialog")).not.toBeVisible();
+  await expect(page.getByText("Managed course updated.")).toBeVisible();
+  await page.reload();
+
+  const savedState = await page.evaluate(() => JSON.parse(localStorage.getItem("delgado-lms-state-v2")));
+  savedCourse = savedState.courses.find((item) => item.id === "COURSE-001");
+  expect(savedCourse.content.map((item) => item.fileName || item.title)).toEqual([
+    "Hours of Service lesson",
+    "safety.pptx",
+    "narration.mp4"
+  ]);
+  expect(savedState.drivers).toHaveLength(4);
+  expect(savedState.assignments).toHaveLength(8);
+  const storedFiles = await page.evaluate(async (fileIds) => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("delgado-lms-files", 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const transaction = database.transaction("training-content", "readonly");
+    const store = transaction.objectStore("training-content");
+    const records = await Promise.all(fileIds.map((id) => new Promise((resolve, reject) => {
+      const request = store.get(id);
+      request.onsuccess = () => resolve(Boolean(request.result));
+      request.onerror = () => reject(request.error);
+    })));
+    database.close();
+    return records;
+  }, savedCourse.content.filter((item) => item.fileId).map((item) => item.fileId));
+  expect(storedFiles).toEqual([true, true]);
+
+  await page.getByLabel("Demo view").selectOption("DRV-101");
+  await page.getByRole("row", { name: /Hours of Service Essentials/ }).getByRole("button", { name: "Start" }).click();
+  await page.getByRole("button", { name: "Mark lesson complete" }).click();
+  await expect(page.getByText("Complete all required training content before the assessment becomes available.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Submit assessment" })).toHaveCount(0);
+});
+
+test("creates a driver with an entered ID and persists it after reload", async ({ page }) => {
+  const browserErrors = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+
+  await clickNavigation(page, "Drivers");
+  await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
+  await page.evaluate(() => {
+    document.addEventListener("submit", () => {
+      window.__driverSubmitTriggered = true;
+    }, { once: true });
+  });
+  await page.getByLabel("Fictional name").fill("Morgan Test Driver");
+  await page.getByLabel("Driver ID").fill("DRV-999");
+  await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
+
+  expect(await page.evaluate(() => window.__driverSubmitTriggered)).toBe(true);
+  expect(browserErrors).toEqual([]);
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("delgado-lms-state-v2") || "{}");
+    return saved.drivers?.find((driver) => driver.id === "DRV-999");
+  })).toEqual(expect.objectContaining({ id: "DRV-999", name: "Morgan Test Driver" }));
+  const row = page.getByRole("row", { name: /Morgan Test Driver/ });
+  await expect(row).toBeVisible();
+  const generatedId = (await row.locator("td").first().textContent()).trim();
+  expect(generatedId).toBe("DRV-999");
+
+  const storedState = await page.evaluate(() => JSON.parse(localStorage.getItem("delgado-lms-state-v2")));
+  expect(storedState.drivers).toContainEqual(expect.objectContaining({
+    id: generatedId,
+    name: "Morgan Test Driver",
+    status: "Active"
+  }));
+
+  await page.reload();
+  await clickNavigation(page, "Drivers");
+  await expect(page.getByRole("row", { name: /Morgan Test Driver/ })).toBeVisible();
+
+  await clickNavigation(page, "Assignments");
+  await page.locator("#main").getByRole("button", { name: "Assign training" }).click();
+  await expect(page.getByLabel("Demo driver").locator(`option[value="${generatedId}"]`)).toHaveCount(1);
+  expect(browserErrors).toEqual([]);
+});
+
+test("exports filtered driver training records as an Excel-readable CSV", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Reports");
+
+  await page.locator("#report-driver-filter").selectOption("DRV-101");
+  await page.locator("#report-course-filter").selectOption("COURSE-001");
+  await page.locator("#report-status-filter").selectOption("Overdue");
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("delgado-lms-demo-register.csv");
+  const csv = await readFile(await download.path(), "utf8");
+  expect(csv.charCodeAt(0)).toBe(0xFEFF);
+  expect(csv).toContain('"Driver Name","Driver ID","Course Name","Training Status","Completion Date","Test Score","Assessment Result"');
+  expect(csv).toContain('"Avery Morgan","DRV-101","Hours of Service Essentials","Overdue"');
+  expect(csv).toContain('"Not taken"');
+  expect(csv.split("\r\n")).toHaveLength(2);
+
+  await page.locator("#report-course-filter").selectOption("COURSE-003");
+  const unexpectedDownload = page.waitForEvent("download", { timeout: 1500 }).then(() => true).catch(() => false);
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  await expect(page.locator("#toast")).toHaveText("No training records are available to export.");
+  expect(await unexpectedDownload).toBe(false);
+});
+
+test("deletes drivers, courses, and assigned training and persists deletions", async ({ page }) => {
+  const browserErrors = [];
+  page.on("pageerror", (error) => browserErrors.push(error.message));
+  page.on("dialog", (dialog) => dialog.accept());
+
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+
+  await clickNavigation(page, "Drivers");
+  await page.getByRole("row", { name: /Avery Morgan/ }).getByRole("button", { name: "Delete driver" }).click();
+  await expect(page.getByRole("row", { name: /Avery Morgan/ })).toHaveCount(0);
+  await expect(page.getByText("Driver deleted.", { exact: true })).toBeVisible();
+
+  await clickNavigation(page, "Course library");
+  await page.getByRole("article").filter({ hasText: "Hours of Service Essentials" }).getByRole("button", { name: "Delete course" }).click();
+  await expect(page.getByRole("heading", { name: "Hours of Service Essentials" })).toHaveCount(0);
+  await expect(page.getByText("Course deleted.", { exact: true })).toBeVisible();
+
+  await clickNavigation(page, "Assignments");
+  await page.getByRole("row", { name: /Cargo Securement/ }).getByRole("button", { name: "Delete assignment" }).click();
+  await expect(page.getByRole("row", { name: /Cargo Securement/ })).toHaveCount(0);
+  await expect(page.getByText("Assigned training deleted.", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await clickNavigation(page, "Drivers");
+  await expect(page.getByRole("row", { name: /Avery Morgan/ })).toHaveCount(0);
+  await clickNavigation(page, "Course library");
+  await expect(page.getByRole("heading", { name: "Hours of Service Essentials" })).toHaveCount(0);
+  await clickNavigation(page, "Assignments");
+  await expect(page.getByRole("row", { name: /Cargo Securement/ })).toHaveCount(0);
+  expect(browserErrors).toEqual([]);
+});
+
+test("responsive layouts work across desktop, tablet, and phone widths", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+
+  for (const width of [375, 390, 768, 1024, 1366, 1920]) {
+    const height = width === 768 ? 1024 : width === 1024 ? 768 : 900;
+    await page.setViewportSize({ width, height });
+    const compact = width <= 1100;
+    const menu = page.locator("#nav-toggle");
+
+    if (compact) {
+      await expect(menu).toBeVisible();
+      const brand = menu.locator(".brand-copy");
+      await expect(brand).toContainText("Delgado Logistics");
+      await expect(brand).toContainText("Safety • Compliance • Training");
+      await menu.click();
+      await expect(menu).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      const menuHeight = await menu.evaluate((element) => element.getBoundingClientRect().height);
+      expect(menuHeight).toBeGreaterThanOrEqual(44);
+      await menu.click();
+      await expect(menu).toHaveAttribute("aria-expanded", "false");
+      await menu.click();
+      await page.getByRole("button", { name: "Reports" }).click();
+      await expect(menu).toHaveAttribute("aria-expanded", "false");
+    } else {
+      await expect(menu).toBeHidden();
+      await expect(page.locator("#sidebar")).toBeVisible();
+      const brand = page.locator("#sidebar-brand-toggle");
+      await expect(brand).toBeVisible();
+      await expect(brand.locator(".brand-copy")).toContainText("Delgado Logistics");
+      await expect(brand.locator(".brand-copy")).toContainText("Safety • Compliance • Training");
+      await expect(page.getByRole("button", { name: "Reports" })).toBeHidden();
+      await brand.hover();
+      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      await page.getByRole("button", { name: "Reports" }).hover();
+      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      await page.locator("#main").hover();
+      await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+      await brand.focus();
+      await brand.press("Enter");
+      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+      await brand.hover();
+      await page.getByRole("button", { name: "Reports" }).click();
+    }
+
+    const activeBrand = compact ? menu.locator(".brand-copy") : page.locator("#sidebar-brand-toggle .brand-copy");
+    const brandMetrics = await activeBrand.evaluate((element) => ({
+      fontFamily: getComputedStyle(document.documentElement).fontFamily,
+      firstSize: Number.parseFloat(getComputedStyle(element.querySelector("strong")).fontSize),
+      firstWeight: getComputedStyle(element.querySelector("strong")).fontWeight,
+      secondSize: Number.parseFloat(getComputedStyle(element.querySelector("small")).fontSize),
+      secondWeight: getComputedStyle(element.querySelector("small")).fontWeight,
+      sameContainer: element.querySelector("strong").parentElement === element.querySelector("small").parentElement,
+      lineCenters: [...element.children].map((line) => {
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        const rect = range.getBoundingClientRect();
+        return rect.left + rect.width / 2;
+      }),
+      lines: [...element.children].map((line) => ({
+        text: line.textContent,
+        width: line.clientWidth,
+        scrollWidth: line.scrollWidth
+      }))
+    }));
+    const navigationTypography = await page.locator("#nav .nav-btn").first().evaluate((element) => ({
+      size: getComputedStyle(element).fontSize,
+      weight: getComputedStyle(element).fontWeight
+    }));
+    expect(brandMetrics.fontFamily).toContain("Aptos");
+    if (compact) {
+      expect(brandMetrics.firstSize).toBeGreaterThanOrEqual(16);
+      expect(brandMetrics.firstSize).toBeLessThanOrEqual(26);
+      expect(brandMetrics.secondSize).toBeGreaterThanOrEqual(10);
+      expect(brandMetrics.secondSize).toBeLessThanOrEqual(13);
+    } else {
+      expect(brandMetrics.firstSize).toBe(26);
+      expect(brandMetrics.secondSize).toBe(13);
+    }
+    expect(brandMetrics.firstWeight).toBe("400");
+    expect(brandMetrics.secondWeight).toBe("400");
+    expect(brandMetrics.sameContainer).toBe(true);
+    expect(Math.abs(brandMetrics.lineCenters[0] - brandMetrics.lineCenters[1])).toBeLessThanOrEqual(1);
+    expect(brandMetrics.lines.every((line) => line.scrollWidth <= line.width), `brand lines should fit at ${width}px: ${JSON.stringify(brandMetrics.lines)}`).toBe(true);
+    expect(navigationTypography).toEqual({ size: "16px", weight: "400" });
+
+    const tableWrap = page.locator(".table-wrap").first();
+    await expect(tableWrap).toBeVisible();
+    await expect(tableWrap).toHaveCSS("overflow-x", "auto");
+    const pageWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(pageWidth, `page should not scroll horizontally at ${width}px`).toBeLessThanOrEqual(width);
+
+    if (compact) {
+      await menu.click();
+      await page.getByRole("button", { name: "Course library" }).click();
+    } else {
+      await page.locator("#sidebar-brand-toggle").hover();
+      await page.getByRole("button", { name: "Course library" }).click();
+    }
+    await page.locator("#main").getByRole("button", { name: "Create course" }).click();
+    const dialog = page.locator("#dialog");
+    await expect(dialog).toBeVisible();
+    const dialogBounds = await dialog.evaluate((element) => {
+      const { left, right, width: dialogWidth } = element.getBoundingClientRect();
+      return { left, right, width: dialogWidth };
+    });
+    expect(dialogBounds.left).toBeGreaterThanOrEqual(0);
+    expect(dialogBounds.right).toBeLessThanOrEqual(width);
+    expect(dialogBounds.width).toBeLessThanOrEqual(width);
+    const inputBounds = await page.locator("#course-form input").evaluateAll((inputs) =>
+      inputs.map((input) => input.getBoundingClientRect().right)
+    );
+    expect(inputBounds.every((right) => right <= dialogBounds.right)).toBe(true);
+    await page.getByRole("button", { name: "Cancel" }).click();
+  }
+});

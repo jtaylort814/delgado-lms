@@ -1,0 +1,1015 @@
+import * as pdfjs from "./vendor/pdf.mjs";
+import {
+  STORAGE_KEY,
+  assignmentStatus,
+  courseProgress,
+  createAssignment,
+  createCourse,
+  createDriver,
+  createInitialState,
+  exportCsv,
+  filterReportAssignments,
+  loadState,
+  requiredContentComplete,
+  saveState,
+  submitAttempt,
+  updateCourse,
+  updateContentProgress,
+  deleteAssignment,
+  deleteCourse,
+  deleteDriver
+} from "./model.js?v=20261216";
+import { clearFiles, deleteFile, getFile, storeFile } from "./storage.js?v=20261216";
+
+pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
+
+const main = document.querySelector("#main");
+const nav = document.querySelector("#nav");
+const breadcrumb = document.querySelector("#breadcrumb");
+const roleSelect = document.querySelector("#role");
+const dialog = document.querySelector("#dialog");
+const toast = document.querySelector("#toast");
+const navToggle = document.querySelector("#nav-toggle");
+const sidebarBrandToggle = document.querySelector("#sidebar-brand-toggle");
+const navScrim = document.querySelector("#nav-scrim");
+const sidebar = document.querySelector("#sidebar");
+const shell = document.querySelector(".shell");
+
+let state = loadState(localStorage);
+let view = "dashboard";
+let selectedRole = "admin";
+let toastTimer;
+let activeAssignmentId = "";
+let previewCourseId = "";
+let previewProgress = {};
+let activePdf = null;
+let activePdfPage = 1;
+let activePptx = null;
+let activePptxSlide = 0;
+let activeContentId = "";
+let courseDraftContent = [];
+let courseDraftFiles = new Map();
+let reportFilters = { driverId: "all", courseId: "all", status: "all" };
+
+function setNavigationOpen(open) {
+  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+  const expanded = isCompact && open;
+  const isExpanded = isCompact ? expanded : open;
+  sidebar.classList.toggle("is-open", isExpanded);
+  shell.classList.toggle("sidebar-open", isExpanded && !isCompact);
+  document.body.classList.toggle("nav-open", expanded);
+  navToggle.setAttribute("aria-expanded", String(isExpanded));
+  sidebarBrandToggle.setAttribute("aria-expanded", String(isExpanded));
+  navScrim.classList.toggle("is-visible", expanded);
+}
+
+function isCompactNavigation() {
+  return window.matchMedia("(max-width: 1100px)").matches;
+}
+
+function closeDesktopNavigationWhenOutside() {
+  if (isCompactNavigation()) return;
+  if (sidebar.contains(document.activeElement) && document.activeElement !== sidebarBrandToggle) {
+    sidebarBrandToggle.focus({ preventScroll: true });
+  }
+  setNavigationOpen(false);
+}
+
+const adminViews = [
+  ["dashboard", "Dashboard"],
+  ["courses", "Course library"],
+  ["drivers", "Drivers"],
+  ["assignments", "Assignments"],
+  ["reports", "Reports"],
+  ["integrations", "Integrations"]
+];
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function formatDate(value) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(`${value}T00:00:00`));
+}
+
+function courseFor(id) {
+  return state.courses.find((course) => course.id === id);
+}
+
+function driverFor(id) {
+  return state.drivers.find((driver) => driver.id === id);
+}
+
+function assignmentFor(id) {
+  return state.assignments.find((assignment) => assignment.id === id);
+}
+
+function persist() {
+  saveState(localStorage, state);
+}
+
+function notify(message) {
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
+}
+
+function setView(nextView) {
+  view = nextView;
+  render();
+  main.focus({ preventScroll: true });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderRoleOptions() {
+  roleSelect.innerHTML = [
+    '<option value="admin">Admin demo view</option>',
+    ...state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (driver)</option>`)
+  ].join("");
+  roleSelect.value = selectedRole;
+}
+
+function renderNav() {
+  const items = selectedRole === "admin"
+    ? adminViews
+    : [["dashboard", "My training"], ["certificate", "Certificate"]];
+  nav.innerHTML = items.map(([id, label]) =>
+    `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}">${label}</button>`
+  ).join("");
+  breadcrumb.textContent = items.find(([id]) => id === view)?.[1] || "Training";
+}
+
+function metric(label, value, note) {
+  return `<article class="card metric"><span class="metric-label">${label}</span><strong class="metric-value">${value}</strong><span class="metric-note">${note}</span></article>`;
+}
+
+function statusBadge(assignment) {
+  const status = assignmentStatus(assignment);
+  return `<span class="badge ${status.toLowerCase().replaceAll(" ", "-")}">${status}</span>`;
+}
+
+function renderDashboard() {
+  if (selectedRole !== "admin") return renderDriverDashboard();
+  const completed = state.assignments.filter((item) => item.status === "Completed").length;
+  const overdue = state.assignments.filter((item) => assignmentStatus(item) === "Overdue").length;
+  const open = state.assignments.length - completed;
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Training overview</h1><p class="lead">Manage synthetic training content, assignments, and completion records.</p></div>
+    </div>
+    <div class="grid cards">
+      ${metric("Active drivers", state.drivers.filter((driver) => driver.status === "Active").length, "Synthetic demo roster")}
+      ${metric("Courses", state.courses.length, "Managed curriculum")}
+      ${metric("Open assignments", open, `${overdue} overdue`)}
+      ${metric("Completed", completed, `${state.assignments.length ? Math.round(completed / state.assignments.length * 100) : 0}% of assignments`)}
+    </div>
+    <section class="section">
+      <div class="page-head"><div><h2>Recent activity</h2><p class="lead">The latest local demo events.</p></div></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
+        <tbody>${state.activity.slice(0, 8).map((item) => `<tr><td>${escapeHtml(new Date(item.at).toLocaleString())}</td><td>${escapeHtml(item.action)}</td><td>${escapeHtml(item.detail)}</td></tr>`).join("")}</tbody>
+      </table></div>
+    </section>`;
+}
+
+function renderDriverDashboard() {
+  const driver = driverFor(selectedRole);
+  const assignments = state.assignments.filter((item) => item.driverId === selectedRole);
+  const completed = assignments.filter((item) => item.status === "Completed").length;
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Welcome, ${escapeHtml(driver?.name || "Driver")}</h1><p class="lead">Complete required content before the assessment. Progress is saved in this browser.</p></div>
+    </div>
+    <div class="grid cards">
+      ${metric("Assigned", assignments.length, "Current demo assignments")}
+      ${metric("Completed", completed, "Passing attempts")}
+      ${metric("Open", assignments.length - completed, "Coursework remaining")}
+      ${metric("Overdue", assignments.filter((item) => assignmentStatus(item) === "Overdue").length, "Requires attention")}
+    </div>
+    <section class="section">
+      <h2>My training</h2>
+      ${assignments.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Course</th><th>Due / expires</th><th>Progress</th><th>Status</th><th></th></tr></thead>
+        <tbody>${assignments.map((assignment) => {
+          const course = courseFor(assignment.courseId);
+          const progress = courseProgress(state, assignment);
+          return `<tr><td><strong>${escapeHtml(course?.title)}</strong><br><span class="muted">${escapeHtml(course?.category)} · ${course?.duration} min</span></td><td>${formatDate(assignment.dueDate)}<br><span class="muted">Expires ${formatDate(assignment.expirationDate)}</span></td><td><div class="progress" aria-label="${progress}% complete"><span style="width:${progress}%"></span></div><small>${progress}%</small></td><td>${statusBadge(assignment)}</td><td>${assignment.status === "Completed"
+            ? `<button class="btn secondary small" data-certificate="${assignment.id}">Certificate</button>`
+            : `<button class="btn small" data-start="${assignment.id}">${progress ? "Resume" : "Start"}</button>`}</td></tr>`;
+        }).join("")}</tbody>
+      </table></div>` : '<div class="card empty">No assignments for this demo driver.</div>'}
+    </section>`;
+}
+
+function renderCourses() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Course library</h1><p class="lead">Upload content, organize lessons, configure assessments, and preview before assignment.</p></div>
+      <button class="btn" data-open="course-form">Create course</button>
+    </div>
+    <div class="grid two">${state.courses.map((course) => `
+      <article class="card course-card">
+        <span class="tag">${escapeHtml(course.category)}</span>
+        <h2>${escapeHtml(course.title)}</h2>
+        <p>${escapeHtml(course.description)}</p>
+        ${course.content.some((item) => item.fileId) ? `<ul class="course-files">${course.content.filter((item) => item.fileId).map((item) => `<li>${escapeHtml(item.fileName || item.title)} <span>${contentLabel(item.type)}</span></li>`).join("")}</ul>` : ""}
+        <div class="meta">${course.duration} minutes · ${course.content.length} content item${course.content.length === 1 ? "" : "s"} · ${course.questions.length} question${course.questions.length === 1 ? "" : "s"} · ${course.passThreshold}% pass · ${course.maxAttempts} attempts</div>
+        <div class="actions"><button class="btn secondary small" data-preview="${course.id}">Preview course</button><button class="btn secondary small" data-edit-course="${course.id}">Edit course</button><button class="btn danger small" data-delete-course="${course.id}">Delete course</button></div>
+      </article>`).join("")}</div>`;
+}
+
+function renderDrivers() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Demo drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
+      <button class="btn" data-open="driver-form">Add demo driver</button>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Employee ID</th><th>Name</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
+      <tbody>${state.drivers.map((driver) => {
+        const assignments = state.assignments.filter((item) => item.driverId === driver.id);
+        const completed = assignments.filter((item) => item.status === "Completed").length;
+        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></td></tr>`;
+      }).join("")}</tbody>
+    </table></div>`;
+}
+
+function renderAssignments() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Assignments</h1><p class="lead">Assign recurring training, expiration dates, and remedial follow-up.</p></div>
+      <button class="btn" data-open="assignment-form">Assign training</button>
+    </div>
+    <div class="toolbar">
+      <label class="sr-only" for="assignment-filter">Filter assignments</label>
+      <select id="assignment-filter"><option value="all">All statuses</option><option value="Open">Open</option><option value="Overdue">Overdue</option><option value="Completed">Completed</option><option value="Failed">Failed</option><option value="Expired">Expired</option></select>
+    </div>
+    <div id="assignment-table">${assignmentTable("all")}</div>`;
+}
+
+function assignmentTable(filter, records = state.assignments) {
+  const assignments = records.filter((item) => filter === "all" || assignmentStatus(item) === filter);
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>Driver</th><th>Course</th><th>Due</th><th>Expires</th><th>Status</th><th>Attempts</th><th>Latest score</th><th>Actions</th></tr></thead>
+    <tbody>${assignments.length ? assignments.map((assignment) => {
+      const attempts = state.attempts.filter((item) => item.assignmentId === assignment.id);
+      return `<tr><td>${escapeHtml(driverFor(assignment.driverId)?.name)}<br><span class="muted">${escapeHtml(assignment.driverId)}</span></td><td>${escapeHtml(courseFor(assignment.courseId)?.title)}${assignment.remedialReason ? '<br><span class="badge overdue">Remedial</span>' : ""}</td><td>${formatDate(assignment.dueDate)}</td><td>${formatDate(assignment.expirationDate)}</td><td>${statusBadge(assignment)}</td><td>${attempts.length}</td><td>${attempts.at(-1)?.score ?? "—"}${attempts.length ? "%" : ""}</td><td><button class="btn danger small" data-delete-assignment="${assignment.id}">Delete assignment</button></td></tr>`;
+    }).join("") : '<tr><td colspan="8" class="muted">No training records match these filters.</td></tr>'}</tbody>
+  </table></div>`;
+}
+
+function renderReports() {
+  if (!state.drivers.some((driver) => driver.id === reportFilters.driverId)) reportFilters.driverId = "all";
+  if (!state.courses.some((course) => course.id === reportFilters.courseId)) reportFilters.courseId = "all";
+  const assignments = filterReportAssignments(state, reportFilters);
+  const assignmentIds = new Set(assignments.map((assignment) => assignment.id));
+  const attempts = state.attempts.filter((attempt) => assignmentIds.has(attempt.assignmentId));
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Reports</h1><p class="lead">Export browser-local completion, attempt, expiration, and remedial history.</p></div>
+      <button class="btn" id="export-csv">Export CSV</button>
+    </div>
+    <div class="notice warning">CSV output contains demo records only. It is not a production compliance record.</div>
+    <div class="toolbar section">
+      <label for="report-driver-filter">Driver</label>
+      <select id="report-driver-filter"><option value="all">All drivers</option>${state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}" ${reportFilters.driverId === driver.id ? "selected" : ""}>${escapeHtml(driver.name)} (${escapeHtml(driver.id)})</option>`).join("")}</select>
+      <label for="report-course-filter">Course</label>
+      <select id="report-course-filter"><option value="all">All courses</option>${state.courses.map((course) => `<option value="${escapeHtml(course.id)}" ${reportFilters.courseId === course.id ? "selected" : ""}>${escapeHtml(course.title)}</option>`).join("")}</select>
+      <label for="report-status-filter">Training status</label>
+      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}" ${reportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
+    </div>
+    <section class="section"><h2>Training register</h2>${assignmentTable("all", assignments)}</section>
+    <section class="section"><h2>Assessment history</h2><div class="table-wrap"><table><thead><tr><th>Date</th><th>Driver</th><th>Course</th><th>Score</th><th>Result</th></tr></thead><tbody>${attempts.length ? attempts.map((attempt) => {
+      const assignment = assignmentFor(attempt.assignmentId);
+      return `<tr><td>${formatDate(attempt.attemptedAt.slice(0, 10))}</td><td>${escapeHtml(driverFor(assignment?.driverId)?.name)}</td><td>${escapeHtml(courseFor(assignment?.courseId)?.title)}</td><td>${attempt.score}%</td><td>${attempt.passed ? "Passed" : "Failed"}</td></tr>`;
+    }).join("") : '<tr><td colspan="5" class="muted">No assessment attempts match these filters.</td></tr>'}</tbody></table></div></section>`;
+}
+
+function renderIntegrations() {
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Integration readiness</h1><p class="lead">The static prototype has deliberate backend boundaries.</p></div></div>
+    <div class="grid two">
+      <article class="card"><h2>Browser-local implementation</h2><ul><li>PDF and PPTX viewing</li><li>MP4 playback</li><li>IndexedDB file storage</li><li>Progress and attempt history</li></ul><span class="badge completed">Available</span></article>
+      <article class="card"><h2>Server required</h2><ul><li>Legacy .ppt conversion</li><li>Cross-device or shared records</li><li>Permanent retention and backup</li><li>Authentication and tamper-resistant audit logs</li></ul><span class="badge overdue">Not implemented</span></article>
+      <article class="card"><h2>McLeod</h2><p class="muted">Driver and dispatch record matching is not configured.</p><span class="badge overdue">Disconnected</span></article>
+      <article class="card"><h2>Samsara</h2><p class="muted">Telematics and event ingestion are not configured.</p><span class="badge overdue">Disconnected</span></article>
+    </div>
+    <section class="section notice">PowerPoint .ppt files require a server-side converter. A production LMS also requires authenticated API endpoints, database-backed records, durable object storage, retention policies, and server-side assessment enforcement.</section>`;
+}
+
+function renderCertificate() {
+  const driver = driverFor(selectedRole);
+  const completed = state.assignments.filter((item) => item.driverId === selectedRole && item.status === "Completed");
+  if (!completed.length) {
+    main.innerHTML = `<div class="page-head"><div><h1>Certificate</h1><p class="lead">Complete a course to generate a demonstration certificate.</p></div></div><div class="card empty">No completed courses yet.</div>`;
+    return;
+  }
+  const assignment = completed[0];
+  const course = courseFor(assignment.courseId);
+  main.innerHTML = `
+    <div class="page-head no-print"><div><h1>Demo certificate</h1><p class="lead">Download or print a browser-generated completion certificate.</p></div><div class="actions"><button class="btn" data-download-certificate="${assignment.id}">Download HTML</button><button class="btn secondary" id="print-certificate">Print</button></div></div>
+    <article class="certificate">
+      <div class="eyebrow">DELGADO LOGISTICS • TRAINING CENTER</div>
+      <h1>Certificate of Completion</h1>
+      <p>This certifies that</p>
+      <div class="certificate-name">${escapeHtml(driver?.name)}</div>
+      <p>has completed the illustrative course</p>
+      <h2>${escapeHtml(course?.title)}</h2>
+      <p class="certificate-meta">Demo employee ID ${escapeHtml(driver?.id)} · Completed ${formatDate(assignment.completedAt)} · Score ${assignment.score}%</p>
+      <p class="certificate-meta">Not an official compliance record</p>
+    </article>`;
+}
+
+function render() {
+  renderRoleOptions();
+  renderNav();
+  if (selectedRole !== "admin" && !["dashboard", "certificate"].includes(view)) view = "dashboard";
+  const renderers = { dashboard: renderDashboard, courses: renderCourses, drivers: renderDrivers, assignments: renderAssignments, reports: renderReports, integrations: renderIntegrations, certificate: renderCertificate };
+  (renderers[view] || renderDashboard)();
+}
+
+function openDialog(title, body, wide = false) {
+  dialog.classList.toggle("wide", wide);
+  dialog.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${escapeHtml(title)}</h2><button class="dialog-close" aria-label="Close dialog" data-close-dialog>×</button></div><div class="dialog-body">${body}</div>`;
+  dialog.showModal();
+}
+
+function questionTemplate(index, question = {}) {
+  const optionCount = question.options?.length || 4;
+  return `<fieldset class="question-builder" data-question="${index}">
+    <legend>Assessment question ${index + 1}</legend>
+    <div class="form-grid">
+      <div class="field full"><label for="question-${index}">Question</label><input id="question-${index}" name="question-${index}" value="${escapeHtml(question.prompt || "")}" required></div>
+      ${[0, 1, 2, 3].map((optionIndex) => `<div class="field"><label for="option-${index}-${optionIndex}">Option ${optionIndex + 1}</label><input id="option-${index}-${optionIndex}" name="option-${index}-${optionIndex}" value="${escapeHtml(question.options?.[optionIndex] || "")}" ${optionIndex < optionCount ? "required" : ""}></div>`).join("")}
+      <div class="field"><label for="answer-${index}">Correct option</label><select id="answer-${index}" name="answer-${index}">${[1, 2, 3, 4].map((number) => `<option value="${number - 1}" ${Number(question.answer || 0) === number - 1 ? "selected" : ""}>Option ${number}</option>`).join("")}</select></div>
+    </div>
+  </fieldset>`;
+}
+
+function renderCourseDraftContent() {
+  const list = document.querySelector("#course-content-list");
+  if (!list) return;
+  list.innerHTML = courseDraftContent.length ? courseDraftContent.map((item, index) => {
+    const fileName = item.fileName || item.title;
+    const file = Boolean(item.fileId);
+    return `<li class="course-content-row">
+      <span class="course-content-order">${index + 1}</span>
+      <div class="course-content-name"><strong>${escapeHtml(fileName)}</strong><small>${contentLabel(item.type)}${file && item.size ? ` · ${Math.round(item.size / 1024)} KB` : ""}</small></div>
+      ${file ? `<label class="content-required"><input type="checkbox" data-content-required="${escapeHtml(item.id)}" ${item.required ? "checked" : ""}> Required</label>` : '<span class="muted">Required</span>'}
+      <div class="course-content-actions">
+        <button class="btn secondary small" type="button" data-content-move="${index}" data-direction="-1" aria-label="Move ${escapeHtml(fileName)} up" ${index === 0 ? "disabled" : ""}>↑</button>
+        <button class="btn secondary small" type="button" data-content-move="${index}" data-direction="1" aria-label="Move ${escapeHtml(fileName)} down" ${index === courseDraftContent.length - 1 ? "disabled" : ""}>↓</button>
+        ${file ? `<button class="btn danger small" type="button" data-content-remove="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(fileName)}">Remove</button>` : ""}
+      </div>
+    </li>`;
+  }).join("") : '<li class="muted">No training content added yet.</li>';
+}
+
+function courseForm(course = null) {
+  courseDraftContent = course ? course.content.map((item) => ({ ...item })) : [];
+  courseDraftFiles = new Map();
+  const editing = Boolean(course);
+  openDialog(editing ? "Edit managed course" : "Create a managed course", `
+    <form id="course-form" class="form-grid">
+      <div class="field full"><label for="course-title">Course title</label><input id="course-title" name="title" value="${escapeHtml(course?.title || "")}" required></div>
+      <div class="field"><label for="course-category">Category</label><input id="course-category" name="category" value="${escapeHtml(course?.category || "General")}"></div>
+      <div class="field"><label for="course-duration">Duration (minutes)</label><input id="course-duration" name="duration" type="number" min="1" value="${course?.duration || 10}" required></div>
+      <div class="field full"><label for="course-description">Description</label><textarea id="course-description" name="description" required>${escapeHtml(course?.description || "")}</textarea></div>
+      <div class="field full"><label for="course-lesson">Optional introductory text</label><textarea id="course-lesson" name="lesson">${escapeHtml(course?.lesson || "")}</textarea></div>
+      <div class="field"><label for="course-pass">Minimum passing score</label><input id="course-pass" name="passThreshold" type="number" min="1" max="100" value="${course?.passThreshold || 80}" required></div>
+      <div class="field"><label for="course-attempts">Maximum assessment attempts</label><input id="course-attempts" name="maxAttempts" type="number" min="1" max="10" value="${course?.maxAttempts || 3}" required></div>
+      <div class="field"><label for="course-expiration">Default expiration (days)</label><input id="course-expiration" name="expirationDays" type="number" min="1" max="3650" value="${course?.expirationDays || 365}" required></div>
+      <div class="field checkbox"><input id="course-ack" name="acknowledgment" type="checkbox" ${course?.acknowledgment ? "checked" : ""}><label for="course-ack">Require acknowledgment</label></div>
+      <div class="field full"><label for="course-files">Training files</label><input id="course-files" name="files" type="file" accept=".ppt,.pptx,.pdf,.mp4" multiple><button id="add-training-files" class="btn secondary" type="button">Add More Training Files</button><small class="muted">Select multiple files or add them individually. PPTX, PDF, and MP4 are viewable in-browser. Legacy PPT requires server conversion.</small></div>
+      <div class="field full checkbox"><input id="course-require-files" name="requireUploads" type="checkbox" checked><label for="course-require-files">Require uploaded content before assessment</label></div>
+      <div class="field full"><strong>Training content (use arrows to set the required viewing order)</strong><ol id="course-content-list" class="course-edit-list"></ol></div>
+      <div class="field full" id="course-questions">${(course?.questions?.length ? course.questions : [{}]).map((question, index) => questionTemplate(index, question)).join("")}</div>
+      <div class="actions field full"><button class="btn secondary" type="button" id="add-question">Add question</button></div>
+      <div class="actions field full"><button class="btn" type="submit">${editing ? "Save course" : "Create course"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+  document.querySelector("#course-form").dataset.courseId = course?.id || "";
+  renderCourseDraftContent();
+}
+
+function driverForm() {
+  openDialog("Add a demo driver", `
+    <form id="driver-form" class="form-grid">
+      <div class="field full"><label for="driver-name">Fictional name</label><input id="driver-name" name="name" required></div>
+      <div class="field full"><label for="driver-id">Driver ID</label><input id="driver-id" name="id" required placeholder="DRV-999"></div>
+      <div class="actions field full"><button class="btn" type="submit">Add driver</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`);
+}
+
+function assignmentForm() {
+  openDialog("Assign training", `
+    <form id="assignment-form" class="form-grid">
+      <div class="field full"><label for="assignment-driver">Demo driver</label><select id="assignment-driver" name="driverId" required><option value="">Select a driver</option>${state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (${escapeHtml(driver.id)})</option>`).join("")}</select></div>
+      <div class="field full"><label for="assignment-course">Course</label><select id="assignment-course" name="courseId" required><option value="">Select a course</option>${state.courses.map((course) => `<option value="${course.id}">${escapeHtml(course.title)}</option>`).join("")}</select></div>
+      <div class="field"><label for="assignment-due">Due date</label><input id="assignment-due" name="dueDate" type="date" required></div>
+      <div class="field"><label for="assignment-expiration">Expiration date</label><input id="assignment-expiration" name="expirationDate" type="date" required></div>
+      <div class="field"><label for="assignment-recurrence">Recurring schedule</label><select id="assignment-recurrence" name="recurrence"><option value="none">No recurrence</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="annually">Annually</option></select></div>
+      <div class="field"><label for="assignment-remedial">Remedial reason (optional)</label><input id="assignment-remedial" name="remedialReason"></div>
+      <div class="actions field full"><button class="btn" type="submit">Assign training</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`);
+}
+
+function contentType(fileName) {
+  const extension = fileName.toLowerCase().split(".").pop();
+  if (extension === "pdf") return "pdf";
+  if (extension === "mp4") return "video";
+  if (extension === "pptx") return "pptx";
+  if (extension === "ppt") return "ppt";
+  return "unsupported";
+}
+
+function contentLabel(type) {
+  return { text: "Lesson text", pdf: "PDF document", video: "MP4 video", pptx: "PowerPoint presentation", ppt: "Legacy PowerPoint" }[type] || "Content";
+}
+
+function addTrainingFiles(input) {
+  const form = input.closest("form");
+  const files = [...input.files];
+  input.value = "";
+  try {
+    for (const file of files) {
+      const type = contentType(file.name);
+      if (type === "unsupported") throw new Error(`${file.name} is not a supported training file.`);
+      if (file.size > 250 * 1024 * 1024) throw new Error(`${file.name} exceeds the 250 MB browser-storage limit.`);
+    }
+    form.querySelector(".form-error")?.remove();
+    for (const file of files) {
+      const type = contentType(file.name);
+      const fileId = `FILE-${crypto.randomUUID()}`;
+      const contentId = `CONTENT-${crypto.randomUUID()}`;
+      courseDraftFiles.set(fileId, file);
+      courseDraftContent.push({
+        id: contentId,
+        title: file.name,
+        type,
+        required: Boolean(form.elements.requireUploads.checked),
+        fileId,
+        fileName: file.name,
+        mimeType: file.type,
+        size: file.size,
+        source: "upload"
+      });
+    }
+    renderCourseDraftContent();
+  } catch (error) {
+    form.insertAdjacentHTML("afterbegin", `<div class="notice error form-error">${escapeHtml(error.message)}</div>`);
+  }
+}
+
+function contentList(course) {
+  return `<ol class="content-list">${course.content.map((item, index) => `<li><button data-content-id="${item.id}" ${item.id === activeContentId ? 'aria-current="step"' : ""}><span>${index + 1}</span><div><strong>${escapeHtml(item.title)}</strong><small>${contentLabel(item.type)}${item.required ? " · Required" : " · Optional"}</small></div></button></li>`).join("")}</ol>`;
+}
+
+function progressFor(course, assignmentId, contentId) {
+  if (assignmentId) return assignmentFor(assignmentId)?.progress?.content?.[contentId]?.percent || 0;
+  return previewProgress[contentId]?.percent || 0;
+}
+
+function refreshTrainingChrome() {
+  const { assignment, course } = currentTrainingContext();
+  if (!course) return;
+  const progress = assignment ? courseProgress(state, assignment) : Math.round(Object.values(previewProgress).reduce((sum, item) => sum + item.percent, 0) / Math.max(1, course.content.length));
+  const aside = document.querySelector(".training-layout > aside");
+  if (aside) aside.innerHTML = contentList(course);
+  const progressLabel = document.querySelector(".training-progress > span");
+  const progressBar = document.querySelector(".training-progress .progress span");
+  if (progressLabel) progressLabel.textContent = `${progress}% complete`;
+  if (progressBar) progressBar.style.width = `${progress}%`;
+  const badge = document.querySelector(".viewer-title .badge");
+  if (badge) {
+    const contentProgress = progressFor(course, assignment?.id, activeContentId);
+    badge.textContent = `${contentProgress}%`;
+    badge.className = `badge ${contentProgress >= 100 ? "completed" : "open"}`;
+  }
+  const completeButton = document.querySelector("[data-complete-content]");
+  if (completeButton && progressFor(course, assignment?.id, activeContentId) >= 100) {
+    completeButton.disabled = true;
+    completeButton.textContent = "Lesson completed";
+  }
+  renderAssessmentArea();
+}
+
+function currentTrainingContext() {
+  const assignment = activeAssignmentId ? assignmentFor(activeAssignmentId) : null;
+  const course = assignment ? courseFor(assignment.courseId) : courseFor(previewCourseId);
+  return { assignment, course };
+}
+
+function trainingShell(course, assignment, isPreview) {
+  const progress = assignment ? courseProgress(state, assignment) : Object.values(previewProgress).reduce((sum, item) => sum + item.percent, 0) / Math.max(1, course.content.length);
+  return `
+    <div class="training-head">
+      <div><span class="eyebrow">${isPreview ? "ADMIN PREVIEW" : "DRIVER TRAINING"}</span><h2>${escapeHtml(course.title)}</h2></div>
+      <div class="training-progress"><span>${Math.round(progress)}% complete</span><div class="progress"><span style="width:${progress}%"></span></div></div>
+    </div>
+    <div class="training-layout">
+      <aside>${contentList(course)}</aside>
+      <section id="training-content" class="training-content"><div class="empty">Select training content.</div></section>
+    </div>
+    ${isPreview ? '<div class="notice warning">Preview mode does not write progress or completion records.</div>' : ""}
+    <div id="assessment-area"></div>`;
+}
+
+function openTraining(assignmentId) {
+  const assignment = assignmentFor(assignmentId);
+  const course = assignment && courseFor(assignment.courseId);
+  if (!assignment || !course) return;
+  activeAssignmentId = assignmentId;
+  previewCourseId = "";
+  openDialog(course.title, trainingShell(course, assignment, false), true);
+  renderTrainingContent(course.content[0]?.id);
+}
+
+function previewCourse(courseId) {
+  const course = courseFor(courseId);
+  if (!course) return;
+  activeAssignmentId = "";
+  previewCourseId = courseId;
+  previewProgress = {};
+  openDialog(course.title, trainingShell(course, null, true), true);
+  renderTrainingContent(course.content[0]?.id);
+}
+
+function markContentComplete(contentId, percent = 100) {
+  const { assignment, course } = currentTrainingContext();
+  if (!course) return;
+  if (assignment) {
+    updateContentProgress(state, assignment.id, contentId, percent);
+    persist();
+  } else {
+    const previous = previewProgress[contentId]?.percent || 0;
+    previewProgress[contentId] = { percent: Math.max(previous, percent), completed: Math.max(previous, percent) >= 100 };
+  }
+  refreshTrainingChrome();
+  notify(percent >= 100 ? "Training content completed." : "Progress saved.");
+}
+
+async function renderTrainingContent(contentId) {
+  const { assignment, course } = currentTrainingContext();
+  const content = course?.content.find((item) => item.id === contentId);
+  const target = document.querySelector("#training-content");
+  if (!target || !content) return;
+  activeContentId = contentId;
+  activePdf = null;
+  activePptx = null;
+  target.innerHTML = `<div class="viewer-title" data-active-content="${content.id}"><div><span class="tag">${contentLabel(content.type)}</span><h3>${escapeHtml(content.title)}</h3></div><span class="badge ${progressFor(course, assignment?.id, content.id) >= 100 ? "completed" : "open"}">${progressFor(course, assignment?.id, content.id)}%</span></div>`;
+  if (content.type === "text") {
+    target.insertAdjacentHTML("beforeend", `<p class="lesson">${escapeHtml(course.lesson || "Review the course lesson.")}</p><div class="actions"><button class="btn" data-complete-content="${content.id}">Mark lesson complete</button></div>`);
+  } else if (content.type === "pdf") {
+    await renderPdf(content, target);
+  } else if (content.type === "video") {
+    await renderVideo(content, target);
+  } else if (content.type === "pptx") {
+    await renderPptx(content, target);
+  } else if (content.type === "ppt") {
+    const file = await getFile(content.fileId);
+    const url = file ? URL.createObjectURL(file) : "";
+    target.insertAdjacentHTML("beforeend", `<div class="notice warning">Legacy .ppt files cannot be rendered by web browsers. A server-side converter must create a PPTX or PDF copy before this content can be completed.</div>${url ? `<div class="actions"><a class="btn secondary" href="${url}" download="${escapeHtml(content.fileName)}">Download original PPT</a></div>` : ""}`);
+  }
+  renderAssessmentArea();
+}
+
+async function renderPdf(content, target) {
+  const file = await getFile(content.fileId);
+  if (!file) {
+    target.insertAdjacentHTML("beforeend", '<div class="notice error">The uploaded PDF is unavailable in browser storage.</div>');
+    return;
+  }
+  target.insertAdjacentHTML("beforeend", `<div class="document-viewer"><canvas id="pdf-canvas"></canvas></div><div class="viewer-controls"><button class="btn secondary" id="pdf-prev">Previous page</button><span id="pdf-page">Page 1</span><button class="btn" id="pdf-next">Next page</button></div>`);
+  activePdf = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  activePdfPage = 1;
+  await drawPdfPage(content);
+}
+
+async function drawPdfPage(content) {
+  if (!activePdf) return;
+  const page = await activePdf.getPage(activePdfPage);
+  const viewport = page.getViewport({ scale: 1.25 });
+  const canvas = document.querySelector("#pdf-canvas");
+  const context = canvas.getContext("2d");
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  await page.render({ canvasContext: context, viewport }).promise;
+  document.querySelector("#pdf-page").textContent = `Page ${activePdfPage} of ${activePdf.numPages}`;
+  document.querySelector("#pdf-prev").disabled = activePdfPage === 1;
+  document.querySelector("#pdf-next").disabled = activePdfPage === activePdf.numPages;
+  const percent = Math.round(activePdfPage / activePdf.numPages * 100);
+  if (percent >= 100) markContentComplete(content.id, 100);
+  else {
+    const { assignment } = currentTrainingContext();
+    if (assignment) updateContentProgress(state, assignment.id, content.id, percent);
+    else previewProgress[content.id] = { percent, completed: false };
+    persist();
+  }
+}
+
+async function renderVideo(content, target) {
+  const file = await getFile(content.fileId);
+  if (!file) {
+    target.insertAdjacentHTML("beforeend", '<div class="notice error">The uploaded video is unavailable in browser storage.</div>');
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  target.insertAdjacentHTML("beforeend", `<video id="training-video" controls preload="metadata" src="${url}"></video><p class="muted">Seeking ahead is disabled so required video content cannot be skipped.</p><div class="viewer-controls"><span id="video-progress">0% watched</span></div>`);
+  const video = document.querySelector("#training-video");
+  let maxWatched = progressFor(courseFor(currentTrainingContext().course.id), currentTrainingContext().assignment?.id, content.id);
+  video.addEventListener("timeupdate", () => {
+    if (!video.duration) return;
+    const percent = Math.min(100, video.currentTime / video.duration * 100);
+    if (percent > maxWatched) {
+      maxWatched = percent;
+      const rounded = Math.round(percent);
+      document.querySelector("#video-progress").textContent = `${rounded}% watched`;
+      if (rounded >= 95) markContentComplete(content.id, 100);
+      else {
+        const { assignment } = currentTrainingContext();
+        if (assignment) updateContentProgress(state, assignment.id, content.id, rounded);
+        else previewProgress[content.id] = { percent: rounded, completed: false };
+        persist();
+      }
+    }
+  });
+  video.addEventListener("seeking", () => {
+    if (video.duration && video.currentTime / video.duration * 100 > maxWatched + 1) {
+      video.currentTime = video.duration * maxWatched / 100;
+      notify("You cannot skip ahead in required video content.");
+    }
+  });
+  video.currentTime = video.duration ? video.duration * maxWatched / 100 : 0;
+}
+
+async function renderPptx(content, target) {
+  const file = await getFile(content.fileId);
+  if (!file) {
+    target.insertAdjacentHTML("beforeend", '<div class="notice error">The uploaded presentation is unavailable in browser storage.</div>');
+    return;
+  }
+  target.insertAdjacentHTML("beforeend", `<div class="pptx-viewer" id="pptx-slide"></div><div class="viewer-controls"><button class="btn secondary" id="pptx-prev">Previous slide</button><span id="pptx-page">Slide 1</span><button class="btn" id="pptx-next">Next slide</button></div>`);
+  target.insertAdjacentHTML("beforeend", '<p class="muted">This browser viewer preserves slide text and embedded images. Complex layouts, animations, fonts, and embedded media may render differently from PowerPoint.</p>');
+  const archive = await window.JSZip.loadAsync(await file.arrayBuffer());
+  const slideNames = Object.keys(archive.files).filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]));
+  activePptx = [];
+  for (const name of slideNames) {
+    const xml = await archive.file(name).async("text");
+    const parser = new DOMParser();
+    const documentXml = parser.parseFromString(xml, "application/xml");
+    const texts = [...documentXml.getElementsByTagName("a:t")].map((node) => node.textContent).filter(Boolean);
+    const relName = name.replace("ppt/slides/", "ppt/slides/_rels/") + ".rels";
+    const relXml = archive.file(relName) ? await archive.file(relName).async("text") : "";
+    const relDocument = parser.parseFromString(relXml, "application/xml");
+    const images = [];
+    for (const relation of [...relDocument.getElementsByTagName("Relationship")]) {
+      if (relation.getAttribute("Type")?.endsWith("/image")) {
+        const targetName = relation.getAttribute("Target")?.replace("../", "ppt/");
+        const imageFile = archive.file(targetName);
+        if (imageFile) images.push(URL.createObjectURL(new Blob([await imageFile.async("arraybuffer")])));
+      }
+    }
+    activePptx.push({ texts, images });
+  }
+  activePptxSlide = 0;
+  drawPptxSlide(content);
+}
+
+function drawPptxSlide(content) {
+  if (!activePptx.length) {
+    document.querySelector("#pptx-slide").innerHTML = '<div class="notice error">No slides were found in this PPTX file.</div>';
+    return;
+  }
+  const slide = activePptx[activePptxSlide];
+  document.querySelector("#pptx-slide").innerHTML = `${slide.images.map((url) => `<img src="${url}" alt="">`).join("")}<div>${slide.texts.map((text) => `<p>${escapeHtml(text)}</p>`).join("")}</div>`;
+  document.querySelector("#pptx-page").textContent = `Slide ${activePptxSlide + 1} of ${activePptx.length}`;
+  document.querySelector("#pptx-prev").disabled = activePptxSlide === 0;
+  document.querySelector("#pptx-next").disabled = activePptxSlide === activePptx.length - 1;
+  const percent = Math.round((activePptxSlide + 1) / activePptx.length * 100);
+  if (percent >= 100) markContentComplete(content.id, 100);
+  else {
+    const { assignment } = currentTrainingContext();
+    if (assignment) updateContentProgress(state, assignment.id, content.id, percent);
+    else previewProgress[content.id] = { percent, completed: false };
+    persist();
+  }
+}
+
+function renderAssessmentArea() {
+  const { assignment, course } = currentTrainingContext();
+  const target = document.querySelector("#assessment-area");
+  if (!target || !course) return;
+  const attempts = assignment ? state.attempts.filter((item) => item.assignmentId === assignment.id).length : 0;
+  const complete = assignment ? requiredContentComplete(state, assignment) : Object.values(previewProgress).every((item) => item.completed);
+  if (!assignment) {
+    target.innerHTML = `<section class="section"><h3>Assessment preview</h3>${course.questions.map((question, index) => `<div class="quiz-question"><strong>${index + 1}. ${escapeHtml(question.prompt)}</strong><ol>${question.options.map((option) => `<li>${escapeHtml(option)}</li>`).join("")}</ol></div>`).join("")}<p class="muted">Answers and scoring are disabled in preview mode.</p></section>`;
+    return;
+  }
+  target.innerHTML = complete
+    ? `<section class="section"><h3>Assessment</h3><p class="muted">${attempts} of ${course.maxAttempts} attempts used. Minimum passing score: ${course.passThreshold}%.</p><form id="quiz-form" class="quiz-list">${course.questions.map((question, index) => `<fieldset class="quiz-question"><legend>${index + 1}. ${escapeHtml(question.prompt)}</legend>${question.options.map((option, optionIndex) => `<label class="option"><input type="radio" name="answer-${index}" value="${optionIndex}" required><span>${escapeHtml(option)}</span></label>`).join("")}</fieldset>`).join("")}${course.acknowledgment ? '<label class="option"><input type="checkbox" name="acknowledged"><span>I acknowledge that I reviewed the required training.</span></label>' : ""}<div class="actions"><button class="btn" type="submit" ${attempts >= course.maxAttempts ? "disabled" : ""}>Submit assessment</button></div></form></section>`
+    : `<section class="section notice warning">Complete all required training content before the assessment becomes available.</section>`;
+}
+
+async function handleCourseForm(form) {
+  const data = new FormData(form);
+  const lesson = String(data.get("lesson") || "").trim();
+  const content = courseDraftContent
+    .filter((item) => item.type !== "text" || lesson)
+    .map((item) => item.type === "text"
+      ? { ...item, required: true }
+      : { ...item });
+  if (lesson && !content.some((item) => item.type === "text")) {
+    content.unshift({ id: `CONTENT-${crypto.randomUUID()}`, title: "Course introduction", type: "text", required: true, source: "inline" });
+  }
+  const questions = [...form.querySelectorAll(".question-builder")].map((block) => {
+    const index = block.dataset.question;
+    return {
+      prompt: data.get(`question-${index}`),
+      options: [0, 1, 2, 3].map((optionIndex) => data.get(`option-${index}-${optionIndex}`)).filter((option) => option?.trim()),
+      answer: Number(data.get(`answer-${index}`))
+    };
+  });
+  const input = {
+    title: data.get("title"),
+    category: data.get("category"),
+    duration: data.get("duration"),
+    description: data.get("description"),
+    lesson,
+    acknowledgment: Boolean(data.get("acknowledgment")),
+    passThreshold: data.get("passThreshold"),
+    maxAttempts: data.get("maxAttempts"),
+    expirationDays: data.get("expirationDays"),
+    content,
+    questions
+  };
+  const storedFileIds = [];
+  try {
+    for (const item of content) {
+      const file = courseDraftFiles.get(item.fileId);
+      if (!file) continue;
+      await storeFile(item.fileId, file);
+      storedFileIds.push(item.fileId);
+    }
+    if (form.dataset.courseId) {
+      const result = updateCourse(state, form.dataset.courseId, input);
+      return result.removedFileIds;
+    }
+    createCourse(state, input);
+    return [];
+  } catch (error) {
+    await Promise.all(storedFileIds.map((fileId) => deleteFile(fileId)));
+    throw error;
+  }
+}
+
+async function handleForm(form) {
+  const data = Object.fromEntries(new FormData(form));
+  const formId = form.getAttribute("id");
+  try {
+    if (formId === "course-form") {
+      const removedFileIds = await handleCourseForm(form);
+      notify(form.dataset.courseId ? "Managed course updated." : "Managed course created.");
+      persist();
+      dialog.close();
+      render();
+      if (removedFileIds.length) {
+        Promise.all(removedFileIds.map((fileId) => deleteFile(fileId))).catch((error) => {
+          notify(`Course saved, but removed file cleanup failed: ${error.message}`);
+        });
+      }
+      return;
+    } else if (formId === "driver-form") {
+      createDriver(state, { name: data.name, id: data.id });
+      notify("Demo driver added.");
+    } else if (formId === "assignment-form") {
+      createAssignment(state, data);
+      notify("Training assigned.");
+    } else if (formId === "quiz-form") {
+      const assignment = assignmentFor(activeAssignmentId);
+      const course = assignment && courseFor(assignment.courseId);
+      const answers = course.questions.map((_, index) => Number(data[`answer-${index}`]));
+      const result = submitAttempt(state, assignment.id, answers, Boolean(data.acknowledged));
+      persist();
+      dialog.close();
+      render();
+      notify(result.attempt.passed ? `Passed with ${result.attempt.score}%.` : `Score ${result.attempt.score}%. ${result.assignment.status === "Failed" ? "Remedial training was assigned." : "Retry is available."}`);
+      return;
+    }
+    persist();
+    dialog.close();
+    render();
+  } catch (error) {
+    const existing = form.querySelector(".form-error");
+    if (existing) existing.remove();
+    form.insertAdjacentHTML("afterbegin", `<div class="notice error form-error">${escapeHtml(error.message)}</div>`);
+  }
+}
+
+function certificateHtml(assignment) {
+  const driver = driverFor(assignment.driverId);
+  const course = courseFor(assignment.courseId);
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Delgado LMS Certificate</title><style>body{font-family:Aptos,"Segoe UI",-apple-system,BlinkMacSystemFont,Arial,sans-serif;text-align:center;padding:10vh 8vw;color:#17324a;background:#f7fafc}.certificate{border:10px double #c6922c;padding:4rem;background:#fff}.name{font-size:2rem;font-weight:bold;margin:1.5rem;color:#174d78}small{color:#5e7182}</style></head><body><article class="certificate"><p>DELGADO LOGISTICS • TRAINING CENTER</p><h1 style="color:#174d78">Certificate of Completion</h1><p>This certifies that</p><div class="name">${escapeHtml(driver?.name)}</div><p>completed <strong>${escapeHtml(course?.title)}</strong></p><p>Employee ID ${escapeHtml(driver?.id)} · Completed ${formatDate(assignment.completedAt)} · Score ${assignment.score}%</p><small>Demonstration certificate — not an official compliance record</small></article></body></html>`;
+}
+
+document.addEventListener("click", (event) => {
+  const navigationTrigger = event.target.closest("#nav-toggle, #sidebar-brand-toggle");
+  if (navigationTrigger) {
+    if (isCompactNavigation()) {
+      setNavigationOpen(navigationTrigger.id === "nav-toggle"
+        ? navToggle.getAttribute("aria-expanded") !== "true"
+        : sidebarBrandToggle.getAttribute("aria-expanded") !== "true");
+    } else if (event.detail === 0) {
+      setNavigationOpen(navigationTrigger.getAttribute("aria-expanded") !== "true");
+    } else {
+      setNavigationOpen(true);
+    }
+    return;
+  }
+  if (event.target.closest("#nav-scrim")) {
+    setNavigationOpen(false);
+    return;
+  }
+  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  if (target?.hasAttribute("data-view")) {
+    setView(target.dataset.view);
+    setNavigationOpen(!isCompactNavigation());
+  }
+  if (target?.hasAttribute("data-open")) {
+    if (target.dataset.open === "course-form") courseForm();
+    if (target.dataset.open === "driver-form") driverForm();
+    if (target.dataset.open === "assignment-form") assignmentForm();
+  }
+  if (target?.hasAttribute("data-preview")) previewCourse(target.dataset.preview);
+  if (target?.hasAttribute("data-edit-course")) courseForm(courseFor(target.dataset.editCourse));
+  if (target?.hasAttribute("data-start")) openTraining(target.dataset.start);
+  if (target?.id === "add-training-files") document.querySelector("#course-files")?.click();
+  if (target?.hasAttribute("data-content-remove")) {
+    const index = courseDraftContent.findIndex((item) => item.id === target.dataset.contentRemove);
+    if (index >= 0) {
+      courseDraftFiles.delete(courseDraftContent[index].fileId);
+      courseDraftContent.splice(index, 1);
+      renderCourseDraftContent();
+    }
+  }
+  if (target?.hasAttribute("data-content-move")) {
+    const index = Number(target.dataset.contentMove);
+    const nextIndex = index + Number(target.dataset.direction);
+    if (nextIndex >= 0 && nextIndex < courseDraftContent.length) {
+      [courseDraftContent[index], courseDraftContent[nextIndex]] = [courseDraftContent[nextIndex], courseDraftContent[index]];
+      renderCourseDraftContent();
+    }
+  }
+  if (target?.hasAttribute("data-certificate")) {
+    view = "certificate";
+    render();
+  }
+  if (target?.hasAttribute("data-complete-content")) markContentComplete(target.dataset.completeContent);
+  if (target?.hasAttribute("data-delete-driver")) {
+    const driver = state.drivers.find((item) => item.id === target.dataset.deleteDriver);
+    if (driver && window.confirm(`Delete ${driver.name} (${driver.id}) and all of their assigned training history?`)) {
+      deleteDriver(state, driver.id);
+      persist();
+      render();
+      notify("Driver deleted.");
+    }
+  }
+  if (target?.hasAttribute("data-delete-course")) {
+    const course = courseFor(target.dataset.deleteCourse);
+    if (course && window.confirm(`Delete "${course.title}" and all assigned training and attempt history for this course?`)) {
+      const deleted = deleteCourse(state, course.id);
+      persist();
+      render();
+      notify("Course deleted.");
+      Promise.all(deleted.fileIds.map((fileId) => deleteFile(fileId))).catch((error) => {
+        notify(`Course record deleted, but file cleanup failed: ${error.message}`);
+      });
+    }
+  }
+  if (target?.hasAttribute("data-delete-assignment")) {
+    const assignment = assignmentFor(target.dataset.deleteAssignment);
+    if (assignment && window.confirm(`Delete assigned training ${assignment.id} and its attempt history?`)) {
+      deleteAssignment(state, assignment.id);
+      persist();
+      render();
+      notify("Assigned training deleted.");
+    }
+  }
+  if (target?.hasAttribute("data-close-dialog")) dialog.close();
+  if (target?.hasAttribute("data-download-certificate")) {
+    const assignment = assignmentFor(target.dataset.downloadCertificate);
+    const url = URL.createObjectURL(new Blob([certificateHtml(assignment)], { type: "text/html" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `delgado-certificate-${assignment.id}.html`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+  if (target?.id === "add-question") {
+    const container = document.querySelector("#course-questions");
+    const index = container.querySelectorAll(".question-builder").length;
+    container.insertAdjacentHTML("beforeend", questionTemplate(index));
+  }
+  if (target?.id === "pdf-prev" && activePdfPage > 1) {
+    activePdfPage -= 1;
+    drawPdfPage(currentTrainingContext().course.content.find((item) => item.id === activeContentId));
+  }
+  if (target?.id === "pdf-next" && activePdfPage < activePdf.numPages) {
+    activePdfPage += 1;
+    drawPdfPage(currentTrainingContext().course.content.find((item) => item.id === activeContentId));
+  }
+  if (target?.id === "pptx-prev" && activePptxSlide > 0) {
+    activePptxSlide -= 1;
+    drawPptxSlide(currentTrainingContext().course.content.find((item) => item.id === activeContentId));
+  }
+  if (target?.id === "pptx-next" && activePptxSlide < activePptx.length - 1) {
+    activePptxSlide += 1;
+    drawPptxSlide(currentTrainingContext().course.content.find((item) => item.id === activeContentId));
+  }
+  if (target?.matches("[data-content-id]")) renderTrainingContent(target.dataset.contentId);
+  if (target?.id === "export-csv") {
+    if (!filterReportAssignments(state, reportFilters).length) {
+      notify("No training records are available to export.");
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([exportCsv(state, reportFilters)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "delgado-lms-demo-register.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+    notify("Training records exported.");
+  }
+  if (target?.id === "print-certificate") window.print();
+});
+
+document.addEventListener("submit", (event) => {
+  if (event.target.matches("#course-form, #driver-form, #assignment-form, #quiz-form")) {
+    event.preventDefault();
+    handleForm(event.target);
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.id === "assignment-filter") document.querySelector("#assignment-table").innerHTML = assignmentTable(event.target.value);
+  if (event.target.matches("#report-driver-filter, #report-course-filter, #report-status-filter")) {
+    reportFilters = {
+      driverId: document.querySelector("#report-driver-filter").value,
+      courseId: document.querySelector("#report-course-filter").value,
+      status: document.querySelector("#report-status-filter").value
+    };
+    renderReports();
+  }
+  if (event.target.id === "course-files") addTrainingFiles(event.target);
+  if (event.target.matches("[data-content-required]")) {
+    const item = courseDraftContent.find((content) => content.id === event.target.dataset.contentRequired);
+    if (item) item.required = event.target.checked;
+  }
+});
+
+roleSelect.addEventListener("change", () => {
+  selectedRole = roleSelect.value;
+  view = "dashboard";
+  setNavigationOpen(false);
+  render();
+});
+
+sidebarBrandToggle.addEventListener("pointerenter", () => {
+  if (!isCompactNavigation()) setNavigationOpen(true);
+});
+sidebar.addEventListener("pointerleave", closeDesktopNavigationWhenOutside);
+sidebar.addEventListener("focusout", (event) => {
+  if (!isCompactNavigation() && !sidebar.contains(event.relatedTarget) && !sidebar.matches(":hover")) {
+    closeDesktopNavigationWhenOutside();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  const expanded = sidebar.classList.contains("is-open");
+  if (event.key === "Escape" && expanded) {
+    setNavigationOpen(false);
+    (isCompactNavigation() ? navToggle : sidebarBrandToggle).focus();
+  }
+});
+
+window.matchMedia("(min-width: 1101px)").addEventListener("change", () => setNavigationOpen(false));
+
+document.querySelector("#reset").addEventListener("click", async () => {
+  if (!window.confirm("Reset all local demo data and uploaded files?")) return;
+  state = createInitialState();
+  localStorage.removeItem(STORAGE_KEY);
+  persist();
+  await clearFiles();
+  selectedRole = "admin";
+  view = "dashboard";
+  render();
+  notify("Demo data reset.");
+});
+
+render();

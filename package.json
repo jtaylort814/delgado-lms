@@ -1,0 +1,24 @@
+{
+  "name": "delgado-lms-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "npm run build && node --test tests/*.test.js && playwright test",
+    "test:unit": "npm run build && node --test tests/*.test.js",
+    "test:e2e": "playwright test",
+    "start": "npm run build && python -m http.server 8000"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "ffmpeg-static": "^5.3.0"
+  }
+}

@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  STORAGE_KEY,
+  assignmentStatus,
+  courseProgress,
+  createAssignment,
+  createCourse,
+  createDriver,
+  createInitialState,
+  deleteAssignment,
+  deleteCourse,
+  deleteDriver,
+  exportCsv,
+  loadState,
+  requiredContentComplete,
+  saveState,
+  scoreAnswers,
+  submitAttempt,
+  updateCourse,
+  updateContentProgress
+} from "../assets/model.js";
+
+const now = new Date("2026-01-15T12:00:00Z");
+
+test("initial state includes the documented synthetic records", () => {
+  const state = createInitialState(now);
+  assert.equal(state.drivers.length, 4);
+  assert.equal(state.courses.length, 6);
+  assert.equal(state.assignments.length, 8);
+  assert.equal(state.assignments[0].dueDate, "2026-01-13");
+});
+
+test("duplicate open assignments are rejected", () => {
+  const state = createInitialState(now);
+  assert.throws(
+    () => createAssignment(state, { driverId: "DRV-101", courseId: "COURSE-001", dueDate: "2026-02-01" }),
+    /already has an open assignment/
+  );
+});
+
+test("assignment creation rejects unknown records", () => {
+  const state = createInitialState(now);
+  assert.throws(
+    () => createAssignment(state, { driverId: "UNKNOWN", courseId: "COURSE-001", dueDate: "2026-02-01" }),
+    /valid demo driver/
+  );
+});
+
+test("quiz scoring respects the course threshold", () => {
+  const course = createInitialState(now).courses[0];
+  assert.deepEqual(scoreAnswers(course, [1, 0]), { score: 100, passed: true });
+  assert.deepEqual(scoreAnswers(course, [0, 0]), { score: 50, passed: false });
+});
+
+test("a passing attempt completes and acknowledges an assignment", () => {
+  const state = createInitialState(now);
+  const assignment = state.assignments[0];
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  const result = submitAttempt(state, assignment.id, [1, 0], true, now);
+  assert.equal(result.attempt.passed, true);
+  assert.equal(assignment.status, "Completed");
+  assert.equal(courseProgress(state, assignment), 100);
+  assert.equal(assignment.score, 100);
+  assert.equal(assignment.acknowledgedAt, "2026-01-15");
+});
+
+test("a failing attempt leaves the assignment open", () => {
+  const state = createInitialState(now);
+  const assignment = state.assignments[0];
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  const result = submitAttempt(state, assignment.id, [0, 1], true, now);
+  assert.equal(result.attempt.passed, false);
+  assert.equal(assignment.status, "Open");
+});
+
+test("course and driver creation validate required values", () => {
+  const state = createInitialState(now);
+  assert.throws(() => createDriver(state, { name: "Test Driver", id: "DRV-101" }), /already exists/);
+  assert.throws(() => createCourse(state, {
+    title: "",
+    category: "General",
+    duration: 10,
+    description: "Description",
+    lesson: "",
+    content: [{ id: "CONTENT-T", title: "Lesson", type: "text", required: true }],
+    questions: [{ prompt: "Question?", options: ["A", "B", "C", "D"], answer: 0 }],
+    passThreshold: 80,
+    maxAttempts: 3,
+    acknowledgment: false
+  }), /course title/);
+});
+
+test("driver IDs are entered and validated", () => {
+  const state = createInitialState(now);
+  const driver = createDriver(state, { name: "Fictitious Driver", id: "DRV-999" }, now);
+  assert.equal(driver.id, "DRV-999");
+  assert.equal(state.drivers.at(-1), driver);
+  assert.throws(() => createDriver(state, { name: "Duplicate Driver", id: "DRV-999" }), /already exists/);
+});
+
+test("deleting a driver cascades its assignments and attempts", () => {
+  const state = createInitialState(now);
+  deleteDriver(state, "DRV-204", now);
+  assert.equal(state.drivers.some((driver) => driver.id === "DRV-204"), false);
+  assert.equal(state.assignments.some((assignment) => assignment.driverId === "DRV-204"), false);
+  assert.equal(state.attempts.some((attempt) => attempt.assignmentId === "ASN-004"), false);
+});
+
+test("deleting a course cascades assignments and returns uploaded file IDs", () => {
+  const state = createInitialState(now);
+  state.courses[0].content[0].fileId = "FILE-001";
+  const deleted = deleteCourse(state, "COURSE-001", now);
+  assert.equal(deleted.fileIds[0], "FILE-001");
+  assert.equal(state.courses.some((course) => course.id === "COURSE-001"), false);
+  assert.equal(state.assignments.some((assignment) => assignment.courseId === "COURSE-001"), false);
+});
+
+test("deleting an assignment removes its attempt history", () => {
+  const state = createInitialState(now);
+  deleteAssignment(state, "ASN-004", now);
+  assert.equal(state.assignments.some((assignment) => assignment.id === "ASN-004"), false);
+  assert.equal(state.attempts.some((attempt) => attempt.assignmentId === "ASN-004"), false);
+});
+
+test("course creation accepts mixed content and assessment settings", () => {
+  const state = createInitialState(now);
+  const course = createCourse(state, {
+    title: "Test course",
+    category: "General",
+    duration: 10,
+    description: "Description",
+    lesson: "Lesson",
+    content: [
+      { id: "CONTENT-PDF", title: "Guide.pdf", type: "pdf", required: true },
+      { id: "CONTENT-MP4", title: "Narration.mp4", type: "video", required: true }
+    ],
+    questions: [{ prompt: "Question?", options: ["A", "B", "C", "D"], answer: 0 }],
+    passThreshold: 80,
+    maxAttempts: 2,
+    acknowledgment: false
+  }, now);
+  assert.equal(course.content.length, 2);
+  assert.equal(course.maxAttempts, 2);
+});
+
+test("course edits append ordered training and gate existing assignments until required items are complete", () => {
+  const state = createInitialState(now);
+  const course = state.courses[0];
+  const assignment = state.assignments[0];
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  const addedContent = [
+    { id: "CONTENT-PDF", title: "Guide.pdf", type: "pdf", required: true, fileId: "FILE-PDF", fileName: "Guide.pdf" },
+    { id: "CONTENT-VIDEO", title: "Safety.mp4", type: "video", required: false, fileId: "FILE-VIDEO", fileName: "Safety.mp4" }
+  ];
+
+  const { course: updated, removedFileIds } = updateCourse(state, course.id, {
+    ...course,
+    content: [...course.content, ...addedContent]
+  }, now);
+
+  assert.deepEqual(removedFileIds, []);
+  assert.deepEqual(updated.content.map((item) => item.id), ["CONTENT-001", "CONTENT-PDF", "CONTENT-VIDEO"]);
+  assert.equal(requiredContentComplete(state, assignment), false);
+  assert.throws(() => submitAttempt(state, assignment.id, [1, 0], true, now), /required training content/);
+  updateContentProgress(state, assignment.id, "CONTENT-PDF", 100, now);
+  assert.equal(requiredContentComplete(state, assignment), true);
+
+  const result = updateCourse(state, course.id, {
+    ...updated,
+    content: [updated.content[0], updated.content[2]]
+  }, now);
+  assert.deepEqual(result.removedFileIds, ["FILE-PDF"]);
+  assert.deepEqual(result.course.content.map((item) => item.id), ["CONTENT-001", "CONTENT-VIDEO"]);
+});
+
+test("state persists and invalid stored state falls back safely", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value)
+  };
+  const state = createInitialState(now);
+  saveState(storage, state);
+  assert.deepEqual(loadState(storage), state);
+  values.set(STORAGE_KEY, "{bad json");
+  assert.equal(loadState(storage).version, 2);
+});
+
+test("assessment is blocked until required content is complete", () => {
+  const state = createInitialState(now);
+  const assignment = state.assignments[0];
+  assert.equal(requiredContentComplete(state, assignment), false);
+  assert.throws(() => submitAttempt(state, assignment.id, [1, 0], true, now), /required training content/);
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  assert.equal(requiredContentComplete(state, assignment), true);
+});
+
+test("course progress reaches 100 only after passing the assessment", () => {
+  const state = createInitialState(now);
+  const assignment = state.assignments[0];
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  assert.equal(courseProgress(state, assignment), 99);
+  assert.equal(assignment.status, "Open");
+
+  submitAttempt(state, assignment.id, [1, 0], true, now);
+  assert.equal(assignment.status, "Completed");
+  assert.equal(courseProgress(state, assignment), 100);
+});
+
+test("maximum attempts automatically assign remedial training", () => {
+  const state = createInitialState(now);
+  const assignment = state.assignments[0];
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  submitAttempt(state, assignment.id, [0, 1], true, now);
+  submitAttempt(state, assignment.id, [0, 1], true, now);
+  submitAttempt(state, assignment.id, [0, 1], true, now);
+  assert.equal(assignment.status, "Failed");
+  const remedial = state.assignments.find((item) => item.remedialReason && item.driverId === assignment.driverId);
+  assert.ok(remedial);
+  assert.equal(remedial.status, "Open");
+});
+
+test("passing recurring training schedules the next assignment", () => {
+  const state = createInitialState(now);
+  const assignment = createAssignment(state, {
+    driverId: "DRV-318",
+    courseId: "COURSE-001",
+    dueDate: "2026-02-01",
+    expirationDate: "2027-02-01",
+    recurrence: "annually"
+  }, now);
+  updateContentProgress(state, assignment.id, "CONTENT-001", 100, now);
+  submitAttempt(state, assignment.id, [1, 0], true, now);
+  const recurring = state.assignments.find((item) => item.id !== assignment.id && item.recurrence === "annually");
+  assert.equal(recurring.dueDate, "2027-02-01");
+});
+
+test("CSV includes Excel-compatible headers, records, and escaped values", () => {
+  const state = createInitialState(now);
+  state.drivers[0].name = 'Avery, "Demo"';
+  const csv = exportCsv(state);
+  assert.match(csv, /^\uFEFF"Driver Name","Driver ID","Course Name","Training Status","Completion Date","Test Score","Assessment Result"/);
+  assert.match(csv, /"Avery, ""Demo"""/);
+  assert.match(csv, /"Jordan Lee","DRV-204","Cargo Securement","Completed","2026-01-15","100","Passed"/);
+  assert.ok(csv.includes("\r\n"));
+  assert.equal(csv.split("\r\n").length, state.assignments.length + 1);
+});
+
+test("CSV export applies report filters and emits only a header when no records match", () => {
+  const state = createInitialState(now);
+  const csv = exportCsv(state, {
+    driverId: "DRV-101",
+    courseId: "COURSE-001",
+    status: "Overdue"
+  });
+  assert.equal(csv.split("\r\n").length, 2);
+  assert.match(csv, /"Avery Morgan","DRV-101","Hours of Service Essentials","Overdue"/);
+  assert.doesNotMatch(csv, /Jordan Lee|Cargo Securement/);
+
+  const emptyCsv = exportCsv(state, {
+    driverId: "DRV-101",
+    courseId: "COURSE-003"
+  });
+  assert.equal(emptyCsv.split("\r\n").length, 1);
+});
+
+test("assignment status distinguishes overdue records", () => {
+  const state = createInitialState(now);
+  assert.equal(assignmentStatus(state.assignments[0], now), "Overdue");
+  assert.equal(assignmentStatus(state.assignments[1], now), "Open");
+});
