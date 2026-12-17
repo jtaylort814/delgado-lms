@@ -109,6 +109,64 @@ function mapUser(user) {
   return { id: user.id, email: user.email, role: user.role, driverId: user.driver_id };
 }
 
+function validateDriver(input) {
+  const name = String(input.name || "").trim();
+  const employeeId = String(input.employeeId ?? input.id ?? "").trim().toUpperCase();
+  const truckNumber = String(input.truckNumber ?? "").trim();
+  const email = String(input.email || "").trim();
+  const phone = String(input.phone || "").trim();
+  const status = String(input.status || "Active");
+  if (!name) throw Object.assign(new Error("Enter a driver name."), { status: 400 });
+  if (!employeeId) throw Object.assign(new Error("Enter a driver ID."), { status: 400 });
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Object.assign(new Error("Enter a valid email address."), { status: 400 });
+  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw Object.assign(new Error("Enter a valid phone number."), { status: 400 });
+  if (!["Active", "Inactive"].includes(status)) throw Object.assign(new Error("Status must be Active or Inactive."), { status: 400 });
+  return { name, employeeId, truckNumber, email, phone, status };
+}
+
+function mapDriver(driver) {
+  return {
+    id: driver.id,
+    employeeId: driver.employee_id,
+    name: driver.name,
+    truckNumber: driver.truck_number,
+    email: driver.email,
+    phone: driver.phone,
+    status: driver.status
+  };
+}
+
+async function listDrivers(db) {
+  const result = await db.query("SELECT * FROM drivers ORDER BY name, employee_id");
+  return result.rows.map(mapDriver);
+}
+
+async function createDriverRecord(db, input) {
+  const driver = validateDriver(input);
+  const id = randomUUID();
+  const result = await db.query(
+    `INSERT INTO drivers (id, employee_id, name, truck_number, email, phone, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING *`,
+    [id, driver.employeeId, driver.name, driver.truckNumber, driver.email, driver.phone, driver.status]
+  );
+  return mapDriver(result.rows[0]);
+}
+
+async function updateDriverRecord(db, driverId, input) {
+  const existing = await db.query("SELECT * FROM drivers WHERE id=$1", [driverId]);
+  if (!existing.rows[0]) throw Object.assign(new Error("Driver not found."), { status: 404 });
+  const driver = validateDriver({ ...existing.rows[0], employeeId: existing.rows[0].employee_id, truckNumber: existing.rows[0].truck_number, ...input });
+  const result = await db.query(
+    `UPDATE drivers
+     SET employee_id=$2, name=$3, truck_number=$4, email=$5, phone=$6, status=$7, updated_at=now()
+     WHERE id=$1
+     RETURNING *`,
+    [driverId, driver.employeeId, driver.name, driver.truckNumber, driver.email, driver.phone, driver.status]
+  );
+  return mapDriver(result.rows[0]);
+}
+
 export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   if (!db) throw new Error("A PostgreSQL-compatible database is required.");
   const app = express();
@@ -195,6 +253,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     req.user = await authenticatedUser(db, req);
     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
     next();
+  }));
+
+  app.get("/api/drivers", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ drivers: await listDrivers(db) });
+  }));
+
+  app.post("/api/drivers", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.status(201).json({ driver: await createDriverRecord(db, req.body || {}) });
+  }));
+
+  app.patch("/api/drivers/:driverId", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ driver: await updateDriverRecord(db, req.params.driverId, req.body || {}) });
   }));
 
   app.get("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {

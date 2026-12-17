@@ -282,7 +282,7 @@ test("adds, orders, removes, and persists multiple files on an existing course",
   await expect(page.getByRole("button", { name: "Submit assessment" })).toHaveCount(0);
 });
 
-test("creates a driver with an entered ID and persists it after reload", async ({ page }) => {
+test("creates, validates, edits, and persists driver information", async ({ page }) => {
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
 
@@ -299,6 +299,12 @@ test("creates a driver with an entered ID and persists it after reload", async (
   });
   await page.getByLabel("Fictional name").fill("Morgan Test Driver");
   await page.getByLabel("Driver ID").fill("DRV-999");
+  await page.getByLabel("Truck/Unit number").fill("00124");
+  await page.getByLabel("Email address").fill("invalid-email");
+  await page.getByLabel("Phone number").fill("555-0100");
+  await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
+  await expect(page.getByText("Enter a valid email address.")).toBeVisible();
+  await page.getByLabel("Email address").fill("morgan@example.com");
   await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
 
   expect(await page.evaluate(() => window.__driverSubmitTriggered)).toBe(true);
@@ -316,12 +322,23 @@ test("creates a driver with an entered ID and persists it after reload", async (
   expect(storedState.drivers).toContainEqual(expect.objectContaining({
     id: generatedId,
     name: "Morgan Test Driver",
+    truckNumber: "00124",
+    email: "morgan@example.com",
+    phone: "555-0100",
     status: "Active"
   }));
 
   await page.reload();
   await clickNavigation(page, "Drivers");
   await expect(page.getByRole("row", { name: /Morgan Test Driver/ })).toBeVisible();
+  await page.getByRole("row", { name: /Morgan Test Driver/ }).getByRole("button", { name: "Edit Driver" }).click();
+  await expect(page.getByLabel("Truck/Unit number")).toHaveValue("00124");
+  await page.getByLabel("Fictional name").fill("Morgan Updated");
+  await page.getByLabel("Truck/Unit number").fill("00400");
+  await page.getByLabel("Email address").fill("updated@example.com");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByText("Driver changes saved.")).toBeVisible();
+  await expect(page.getByRole("row", { name: /Morgan Updated/ })).toBeVisible();
 
   await clickNavigation(page, "Assignments");
   await page.locator("#main").getByRole("button", { name: "Assign training" }).click();

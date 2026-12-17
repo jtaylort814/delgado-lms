@@ -42,11 +42,20 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
   ];
   for (const user of users) {
     const found = await db.query("SELECT id FROM users WHERE lower(email) = lower($1)", [user.email]);
-    if (found.rows.length) continue;
-    await db.query(
-      `INSERT INTO users (id, email, role, driver_id, password_hash)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [randomUUID(), user.email, user.role, user.driverId, await hashPassword(user.password)]
-    );
+    if (!found.rows.length) {
+      await db.query(
+        `INSERT INTO users (id, email, role, driver_id, password_hash)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [randomUUID(), user.email, user.role, user.driverId, await hashPassword(user.password)]
+      );
+    }
+    if (user.role === "driver" && user.driverId) {
+      await db.query(
+        `INSERT INTO drivers (id, employee_id, name, email, status)
+         VALUES ($1, $2, $3, $4, 'Active')
+         ON CONFLICT (id) DO NOTHING`,
+        [user.driverId, user.driverId, "Demo Driver", user.email]
+      );
+    }
   }
 }

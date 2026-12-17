@@ -141,10 +141,10 @@ export function createInitialState(now = new Date()) {
     version: 2,
     initializedAt: now.toISOString(),
     drivers: [
-      { id: "DRV-101", name: "Avery Morgan", status: "Active" },
-      { id: "DRV-204", name: "Jordan Lee", status: "Active" },
-      { id: "DRV-318", name: "Taylor Brooks", status: "Active" },
-      { id: "DRV-427", name: "Riley Davis", status: "Inactive" }
+      { id: "DRV-101", name: "Avery Morgan", status: "Active", truckNumber: "", email: "", phone: "" },
+      { id: "DRV-204", name: "Jordan Lee", status: "Active", truckNumber: "", email: "", phone: "" },
+      { id: "DRV-318", name: "Taylor Brooks", status: "Active", truckNumber: "", email: "", phone: "" },
+      { id: "DRV-427", name: "Riley Davis", status: "Inactive", truckNumber: "", email: "", phone: "" }
     ],
     courses,
     assignments: [
@@ -172,6 +172,12 @@ export function loadState(storage, fallback = createInitialState()) {
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== 2) throw new Error("Unsupported demo state");
+    parsed.drivers = (parsed.drivers || []).map((driver) => ({
+      ...driver,
+      truckNumber: driver.truckNumber ?? "",
+      email: driver.email ?? "",
+      phone: driver.phone ?? ""
+    }));
     return parsed;
   } catch {
     return fallback;
@@ -417,9 +423,34 @@ export function createDriver(state, input, now = new Date()) {
   const id = input.id?.trim().toUpperCase();
   if (!name || !id) throw new Error("Enter a fictional driver name and driver ID.");
   if (state.drivers.some((driver) => driver.id === id)) throw new Error("That demo employee ID already exists.");
-  const driver = { id, name, status: "Active" };
+  const truckNumber = String(input.truckNumber ?? "").trim();
+  const email = input.email?.trim() || "";
+  const phone = input.phone?.trim() || "";
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
+  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw new Error("Enter a valid phone number.");
+  const driver = { id, name, status: "Active", truckNumber, email, phone };
   state.drivers.push(driver);
   addActivity(state, "Demo driver added", `${name} (${id})`, now);
+  return driver;
+}
+
+export function updateDriver(state, driverId, input, now = new Date()) {
+  const driver = state.drivers.find((item) => item.id === driverId);
+  if (!driver) throw new Error("Driver not found.");
+  const name = input.name?.trim();
+  if (!name) throw new Error("Enter a fictional driver name.");
+  const email = input.email?.trim() || "";
+  const phone = input.phone?.trim() || "";
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
+  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw new Error("Enter a valid phone number.");
+  Object.assign(driver, {
+    name,
+    truckNumber: String(input.truckNumber ?? "").trim(),
+    email,
+    phone,
+    status: input.status || driver.status
+  });
+  addActivity(state, "Driver updated", `${driver.name} (${driver.id})`, now);
   return driver;
 }
 
