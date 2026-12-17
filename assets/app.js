@@ -7,6 +7,9 @@ import {
   createCourse,
   createBulkAssignments,
   createDriver,
+  createOfficeEmployee,
+  createOfficeEmployeeAssignment,
+  createBulkOfficeAssignments,
   createInitialState,
   exportCsv,
   filterReportAssignments,
@@ -17,9 +20,18 @@ import {
   updateCourse,
   updateContentProgress,
   updateDriver,
+  updateOfficeEmployee,
+  deactivateOfficeEmployee,
+  reactivateOfficeEmployee,
+  deleteOfficeEmployee,
+  officeEmployeeDashboard,
   deleteAssignment,
   deleteCourse,
-  deleteDriver
+  deleteDriver,
+  normalizePhone,
+  formatPhone,
+  normalizeHireDate,
+  formatHireDate
 } from "./model.js?v=20261216";
 import { clearFiles, deleteFile, getFile, storeFile } from "./storage.js?v=20261216";
 import {
@@ -91,6 +103,7 @@ const adminViews = [
   ["dashboard", "Dashboard"],
   ["courses", "Course library"],
   ["drivers", "Drivers"],
+  ["office-employees", "Office Employees"],
   ["assignments", "Assignments"],
   ["reports", "Reports"],
   ["notifications", "Notifications"],
@@ -117,7 +130,7 @@ function emailLink(email) {
 }
 
 function phoneText(phone) {
-  const value = String(phone || "").trim();
+  const value = formatPhone(phone);
   return value ? escapeHtml(value) : "<span class=\"muted\">—</span>";
 }
 
@@ -177,7 +190,8 @@ function renderRoleOptions() {
   document.querySelector("#reset").hidden = false;
   roleSelect.innerHTML = [
     '<option value="admin">Admin demo view</option>',
-    ...state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (driver)</option>`)
+    ...state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (driver)</option>`),
+    ...state.officeEmployees.map((employee) => `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)} (office employee)</option>`)
   ].join("");
   roleSelect.value = selectedRole;
 }
@@ -186,7 +200,9 @@ function renderNav() {
   const items = backendMode
     ? backendUser?.role === "admin"
       ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"]]
-      : [["dashboard", "My training"], ["my-tests", "My tests"], ["certificate", "Certificate"]]
+      : backendUser?.role === "office_employee"
+        ? [["dashboard", "My office training"], ["my-tests", "My tests"]]
+        : [["dashboard", "My training"], ["my-tests", "My tests"], ["certificate", "Certificate"]]
     : selectedRole === "admin"
       ? adminViews
       : [["dashboard", "My training"], ["certificate", "Certificate"]];
@@ -206,7 +222,10 @@ function statusBadge(assignment) {
 }
 
 function renderDashboard() {
-  if (selectedRole !== "admin") return renderDriverDashboard();
+  if (selectedRole !== "admin") {
+    if (state.officeEmployees?.some((employee) => employee.id === selectedRole)) return renderOfficeEmployeeDashboard();
+    return renderDriverDashboard();
+  }
   const completed = state.assignments.filter((item) => item.status === "Completed").length;
   const overdue = state.assignments.filter((item) => assignmentStatus(item) === "Overdue").length;
   const open = state.assignments.length - completed;
@@ -258,6 +277,26 @@ function renderDriverDashboard() {
     </section>`;
 }
 
+function renderOfficeEmployeeDashboard() {
+  const employee = state.officeEmployees.find((item) => item.id === selectedRole);
+  if (!employee) return;
+  const dashboard = officeEmployeeDashboard(state, employee.id);
+  const assignments = state.assignments.filter((item) => item.officeEmployeeId === employee.id);
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Welcome, ${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</h1><p class="lead">Complete assigned office training and review assessment results.</p></div></div>
+    <div class="grid cards">
+      ${metric("Completion rate", `${dashboard.completionRate}%`, "Assigned office training")}
+      ${metric("Pending", dashboard.pending, "Coursework remaining")}
+      ${metric("Overdue", dashboard.overdue, "Requires attention")}
+      ${metric("Assessments", dashboard.assessmentResults.length, "Recorded attempts")}
+    </div>
+    <section class="section"><h2>My training</h2>${assignments.length ? `<div class="table-wrap"><table><thead><tr><th>Course</th><th>Due</th><th>Status</th><th>Latest score</th><th></th></tr></thead><tbody>${assignments.map((assignment) => {
+      const course = courseFor(assignment.courseId);
+      const attempts = state.attempts.filter((item) => item.assignmentId === assignment.id);
+      return `<tr><td><strong>${escapeHtml(course?.title)}</strong></td><td>${formatDate(assignment.dueDate)}</td><td>${statusBadge(assignment)}</td><td>${attempts.at(-1)?.score ?? "—"}${attempts.length ? "%" : ""}</td><td>${assignment.status === "Completed" ? "Completed" : `<button class="btn small" data-start="${assignment.id}">Start / Resume</button>`}</td></tr>`;
+    }).join("")}</tbody></table></div>` : '<div class="card empty">No office training assignments.</div>'}</section>`;
+}
+
 function renderCourses() {
   main.innerHTML = `
     <div class="page-head">
@@ -289,6 +328,20 @@ function renderDrivers() {
         return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="toolbar"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}">Edit Driver</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></div></td></tr>`;
       }).join("")}</tbody>
     </table></div>`;
+}
+
+function renderOfficeEmployees() {
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Office Employees</h1><p class="lead">Manage office employee records and training eligibility.</p></div><button class="btn" data-open="office-employee-form">Add office employee</button></div>
+    <div class="table-wrap office-employees-table-wrap"><table class="office-employees-table"><thead><tr><th>Employee ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Job Title</th><th>Department</th><th>Hire Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.officeEmployees.map((employee) => {
+      const assignments = state.assignments.filter((item) => item.officeEmployeeId === employee.id);
+      const completed = assignments.filter((item) => item.status === "Completed").length;
+      return `<tr><td>${escapeHtml(employee.employeeId || employee.id)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button><button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`;
+    }).join("")}</tbody></table></div>
+    <section class="section"><h2>Office training summary</h2><div class="grid cards">${state.officeEmployees.map((employee) => {
+      const dashboard = officeEmployeeDashboard(state, employee.id);
+      return metric(`${employee.firstName} ${employee.lastName}`, `${dashboard.completionRate}%`, `${dashboard.pending} pending · ${dashboard.overdue} overdue`);
+    }).join("")}</div></section>`;
 }
 
 function renderAssignments() {
@@ -576,7 +629,7 @@ function render() {
     return;
   }
   if (backendMode && backendUser) {
-    selectedRole = backendUser.role === "admin" ? "admin" : backendUser.driverId;
+    selectedRole = backendUser.role === "admin" ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
   }
   renderNav();
   if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests"] : [])].includes(view)) view = "dashboard";
@@ -584,6 +637,7 @@ function render() {
     dashboard: renderDashboard,
     courses: renderCourses,
     drivers: renderDrivers,
+    "office-employees": renderOfficeEmployees,
     assignments: renderAssignments,
     reports: renderReports,
     integrations: renderIntegrations,
@@ -669,6 +723,7 @@ function courseForm(course = null) {
     <form id="course-form" class="form-grid">
       <div class="field full"><label for="course-title">Course title</label><input id="course-title" name="title" value="${escapeHtml(course?.title || "")}" required></div>
       <div class="field"><label for="course-category">Category</label><input id="course-category" name="category" value="${escapeHtml(course?.category || "General")}"></div>
+      <div class="field"><label for="course-audience">Training audience</label><select id="course-audience" name="audience"><option value="Drivers" ${course?.audience === "Drivers" ? "selected" : ""}>Drivers</option><option value="Office Employees" ${course?.audience === "Office Employees" ? "selected" : ""}>Office Employees</option><option value="Both" ${(course?.audience || "Both") === "Both" ? "selected" : ""}>Both</option></select></div>
       <div class="field"><label for="course-duration">Duration (minutes)</label><input id="course-duration" name="duration" type="number" min="1" value="${course?.duration || 10}" required></div>
       <div class="field full"><label for="course-description">Description</label><textarea id="course-description" name="description" required>${escapeHtml(course?.description || "")}</textarea></div>
       <div class="field full"><label for="course-lesson">Optional introductory text</label><textarea id="course-lesson" name="lesson">${escapeHtml(course?.lesson || "")}</textarea></div>
@@ -687,6 +742,60 @@ function courseForm(course = null) {
   renderCourseDraftContent();
 }
 
+function setupEmployeeInputFormatters() {
+  dialog.querySelectorAll('input[type="tel"]').forEach((input) => {
+    input.addEventListener("input", () => {
+      input.value = formatPhone(input.value);
+    });
+  });
+
+  const hireText = dialog.querySelector("#office-hire-date");
+  const hirePicker = dialog.querySelector("#office-hire-date-picker");
+  if (hireText) {
+    hireText.addEventListener("input", () => {
+      const digits = hireText.value.replace(/\D/g, "").slice(0, 8);
+      let formatted = digits;
+      if (digits.length > 2 && digits.length <= 4) formatted = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+      if (digits.length > 4) formatted = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+      hireText.value = formatted;
+      hireText.setCustomValidity(normalizeHireDate(formatted) ? "" : "Enter a valid MM/DD/YYYY date.");
+      if (normalizeHireDate(formatted) && hirePicker) hirePicker.value = normalizeHireDate(formatted);
+    });
+    hireText.addEventListener("blur", () => {
+      const normalized = normalizeHireDate(hireText.value);
+      hireText.setCustomValidity(normalized ? "" : "Enter a valid MM/DD/YYYY date.");
+      hireText.value = normalized ? formatHireDate(normalized) : hireText.value;
+    });
+  }
+  if (hirePicker) {
+    hirePicker.addEventListener("change", () => {
+      const normalized = normalizeHireDate(hirePicker.value);
+      if (normalized && hireText) {
+        hireText.value = formatHireDate(normalized);
+        hireText.setCustomValidity("");
+      }
+    });
+  }
+}
+
+function officeEmployeeForm(employee = null) {
+  openDialog(employee ? "Edit Office Employee" : "Add Office Employee", `
+    <form id="office-employee-form" class="form-grid" novalidate>
+      <div class="field"><label for="office-employee-id">Employee ID</label><input id="office-employee-id" name="employeeId" required value="${escapeHtml(employee?.employeeId || employee?.id || "")}" ${employee ? "readonly" : ""}></div>
+      <div class="field"><label for="office-first-name">First name</label><input id="office-first-name" name="firstName" required value="${escapeHtml(employee?.firstName || "")}"></div>
+      <div class="field"><label for="office-last-name">Last name</label><input id="office-last-name" name="lastName" required value="${escapeHtml(employee?.lastName || "")}"></div>
+      <div class="field"><label for="office-email">Email</label><input id="office-email" name="email" type="email" value="${escapeHtml(employee?.email || "")}"></div>
+      <div class="field"><label for="office-phone">Phone number</label><input id="office-phone" name="phone" type="tel" inputmode="numeric" placeholder="(XXX) XXX-XXXX" value="${escapeHtml(formatPhone(employee?.phone))}"></div>
+      <div class="field"><label for="office-job-title">Job title</label><input id="office-job-title" name="jobTitle" value="${escapeHtml(employee?.jobTitle || "")}"></div>
+      <div class="field"><label for="office-department">Department</label><input id="office-department" name="department" value="${escapeHtml(employee?.department || "")}"></div>
+      <div class="field"><label for="office-hire-date">Hire date</label><input id="office-hire-date" name="hireDate" type="text" inputmode="numeric" maxlength="10" placeholder="MM/DD/YYYY" value="${escapeHtml(formatHireDate(employee?.hireDate))}" pattern="(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/\\d{4}" required><input id="office-hire-date-picker" type="date" aria-label="Choose hire date" value="${escapeHtml(normalizeHireDate(employee?.hireDate) || "")}"></div>
+      ${employee ? `<div class="field"><label for="office-status">Employment status</label><select id="office-status" name="status"><option value="Active" ${employee.status === "Active" ? "selected" : ""}>Active</option><option value="Inactive" ${employee.status === "Inactive" ? "selected" : ""}>Inactive</option></select></div>` : ""}
+      <div class="actions field full"><button class="btn" type="submit">${employee ? "Save changes" : "Add office employee"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+  if (employee) dialog.querySelector("#office-employee-form").dataset.employeeId = employee.id;
+  setupEmployeeInputFormatters();
+}
+
 function driverForm(driver = null) {
   openDialog(driver ? "Edit Driver" : "Add a demo driver", `
     <form id="driver-form" class="form-grid" novalidate>
@@ -694,18 +803,21 @@ function driverForm(driver = null) {
       <div class="field"><label for="driver-id">Driver ID</label><input id="driver-id" name="id" required placeholder="DRV-999" value="${escapeHtml(driver?.id || "")}" ${driver ? "readonly" : ""}></div>
       <div class="field"><label for="driver-truck-number">Truck/Unit number</label><input id="driver-truck-number" name="truckNumber" type="text" inputmode="text" value="${escapeHtml(driver?.truckNumber || "")}"></div>
       <div class="field"><label for="driver-email">Email address</label><input id="driver-email" name="email" type="email" value="${escapeHtml(driver?.email || "")}"></div>
-      <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" value="${escapeHtml(driver?.phone || "")}"></div>
+      <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" inputmode="numeric" placeholder="(XXX) XXX-XXXX" value="${escapeHtml(formatPhone(driver?.phone))}"></div>
       ${driver ? '<div class="field"><label for="driver-status">Status</label><select id="driver-status" name="status"><option value="Active" ' + (driver.status === "Active" ? "selected" : "") + '>Active</option><option value="Inactive" ' + (driver.status === "Inactive" ? "selected" : "") + '>Inactive</option></select></div>' : ""}
       ${driver ? `<div class="field full"><label>Driver contact details</label><div class="toolbar"><span>Email: ${emailLink(driver.email)}</span><span>Phone: ${phoneText(driver.phone)}</span></div></div>` : ""}
       <div class="actions field full"><button class="btn" type="submit">${driver ? "Save Changes" : "Add driver"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
   if (driver) dialog.querySelector("#driver-form").dataset.driverId = driver.id;
+  setupEmployeeInputFormatters();
 }
 
 function assignmentForm() {
   openDialog("Assign training", `
     <form id="assignment-form" class="form-grid">
+      <div class="field full"><label for="assignment-audience">Training audience</label><select id="assignment-audience" name="audience"><option value="driver">Driver</option><option value="office">Office Employee</option></select></div>
       <div class="field full"><label for="assignment-driver">Demo driver</label><select id="assignment-driver" name="driverId" required><option value="">Select a driver</option>${state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (${escapeHtml(driver.id)})</option>`).join("")}</select></div>
+      <div class="field full"><label for="assignment-office">Office employee</label><select id="assignment-office" name="officeEmployeeId"><option value="">Select an office employee</option>${state.officeEmployees.map((employee) => `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)} (${escapeHtml(employee.id)})</option>`).join("")}</select></div>
       <div class="field full"><label for="assignment-course">Course</label><select id="assignment-course" name="courseId" required><option value="">Select a course</option>${state.courses.map((course) => `<option value="${course.id}">${escapeHtml(course.title)}</option>`).join("")}</select></div>
       <div class="field"><label for="assignment-due">Due date</label><input id="assignment-due" name="dueDate" type="date" required></div>
       <div class="field"><label for="assignment-expiration">Expiration date</label><input id="assignment-expiration" name="expirationDate" type="date" required></div>
@@ -1088,9 +1200,22 @@ async function handleForm(form) {
         createDriver(state, data);
         notify("Demo driver added.");
       }
+    } else if (formId === "office-employee-form") {
+      if (form.dataset.employeeId) {
+        updateOfficeEmployee(state, form.dataset.employeeId, data);
+        notify("Office employee changes saved.");
+      } else {
+        createOfficeEmployee(state, data);
+        notify("Office employee added.");
+      }
     } else if (formId === "assignment-form") {
-      createAssignment(state, data);
-      notify("Training assigned.");
+      if (data.audience === "office") {
+        createOfficeEmployeeAssignment(state, { ...data, officeEmployeeId: data.officeEmployeeId });
+        notify("Office employee training assigned.");
+      } else {
+        createAssignment(state, data);
+        notify("Training assigned.");
+      }
     } else if (formId === "bulk-assignment-form") {
       const formData = new FormData(form);
       const driverIds = formData.getAll("driverIds").map(String);
@@ -1167,7 +1292,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     setNavigationOpen(!isCompactNavigation());
@@ -1182,6 +1307,7 @@ document.addEventListener("click", (event) => {
   if (target?.hasAttribute("data-open")) {
     if (target.dataset.open === "course-form") courseForm();
     if (target.dataset.open === "driver-form") driverForm();
+    if (target.dataset.open === "office-employee-form") officeEmployeeForm();
     if (target.dataset.open === "assignment-form") assignmentForm();
   }
   if (target?.hasAttribute("data-open-bulk-assignment")) openBulkAssignment();
@@ -1244,6 +1370,33 @@ document.addEventListener("click", (event) => {
   if (target?.hasAttribute("data-edit-driver")) {
     const driver = state.drivers.find((item) => item.id === target.dataset.editDriver);
     if (driver) driverForm(driver);
+  }
+  if (target?.hasAttribute("data-edit-office")) {
+    const employee = state.officeEmployees.find((item) => item.id === target.dataset.editOffice);
+    if (employee) officeEmployeeForm(employee);
+  }
+  if (target?.hasAttribute("data-toggle-office")) {
+    const employee = state.officeEmployees.find((item) => item.id === target.dataset.toggleOffice);
+    if (employee) {
+      if (employee.status === "Active") deactivateOfficeEmployee(state, employee.id);
+      else reactivateOfficeEmployee(state, employee.id);
+      persist();
+      notify(employee.status === "Active" ? "Office employee activated." : "Office employee deactivated.");
+      render();
+    }
+  }
+  if (target?.hasAttribute("data-delete-office")) {
+    const employee = state.officeEmployees.find((item) => item.id === target.dataset.deleteOffice);
+    if (employee && window.confirm(`Delete ${employee.firstName} ${employee.lastName}? Training history will be preserved and the employee will be deactivated if required.`)) {
+      try {
+        deleteOfficeEmployee(state, employee.id);
+        notify("Office employee deleted.");
+      } catch (error) {
+        notify(error.message);
+      }
+      persist();
+      render();
+    }
   }
   if (target?.hasAttribute("data-start")) openTraining(target.dataset.start);
   if (target?.id === "add-training-files") document.querySelector("#course-files")?.click();
@@ -1467,7 +1620,7 @@ document.addEventListener("submit", (event) => {
     });
     return;
   }
-  if (event.target.matches("#course-form, #driver-form, #assignment-form, #bulk-assignment-form, #quiz-form")) {
+  if (event.target.matches("#course-form, #driver-form, #office-employee-form, #assignment-form, #bulk-assignment-form, #quiz-form")) {
     event.preventDefault();
     handleForm(event.target);
   }

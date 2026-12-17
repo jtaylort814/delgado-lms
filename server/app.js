@@ -88,8 +88,8 @@ function enforceLoginRateLimit(req, res, next) {
 
 async function findUser(db, identity) {
   const result = identity.source === "local"
-    ? await db.query("SELECT id, email, role, driver_id FROM users WHERE id=$1", [identity.userId])
-    : await db.query("SELECT id, email, role, driver_id FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+    ? await db.query("SELECT id, email, role, driver_id, office_employee_id FROM users WHERE id=$1", [identity.userId])
+    : await db.query("SELECT id, email, role, driver_id, office_employee_id FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
   return result.rows[0] || null;
 }
 
@@ -106,7 +106,36 @@ async function authenticatedUser(db, req) {
 }
 
 function mapUser(user) {
-  return { id: user.id, email: user.email, role: user.role, driverId: user.driver_id };
+  return { id: user.id, email: user.email, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id };
+}
+
+function normalizePhone(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+function formatPhone(value) {
+  const digits = normalizePhone(value).slice(0, 10);
+  if (digits.length !== 10) return String(value || "");
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+}
+
+function normalizeHireDate(value) {
+  const text = String(value || "").trim();
+  let year;
+  let month;
+  let day;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    [year, month, day] = text.split("-").map(Number);
+  } else {
+    const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (!match) return "";
+    month = Number(match[1]);
+    day = Number(match[2]);
+    year = Number(match[3]);
+  }
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 function validateDriver(input) {
@@ -114,12 +143,13 @@ function validateDriver(input) {
   const employeeId = String(input.employeeId ?? input.id ?? "").trim().toUpperCase();
   const truckNumber = String(input.truckNumber ?? "").trim();
   const email = String(input.email || "").trim();
-  const phone = String(input.phone || "").trim();
+  const phoneInput = String(input.phone || "").trim();
+  const phone = normalizePhone(phoneInput);
   const status = String(input.status || "Active");
   if (!name) throw Object.assign(new Error("Enter a driver name."), { status: 400 });
   if (!employeeId) throw Object.assign(new Error("Enter a driver ID."), { status: 400 });
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Object.assign(new Error("Enter a valid email address."), { status: 400 });
-  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw Object.assign(new Error("Enter a valid phone number."), { status: 400 });
+  if (phoneInput && phone.length !== 10) throw Object.assign(new Error("US phone numbers must contain exactly 10 digits."), { status: 400 });
   if (!["Active", "Inactive"].includes(status)) throw Object.assign(new Error("Status must be Active or Inactive."), { status: 400 });
   return { name, employeeId, truckNumber, email, phone, status };
 }
@@ -131,8 +161,47 @@ function mapDriver(driver) {
     name: driver.name,
     truckNumber: driver.truck_number,
     email: driver.email,
-    phone: driver.phone,
+    phone: normalizePhone(driver.phone),
     status: driver.status
+  };
+}
+
+function validateOfficeEmployee(input) {
+  const employeeId = String(input.employeeId ?? input.id ?? "").trim().toUpperCase();
+  const firstName = String(input.firstName ?? "").trim();
+  const lastName = String(input.lastName ?? "").trim();
+  const email = String(input.email ?? "").trim();
+  const phoneInput = String(input.phone ?? "").trim();
+  const phone = normalizePhone(phoneInput);
+  const jobTitle = String(input.jobTitle ?? "").trim();
+  const department = String(input.department ?? "").trim();
+  const hireDate = String(input.hireDate ?? "").trim();
+  const status = String(input.status || input.employmentStatus || "Active");
+  if (!employeeId || !firstName || !lastName) throw Object.assign(new Error("Employee ID, first name, and last name are required."), { status: 400 });
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Object.assign(new Error("Enter a valid email address."), { status: 400 });
+  if (phoneInput && phone.length !== 10) throw Object.assign(new Error("US phone numbers must contain exactly 10 digits."), { status: 400 });
+  if (!["Active", "Inactive"].includes(status)) throw Object.assign(new Error("Employment status must be Active or Inactive."), { status: 400 });
+  const normalizedHireDate = normalizeHireDate(hireDate);
+  if (hireDate && !normalizedHireDate) throw Object.assign(new Error("Enter a valid hire date."), { status: 400 });
+  return { employeeId, firstName, lastName, email, phone, jobTitle, department, hireDate: normalizedHireDate || null, status };
+}
+
+function mapOfficeEmployee(employee) {
+  return {
+    id: employee.id,
+    employeeId: employee.employee_id,
+    firstName: employee.first_name,
+    lastName: employee.last_name,
+    email: employee.email,
+    phone: normalizePhone(employee.phone),
+    jobTitle: employee.job_title,
+    department: employee.department,
+    hireDate: employee.hire_date
+      ? (typeof employee.hire_date?.toISOString === "function"
+        ? employee.hire_date.toISOString().slice(0, 10)
+        : String(employee.hire_date).slice(0, 10))
+      : "",
+    status: employee.employment_status
   };
 }
 
@@ -321,7 +390,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const email = String(req.body?.email || "").trim();
     const password = String(req.body?.password || "");
     const result = await db.query(
-      "SELECT id, email, role, driver_id, password_hash FROM users WHERE lower(email)=lower($1)",
+      "SELECT id, email, role, driver_id, office_employee_id, password_hash FROM users WHERE lower(email)=lower($1)",
       [email]
     );
     const user = result.rows[0];
@@ -390,11 +459,105 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ driver: await updateDriverRecord(db, req.params.driverId, req.body || {}, req.user) });
   }));
 
+  app.get("/api/office-employees", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query(
+      "SELECT * FROM office_employees WHERE deleted_at IS NULL ORDER BY last_name, first_name, employee_id"
+    );
+    res.json({ employees: result.rows.map(mapOfficeEmployee), officeEmployees: result.rows.map(mapOfficeEmployee) });
+  }));
+
+  app.post("/api/office-employees", requireRole("admin"), asyncRoute(async (req, res) => {
+    const employee = validateOfficeEmployee(req.body || {});
+    const id = randomUUID();
+    const result = await db.query(
+      `INSERT INTO office_employees
+       (id, employee_id, first_name, last_name, email, phone, job_title, department, hire_date, employment_status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+      [id, employee.employeeId, employee.firstName, employee.lastName, employee.email, employee.phone,
+        employee.jobTitle, employee.department, employee.hireDate, employee.status]
+    );
+    await recordAudit(db, req.user, "Office employee created", id, null, mapOfficeEmployee(result.rows[0]));
+    res.status(201).json({ employee: mapOfficeEmployee(result.rows[0]) });
+  }));
+
+  app.patch("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
+    if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+    const previous = mapOfficeEmployee(existing.rows[0]);
+    const merged = { ...previous, ...req.body };
+    const employee = validateOfficeEmployee(merged);
+    const result = await db.query(
+      `UPDATE office_employees
+       SET employee_id=$2, first_name=$3, last_name=$4, email=$5, phone=$6,
+           job_title=$7, department=$8, hire_date=$9, employment_status=$10, updated_at=now()
+       WHERE id=$1 RETURNING *`,
+      [existing.rows[0].id, employee.employeeId, employee.firstName, employee.lastName, employee.email,
+        employee.phone, employee.jobTitle, employee.department, employee.hireDate, employee.status]
+    );
+    const updated = mapOfficeEmployee(result.rows[0]);
+    await recordAudit(db, req.user,
+      previous.status !== updated.status ? (updated.status === "Inactive" ? "Office employee deactivated" : "Office employee reactivated") : "Office employee modified",
+      existing.rows[0].id, previous, updated);
+    res.json({ employee: updated });
+  }));
+
+  app.delete("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
+    if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+    const assignmentCount = await db.query(
+      "SELECT count(*)::int AS count FROM training_assignments WHERE office_employee_id=$1",
+      [existing.rows[0].id]
+    );
+    if (assignmentCount.rows[0].count > 0) {
+      await db.query(
+        "UPDATE office_employees SET employment_status='Inactive', deleted_at=now(), updated_at=now() WHERE id=$1",
+        [existing.rows[0].id]
+      );
+      await recordAudit(db, req.user, "Office employee removal prevented; record preserved", existing.rows[0].id,
+        mapOfficeEmployee(existing.rows[0]), { status: "Inactive", deletedAt: "Preserved for historical records" });
+      return res.status(409).json({ error: "Required training history exists. The employee was deactivated and retained.", employee: mapOfficeEmployee({ ...existing.rows[0], employment_status: "Inactive" }) });
+    }
+    await db.query("DELETE FROM users WHERE office_employee_id=$1", [existing.rows[0].id]);
+    await db.query("DELETE FROM office_employees WHERE id=$1", [existing.rows[0].id]);
+    await recordAudit(db, req.user, "Office employee deleted", existing.rows[0].id, mapOfficeEmployee(existing.rows[0]), null);
+    res.status(204).end();
+  }));
+
+  app.get("/api/office-employees/dashboard", requireRole("admin"), asyncRoute(async (req, res) => {
+    const assignments = await db.query(
+      `SELECT ta.*, oe.employee_id, oe.first_name, oe.last_name, oe.department, t.title AS course_name
+       FROM training_assignments ta
+       JOIN office_employees oe ON oe.id=ta.office_employee_id
+       JOIN tests t ON t.id=ta.test_id
+       ORDER BY ta.created_at DESC`
+    );
+    const completed = assignments.rows.filter((item) => item.status === "Completed").length;
+    const overdue = assignments.rows.filter((item) => item.status !== "Completed" && item.due_date < new Date().toISOString().slice(0, 10)).length;
+    const attempts = await db.query(
+      `SELECT ta.office_employee_id, a.score, a.passed, a.started_at, a.submitted_at
+       FROM test_attempts a JOIN training_assignments ta ON ta.test_id=a.test_id
+       WHERE ta.office_employee_id IS NOT NULL AND a.submitted_at IS NOT NULL`
+    );
+    res.json({
+      summary: {
+        completionRate: assignments.rows.length ? Math.round(completed / assignments.rows.length * 100) : 0,
+        completed,
+        pending: assignments.rows.length - completed,
+        overdue
+      },
+      assignments: assignments.rows,
+      assessmentResults: attempts.rows
+    });
+  }));
+
   app.get("/api/training-assignments", requireRole("admin"), asyncRoute(async (req, res) => {
     const result = await db.query(
-      `SELECT ta.*, d.name AS driver_name, d.employee_id, t.title AS course_name
+      `SELECT ta.*, d.name AS driver_name, d.employee_id,
+              oe.first_name, oe.last_name, oe.department, oe.employee_id AS office_employee_id_label,
+              t.title AS course_name
        FROM training_assignments ta
-       JOIN drivers d ON d.id=ta.driver_id
+       LEFT JOIN drivers d ON d.id=ta.driver_id
+       LEFT JOIN office_employees oe ON oe.id=ta.office_employee_id
        JOIN tests t ON t.id=ta.test_id
        ORDER BY ta.created_at DESC`
     );
@@ -402,6 +565,30 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.post("/api/training-assignments", requireRole("admin"), asyncRoute(async (req, res) => {
+    const officeEmployeeId = String(req.body?.officeEmployeeId || "").trim();
+    if (officeEmployeeId) {
+      const testId = String(req.body?.testId || req.body?.courseId || "").trim();
+      const dueDate = String(req.body?.dueDate || "").trim();
+      if (!testId || !dueDate) throw Object.assign(new Error("Office employee, course, and deadline are required."), { status: 400 });
+      const employee = await db.query("SELECT id, employment_status, deleted_at FROM office_employees WHERE id=$1 OR employee_id=$1", [officeEmployeeId]);
+      if (!employee.rows[0] || employee.rows[0].employment_status !== "Active" || employee.rows[0].deleted_at) throw Object.assign(new Error("Choose an active office employee."), { status: 400 });
+      const test = await db.query("SELECT id, audience FROM tests WHERE id=$1", [testId]);
+      if (!test.rows[0]) throw Object.assign(new Error("Training course not found."), { status: 404 });
+      if (!["Office Employees", "Both"].includes(test.rows[0].audience || "Both")) throw Object.assign(new Error("This course is not available to office employees."), { status: 400 });
+      const duplicate = await db.query(
+        "SELECT id FROM training_assignments WHERE office_employee_id=$1 AND test_id=$2 AND status='Open'",
+        [employee.rows[0].id, testId]
+      );
+      if (duplicate.rows.length) throw Object.assign(new Error("This employee already has an active assignment for that course."), { status: 409 });
+      const result = await db.query(
+        `INSERT INTO training_assignments (id, office_employee_id, test_id, due_date, status, source, assigned_by)
+         VALUES ($1,$2,$3,$4,'Open','Individual',$5) RETURNING *`,
+        [randomUUID(), employee.rows[0].id, testId, dueDate, req.user.id]
+      );
+      await recordAudit(db, req.user, "Office employee training assigned", `${employee.rows[0].id}:${testId}`, null,
+        { dueDate, source: "Individual", assignmentId: result.rows[0].id });
+      return res.status(201).json({ assignment: result.rows[0] });
+    }
     const driverId = String(req.body?.driverId || "").trim();
     const testId = String(req.body?.testId || req.body?.courseId || "").trim();
     const dueDate = String(req.body?.dueDate || "").trim();
@@ -495,6 +682,68 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
         } catch (error) {
           failed.push({ driverId, testId, reason: error.message });
           await recordAudit(db, req.user, "Bulk training assignment failed", `${driverId}:${testId}`, null, { dueDate, error: error.message });
+        }
+      }
+    }
+    res.status(201).json({ successful, skipped, failed,
+      summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } });
+  }));
+
+  app.post("/api/office-training-assignments/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
+    let employeeIds = Array.isArray(req.body?.officeEmployeeIds)
+      ? [...new Set(req.body.officeEmployeeIds.map(String))]
+      : [];
+    const department = String(req.body?.department || "").trim();
+    if (department) {
+      const departmentResult = await db.query(
+        "SELECT id FROM office_employees WHERE lower(department)=lower($1) AND employment_status='Active' AND deleted_at IS NULL",
+        [department]
+      );
+      employeeIds = departmentResult.rows.map((row) => row.id);
+    }
+    const testIds = Array.isArray(req.body?.testIds) ? [...new Set(req.body.testIds.map(String))]
+      : Array.isArray(req.body?.courseIds) ? [...new Set(req.body.courseIds.map(String))] : [];
+    const dueDate = String(req.body?.dueDate || "").trim();
+    if (!employeeIds.length) throw Object.assign(new Error("Select at least one active office employee or department."), { status: 400 });
+    if (!testIds.length) throw Object.assign(new Error("Select at least one training course."), { status: 400 });
+    if (!dueDate) throw Object.assign(new Error("Choose a training deadline."), { status: 400 });
+    const successful = [];
+    const skipped = [];
+    const failed = [];
+    for (const employeeId of employeeIds) {
+      const employeeResult = await db.query(
+        "SELECT id, status, employment_status, deleted_at FROM office_employees WHERE id=$1",
+        [employeeId]
+      );
+      const employee = employeeResult.rows[0];
+      if (!employee || employee.employment_status !== "Active" || employee.deleted_at) {
+        skipped.push({ officeEmployeeId: employeeId, reason: "Inactive or unknown office employee" });
+        continue;
+      }
+      for (const testId of testIds) {
+        try {
+          const testResult = await db.query("SELECT id, title, audience FROM tests WHERE id=$1", [testId]);
+          if (!testResult.rows[0]) throw new Error("Training course not found");
+          if (!["Office Employees", "Both"].includes(testResult.rows[0].audience || "Both")) throw new Error("Course is not assigned to office employees");
+          const duplicate = await db.query(
+            "SELECT id FROM training_assignments WHERE office_employee_id=$1 AND test_id=$2 AND status='Open'",
+            [employeeId, testId]
+          );
+          if (duplicate.rows.length) {
+            skipped.push({ officeEmployeeId: employeeId, testId, reason: "Active assignment already exists" });
+            continue;
+          }
+          const result = await db.query(
+            `INSERT INTO training_assignments
+             (id, office_employee_id, test_id, due_date, status, source, assigned_by)
+             VALUES ($1,$2,$3,$4,'Open','Bulk',$5) RETURNING *`,
+            [randomUUID(), employeeId, testId, dueDate, req.user.id]
+          );
+          successful.push({ officeEmployeeId: employeeId, testId, assignmentId: result.rows[0].id });
+          await recordAudit(db, req.user, "Office employee bulk training assignment", `${employeeId}:${testId}`, null,
+            { dueDate, source: department ? "Department" : "Bulk", assignmentId: result.rows[0].id });
+        } catch (error) {
+          failed.push({ officeEmployeeId: employeeId, testId, reason: error.message });
         }
       }
     }
@@ -751,10 +1000,37 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ tests: await listDriverTests(db, req.user.id) });
   }));
 
+  app.get("/api/office/tests", requireRole("office_employee"), asyncRoute(async (req, res) => {
+    res.json({ tests: await listDriverTests(db, req.user.id) });
+  }));
+
   app.post("/api/driver/tests/:testId/attempts", requireRole("driver"), asyncRoute(async (req, res) => {
     const attempt = await startTestAttempt(db, req.user.id, req.params.testId);
     await recordAudit(db, req.user, "Assessment attempt started", req.params.testId, null, { attemptId: attempt.id });
     res.status(201).json({ attempt });
+  }));
+
+  app.post("/api/office/tests/:testId/attempts", requireRole("office_employee"), asyncRoute(async (req, res) => {
+    const attempt = await startTestAttempt(db, req.user.id, req.params.testId);
+    await recordAudit(db, req.user, "Office employee assessment attempt started", req.params.testId, null, { attemptId: attempt.id });
+    res.status(201).json({ attempt });
+  }));
+
+  app.post("/api/office/attempts/:attemptId/submit", requireRole("office_employee"), asyncRoute(async (req, res) => {
+    const result = await submitTestAttempt(db, req.user.id, req.params.attemptId, req.body?.answers);
+    if (result.expired) throw Object.assign(new Error("The time limit has expired; this attempt was recorded as expired."), { status: 410 });
+    const attemptRecord = await db.query("SELECT test_id FROM test_attempts WHERE id=$1", [req.params.attemptId]);
+    const testId = attemptRecord.rows[0]?.test_id;
+    await recordAudit(db, req.user, result.passed ? "Office employee training completed" : "Office employee assessment attempt failed",
+      req.params.attemptId, null, { passed: Boolean(result.passed), score: result.score });
+    if (result.passed && req.user.office_employee_id) {
+      await db.query(
+        `UPDATE training_assignments SET status='Completed', completed_at=now(), updated_at=now()
+         WHERE office_employee_id=$1 AND test_id=$2 AND status='Open'`,
+        [req.user.office_employee_id, testId]
+      );
+    }
+    return res.json({ result });
   }));
 
   app.post("/api/driver/attempts/:attemptId/submit", requireRole("driver"), asyncRoute(async (req, res) => {

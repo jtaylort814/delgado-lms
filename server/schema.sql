@@ -1,15 +1,44 @@
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'driver')),
+  role TEXT NOT NULL CHECK (role IN ('admin', 'driver', 'office_employee')),
   driver_id TEXT,
+  office_employee_id TEXT,
   password_hash TEXT,
   cognito_sub TEXT UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CHECK ((role = 'driver' AND driver_id IS NOT NULL) OR role = 'admin')
+  CHECK ((role = 'driver' AND driver_id IS NOT NULL) OR (role = 'office_employee' AND office_employee_id IS NOT NULL) OR role = 'admin')
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email));
+
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS office_employee_id TEXT;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'driver', 'office_employee'));
+ALTER TABLE users ADD CONSTRAINT users_identity_check CHECK (
+  (role = 'driver' AND driver_id IS NOT NULL) OR
+  (role = 'office_employee' AND office_employee_id IS NOT NULL) OR
+  role = 'admin'
+);
+
+CREATE TABLE IF NOT EXISTS office_employees (
+  id TEXT PRIMARY KEY,
+  employee_id TEXT NOT NULL UNIQUE,
+  first_name TEXT NOT NULL,
+  last_name TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  job_title TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT '',
+  hire_date DATE,
+  employment_status TEXT NOT NULL DEFAULT 'Active',
+  deleted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (employment_status IN ('Active', 'Inactive'))
+);
+UPDATE office_employees SET phone=regexp_replace(COALESCE(phone,''), '[^0-9]', '', 'g') WHERE COALESCE(phone,'') <> '';
 
 CREATE TABLE IF NOT EXISTS drivers (
   id TEXT PRIMARY KEY,
@@ -29,6 +58,7 @@ ALTER TABLE drivers ADD COLUMN IF NOT EXISTS truck_number TEXT NOT NULL DEFAULT 
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Active';
+UPDATE drivers SET phone=regexp_replace(COALESCE(phone,''), '[^0-9]', '', 'g') WHERE COALESCE(phone,'') <> '';
 
 INSERT INTO drivers (id, employee_id, name, email, status)
 SELECT u.driver_id, u.driver_id, split_part(u.email, '@', 1), u.email, 'Active'
@@ -66,6 +96,7 @@ CREATE TABLE IF NOT EXISTS tests (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  audience TEXT NOT NULL DEFAULT 'Both' CHECK (audience IN ('Drivers', 'Office Employees', 'Both')),
   bank_ids JSONB NOT NULL,
   multiple_choice_count INTEGER NOT NULL CHECK (multiple_choice_count >= 0),
   true_false_count INTEGER NOT NULL CHECK (true_false_count >= 0),
@@ -100,7 +131,8 @@ CREATE INDEX IF NOT EXISTS test_attempts_user_test
 
 CREATE TABLE IF NOT EXISTS training_assignments (
   id TEXT PRIMARY KEY,
-  driver_id TEXT NOT NULL REFERENCES drivers(id),
+  driver_id TEXT REFERENCES drivers(id),
+  office_employee_id TEXT REFERENCES office_employees(id),
   test_id TEXT NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
   due_date DATE NOT NULL,
   status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Completed', 'Expired')),
@@ -114,6 +146,8 @@ CREATE TABLE IF NOT EXISTS training_assignments (
 CREATE UNIQUE INDEX IF NOT EXISTS training_assignments_active_unique
   ON training_assignments (driver_id, test_id)
   WHERE status = 'Open';
+ALTER TABLE training_assignments ALTER COLUMN driver_id DROP NOT NULL;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS office_employee_id TEXT REFERENCES office_employees(id);
 
 CREATE TABLE IF NOT EXISTS notification_settings (
   notification_type TEXT PRIMARY KEY,
@@ -144,7 +178,8 @@ CREATE TABLE IF NOT EXISTS notification_reminders (
   id TEXT PRIMARY KEY,
   assignment_id TEXT NOT NULL REFERENCES training_assignments(id) ON DELETE CASCADE,
   template_id TEXT NOT NULL REFERENCES notification_templates(id) ON DELETE CASCADE,
-  driver_id TEXT NOT NULL REFERENCES drivers(id),
+  driver_id TEXT REFERENCES drivers(id),
+  office_employee_id TEXT REFERENCES office_employees(id),
   course_id TEXT NOT NULL,
   notification_type TEXT NOT NULL,
   scheduled_at TIMESTAMPTZ NOT NULL,
@@ -158,6 +193,8 @@ CREATE TABLE IF NOT EXISTS notification_reminders (
 
 CREATE INDEX IF NOT EXISTS notification_reminders_due
   ON notification_reminders (status, scheduled_at);
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS audience TEXT NOT NULL DEFAULT 'Both';
+ALTER TABLE notification_reminders ADD COLUMN IF NOT EXISTS office_employee_id TEXT REFERENCES office_employees(id);
 
 INSERT INTO notification_settings (notification_type, enabled, reminder_interval_days, template_subject, template_body)
 VALUES
@@ -201,6 +238,7 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   id TEXT PRIMARY KEY,
   notification_type TEXT NOT NULL,
   driver_id TEXT REFERENCES drivers(id),
+  office_employee_id TEXT REFERENCES office_employees(id),
   course_id TEXT,
   recipient TEXT NOT NULL,
   subject TEXT NOT NULL,
@@ -212,6 +250,7 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
   sent_at TIMESTAMPTZ,
   notification_key TEXT NOT NULL UNIQUE
 );
+ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS office_employee_id TEXT REFERENCES office_employees(id);
 
 CREATE TABLE IF NOT EXISTS audit_events (
   id TEXT PRIMARY KEY,

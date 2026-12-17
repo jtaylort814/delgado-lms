@@ -54,7 +54,7 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
     const invalid = await fetch("/api/drivers", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "API Test Driver", employeeId: "DRV-API-001", truckNumber: "00177", email: "invalid", phone: "555-0100" })
+      body: JSON.stringify({ name: "API Test Driver", employeeId: "DRV-API-001", truckNumber: "00177", email: "invalid", phone: "5555550100" })
     });
     if (invalid.status !== 400) return { invalidStatus: invalid.status };
     const created = await fetch("/api/drivers", {
@@ -66,7 +66,7 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
     const updated = await fetch(`/api/drivers/${encodeURIComponent(createdBody.driver.id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: "API Updated Driver", employeeId: "DRV-API-001", truckNumber: "00477", email: "updated@example.com", phone: "555-0177", status: "Inactive" })
+      body: JSON.stringify({ name: "API Updated Driver", employeeId: "DRV-API-001", truckNumber: "00477", email: "updated@example.com", phone: "5555550177", status: "Inactive" })
     });
     return { invalidStatus: invalid.status, createdStatus: created.status, updatedStatus: updated.status, updated: await updated.json() };
   });

@@ -67,6 +67,45 @@ test.beforeAll(async () => {
   if (result.status !== 0) throw new Error("Could not generate MP4 fixture");
 });
 
+test("course library cards use polished depth styling and elevated hover", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Course library");
+
+  const card = page.locator(".course-card").first();
+  await expect(card).toBeVisible();
+  const base = await card.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      background: style.backgroundImage,
+      boxShadow: style.boxShadow,
+      transition: style.transitionDuration,
+      minHeight: style.minHeight
+    };
+  });
+  expect(base.background).toContain("linear-gradient");
+  expect(base.boxShadow).not.toBe("none");
+  expect(base.transition).toContain("0.2");
+  expect(Number.parseFloat(base.minHeight)).toBeGreaterThanOrEqual(260);
+
+  await card.hover();
+  await page.waitForTimeout(220);
+  const elevated = await card.evaluate((element) => ({
+    transform: getComputedStyle(element).transform,
+    boxShadow: getComputedStyle(element).boxShadow
+  }));
+  expect(elevated.transform).not.toBe("none");
+  expect(elevated.boxShadow).not.toBe(base.boxShadow);
+
+  const accent = await card.evaluate((element) => {
+    const style = getComputedStyle(element, "::before");
+    return { background: style.backgroundColor, height: style.height };
+  });
+  expect(accent.background).not.toBe("rgba(0, 0, 0, 0)");
+  expect(Number.parseFloat(accent.height)).toBeGreaterThanOrEqual(5);
+});
+
 test("uploads, previews, resumes, enforces, completes, and downloads", async ({ page }) => {
   page.on("pageerror", (error) => console.error("Browser error:", error.message));
   page.on("console", (message) => {
@@ -347,7 +386,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await page.getByLabel("Driver ID").fill("DRV-999");
   await page.getByLabel("Truck/Unit number").fill("00124");
   await page.getByLabel("Email address").fill("invalid-email");
-  await page.getByLabel("Phone number").fill("555-0100");
+  await page.getByLabel("Phone number").fill("5555550100");
   await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
   await expect(page.getByText("Enter a valid email address.")).toBeVisible();
   await page.getByLabel("Email address").fill("morgan@example.com");
@@ -362,7 +401,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   const row = page.getByRole("row", { name: /Morgan Test Driver/ });
   await expect(row).toBeVisible();
   await expect(row.locator('a[href="mailto:morgan@example.com"]')).toBeVisible();
-  await expect(row.getByText("555-0100", { exact: true })).toBeVisible();
+  await expect(row.getByText("(555) 555-0100", { exact: true })).toBeVisible();
   await expect(row.locator('a[href^="tel:"]')).toHaveCount(0);
   const generatedId = (await row.locator("td").first().textContent()).trim();
   expect(generatedId).toBe("DRV-999");
@@ -373,7 +412,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
     name: "Morgan Test Driver",
     truckNumber: "00124",
     email: "morgan@example.com",
-    phone: "555-0100",
+    phone: "5555550100",
     status: "Active"
   }));
 
@@ -391,7 +430,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await expect(page.getByRole("row", { name: /Morgan Updated/ })).toBeVisible();
   const updatedRow = page.getByRole("row", { name: /Morgan Updated/ });
   await expect(updatedRow.locator('a[href="mailto:updated@example.com"]')).toBeVisible();
-  await expect(updatedRow.getByText("555-0100", { exact: true })).toBeVisible();
+  await expect(updatedRow.getByText("(555) 555-0100", { exact: true })).toBeVisible();
   await expect(updatedRow.locator('a[href^="tel:"]')).toHaveCount(0);
 
   await clickNavigation(page, "Assignments");
@@ -459,6 +498,45 @@ test("deletes drivers, courses, and assigned training and persists deletions", a
   await clickNavigation(page, "Assignments");
   await expect(page.getByRole("row", { name: /Cargo Securement/ })).toHaveCount(0);
   expect(browserErrors).toEqual([]);
+});
+
+test("office employee table stays on one line with side-by-side actions", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Office Employees");
+
+  const table = page.locator(".office-employees-table");
+  await expect(table).toBeVisible();
+  await expect(table.locator("thead th")).toHaveCount(9);
+
+  const layout = await table.evaluate((element) => {
+    const rows = Array.from(element.querySelectorAll("tbody tr"));
+    const header = Array.from(element.querySelectorAll("thead th"));
+    return {
+      tableWhiteSpace: getComputedStyle(element).whiteSpace,
+      headerWhiteSpace: header.map((cell) => getComputedStyle(cell).whiteSpace),
+      rowWhiteSpace: rows.map((row) => Array.from(row.querySelectorAll("td")).map((cell) => getComputedStyle(cell).whiteSpace)),
+      actionDisplays: rows.map((row) => {
+        const actions = row.querySelector(".office-table-actions");
+        return actions ? getComputedStyle(actions).display : "";
+      }),
+      clickableLinks: rows.flatMap((row) => Array.from(row.querySelectorAll("a")).map((link) => link.getAttribute("href") || "")),
+      overflowX: getComputedStyle(element.closest(".table-wrap")).overflowX
+    };
+  });
+
+  expect(layout.tableWhiteSpace).toBe("nowrap");
+  expect(layout.headerWhiteSpace.every((value) => value === "nowrap")).toBe(true);
+  expect(layout.rowWhiteSpace.every((cells) => cells.every((value) => value === "nowrap"))).toBe(true);
+  expect(layout.actionDisplays.every((value) => value === "flex")).toBe(true);
+  expect(layout.clickableLinks.every((href) => href.startsWith("mailto:"))).toBe(true);
+  expect(layout.overflowX).toBe("auto");
+
+  const actionGroups = table.locator("tbody tr .office-table-actions");
+  await expect(actionGroups.first().getByRole("button", { name: "Edit" })).toBeVisible();
+  await expect(actionGroups.first().getByRole("button", { name: "Deactivate" })).toBeVisible();
+  await expect(actionGroups.first().getByRole("button", { name: "Delete" })).toBeVisible();
 });
 
 test("responsive layouts work across desktop, tablet, and phone widths", async ({ page }) => {

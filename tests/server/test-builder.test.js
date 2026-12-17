@@ -10,10 +10,12 @@ let server;
 let baseUrl;
 let adminCookie;
 let driverCookie;
+let officeCookie;
 let bankId;
 let testId;
 const admin = { email: "admin@delgado.local", password: "local-only-change-me" };
 const driver = { email: "driver@delgado.local", password: "local-only-change-me" };
+const office = { email: "office@delgado.local", password: "local-only-change-me" };
 
 async function request(path, { cookie = adminCookie, ...options } = {}) {
   const headers = new Headers(options.headers || {});
@@ -45,11 +47,67 @@ before(async () => {
   baseUrl = `http://127.0.0.1:${server.address().port}`;
   adminCookie = await signIn(admin);
   driverCookie = await signIn(driver);
+  officeCookie = await signIn(office);
 });
 
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
   await db?.close();
+});
+
+test("office employee management, audience assignments, dashboard, and role permissions", async () => {
+  const forbidden = await request("/api/office-employees", { cookie: officeCookie });
+  assert.equal(forbidden.response.status, 403);
+
+  const created = await request("/api/office-employees", {
+    method: "POST",
+    body: JSON.stringify({
+      employeeId: "EMP-900",
+      firstName: "Alex",
+      lastName: "Morgan",
+      email: "alex.morgan@example.com",
+      phone: "5555550100",
+      jobTitle: "Analyst",
+      department: "Operations",
+      hireDate: "2026-01-10",
+      status: "Active"
+    })
+  });
+  assert.equal(created.response.status, 201);
+  const employeeId = created.body.employee.id;
+
+  const invalidHireDate = await request("/api/office-employees", {
+    method: "POST",
+    body: JSON.stringify({ employeeId: "EMP-901", firstName: "Invalid", lastName: "Date", hireDate: "02/30/2026" })
+  });
+  assert.equal(invalidHireDate.response.status, 400);
+
+  const invalidPhone = await request("/api/office-employees", {
+    method: "POST",
+    body: JSON.stringify({ employeeId: "EMP-902", firstName: "Invalid", lastName: "Phone", phone: "555-0100" })
+  });
+  assert.equal(invalidPhone.response.status, 400);
+
+  const updated = await request(`/api/office-employees/${employeeId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ department: "Safety", status: "Inactive" })
+  });
+  assert.equal(updated.response.status, 200, JSON.stringify(updated.body));
+  assert.equal(updated.body.employee.department, "Safety");
+  assert.equal(updated.body.employee.status, "Inactive");
+
+  const reactivated = await request(`/api/office-employees/${employeeId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "Active" })
+  });
+  assert.equal(reactivated.body.employee.status, "Active");
+
+  const dashboard = await request("/api/office-employees/dashboard");
+  assert.equal(dashboard.response.status, 200);
+  assert.ok(dashboard.body.summary);
+
+  const deleted = await request(`/api/office-employees/${employeeId}`, { method: "DELETE" });
+  assert.equal(deleted.response.status, 204);
 });
 
 test("admin-only question bank and question management includes validation, filters, import and archive", async () => {

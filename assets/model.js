@@ -1,5 +1,42 @@
 export const STORAGE_KEY = "delgado-lms-state-v2";
 
+export function normalizePhone(value) {
+  return String(value || "").replace(/\D/g, "");
+}
+
+export function formatPhone(value) {
+  const digits = normalizePhone(value);
+  if (!digits) return "";
+  if (digits.length < 4) return `(${digits}`;
+  if (digits.length < 7) return `(${digits.slice(0, 3)}) ${digits.slice(3)}`;
+  return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+}
+
+export function normalizeHireDate(value) {
+  const text = String(value || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const [year, month, day] = text.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+    if (date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day) return text;
+    return "";
+  }
+  const match = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return "";
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+export function formatHireDate(value) {
+  const normalized = normalizeHireDate(value);
+  if (!normalized) return "";
+  const [year, month, day] = normalized.split("-");
+  return `${month}/${day}/${year}`;
+}
+
 const DAY = 86_400_000;
 
 function isoDate(date) {
@@ -136,7 +173,7 @@ export function createInitialState(now = new Date()) {
       ]
     }
   ];
-
+  courses.forEach((course) => { course.audience = course.audience || "Both"; });
   return {
     version: 2,
     initializedAt: now.toISOString(),
@@ -147,6 +184,11 @@ export function createInitialState(now = new Date()) {
       { id: "template-completion", notificationType: "completion", name: "Course completion", subject: "Delgado Logistics: Training completed", body: "Hello {{driverName}}, you successfully completed {{courseName}} on {{assignmentDate}}.", enabled: true, reminders: [] }
     ],
     notificationOutbox: [],
+    officeEmployees: [
+      { id: "EMP-101", employeeId: "EMP-101", firstName: "Sam", lastName: "Taylor", email: "sam.taylor@example.com", phone: "5555550110", jobTitle: "Dispatcher", department: "Operations", hireDate: "2023-04-10", status: "Active" },
+      { id: "EMP-102", employeeId: "EMP-102", firstName: "Morgan", lastName: "Patel", email: "morgan.patel@example.com", phone: "5555550111", jobTitle: "Safety Coordinator", department: "Safety", hireDate: "2022-08-15", status: "Active" },
+      { id: "EMP-103", employeeId: "EMP-103", firstName: "Casey", lastName: "Nguyen", email: "casey.nguyen@example.com", phone: "5555550112", jobTitle: "Accountant", department: "Finance", hireDate: "2024-01-08", status: "Inactive" }
+    ],
     drivers: [
       { id: "DRV-101", name: "Avery Morgan", status: "Active", truckNumber: "", email: "", phone: "" },
       { id: "DRV-204", name: "Jordan Lee", status: "Active", truckNumber: "", email: "", phone: "" },
@@ -181,11 +223,18 @@ export function loadState(storage, fallback = createInitialState()) {
     if (!parsed || parsed.version !== 2) throw new Error("Unsupported demo state");
     parsed.notificationTemplates = parsed.notificationTemplates || createInitialState().notificationTemplates;
     parsed.notificationOutbox = parsed.notificationOutbox || [];
+    parsed.officeEmployees = parsed.officeEmployees || [];
+    parsed.officeEmployees = parsed.officeEmployees.map((employee) => ({
+      ...employee,
+      phone: normalizePhone(employee.phone),
+      hireDate: normalizeHireDate(employee.hireDate)
+    }));
+    parsed.courses = (parsed.courses || []).map((course) => ({ ...course, audience: course.audience || "Both" }));
     parsed.drivers = (parsed.drivers || []).map((driver) => ({
       ...driver,
       truckNumber: driver.truckNumber ?? "",
       email: driver.email ?? "",
-      phone: driver.phone ?? ""
+      phone: normalizePhone(driver.phone)
     }));
     return parsed;
   } catch {
@@ -284,6 +333,69 @@ export function createBulkAssignments(state, input, now = new Date()) {
   }
   return { successful, skipped, failed,
     summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } };
+}
+
+export function createOfficeEmployeeAssignment(state, input, now = new Date()) {
+  const employee = state.officeEmployees.find((item) =>
+    item.id === input.officeEmployeeId || item.employeeId === input.officeEmployeeId);
+  if (!employee) throw new Error("Choose a valid office employee.");
+  if (employee.status !== "Active") throw new Error("Inactive office employees cannot receive new assignments.");
+  const course = state.courses.find((item) => item.id === input.courseId);
+  if (!course) throw new Error("Choose a valid course.");
+  if (!["Office Employees", "Both"].includes(course.audience || "Both")) throw new Error("This course is not available to office employees.");
+  if (!input.dueDate) throw new Error("Choose a due date.");
+  if (state.assignments.some((assignment) =>
+    assignment.officeEmployeeId === employee.id &&
+    assignment.courseId === course.id &&
+    !["Completed", "Failed", "Expired"].includes(assignment.status))) {
+    throw new Error("This employee already has an open assignment for that course.");
+  }
+  const assignment = {
+    id: nextId(state.assignments, "ASN"),
+    officeEmployeeId: employee.id,
+    courseId: course.id,
+    dueDate: input.dueDate,
+    expirationDate: input.expirationDate || addDays(input.dueDate, course.expirationDays || 365),
+    status: "Open",
+    assignedAt: isoDate(now),
+    remedialReason: input.remedialReason?.trim() || "",
+    recurrence: input.recurrence || "none",
+    progress: { content: {}, lastContentId: "", updatedAt: "" }
+  };
+  state.assignments.push(assignment);
+  addActivity(state, "Office employee training assigned", `${employee.id} → ${course.title}`, now);
+  return assignment;
+}
+
+export function createBulkOfficeAssignments(state, input, now = new Date()) {
+  let employeeIds = [...new Set(input.officeEmployeeIds || [])];
+  if (input.department) {
+    employeeIds = state.officeEmployees
+      .filter((employee) => employee.department === input.department)
+      .map((employee) => employee.id);
+  }
+  const courseIds = [...new Set(input.courseIds || [])];
+  if (!employeeIds.length) throw new Error("Select at least one active office employee or department.");
+  if (!courseIds.length) throw new Error("Select at least one training course.");
+  if (!input.dueDate) throw new Error("Choose a training deadline.");
+  const successful = [];
+  const skipped = [];
+  const failed = [];
+  for (const officeEmployeeId of employeeIds) {
+    for (const courseId of courseIds) {
+      try {
+        const assignment = createOfficeEmployeeAssignment(state, { officeEmployeeId, courseId, dueDate: input.dueDate, expirationDate: input.expirationDate }, now);
+        successful.push({ officeEmployeeId, courseId, assignmentId: assignment.id });
+      } catch (error) {
+        if (/already has an open|Inactive/.test(error.message)) {
+          skipped.push({ officeEmployeeId, courseId, reason: error.message });
+        } else {
+          failed.push({ officeEmployeeId, courseId, reason: error.message });
+        }
+      }
+    }
+  }
+  return { successful, skipped, failed, summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } };
 }
 
 export function scoreAnswers(course, answers) {
@@ -417,6 +529,7 @@ function courseProperties(input) {
   }
   return {
     title: input.title.trim(),
+    audience: ["Drivers", "Office Employees", "Both"].includes(input.audience) ? input.audience : "Both",
     category: input.category?.trim() || "General",
     duration: Number(input.duration) || 10,
     description: input.description.trim(),
@@ -466,9 +579,10 @@ export function createDriver(state, input, now = new Date()) {
   if (state.drivers.some((driver) => driver.id === id)) throw new Error("That demo employee ID already exists.");
   const truckNumber = String(input.truckNumber ?? "").trim();
   const email = input.email?.trim() || "";
-  const phone = input.phone?.trim() || "";
+  const phoneInput = String(input.phone || "").trim();
+  const phone = normalizePhone(phoneInput);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
-  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw new Error("Enter a valid phone number.");
+  if (phoneInput && phone.length !== 10) throw new Error("US phone numbers must contain exactly 10 digits.");
   const driver = { id, name, status: "Active", truckNumber, email, phone };
   state.drivers.push(driver);
   addActivity(state, "Demo driver added", `${name} (${id})`, now);
@@ -481,9 +595,10 @@ export function updateDriver(state, driverId, input, now = new Date()) {
   const name = input.name?.trim();
   if (!name) throw new Error("Enter a fictional driver name.");
   const email = input.email?.trim() || "";
-  const phone = input.phone?.trim() || "";
+  const phoneInput = String(input.phone || "").trim();
+  const phone = normalizePhone(phoneInput);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
-  if (phone && !/^[+]?[0-9\s().-]{7,20}$/.test(phone)) throw new Error("Enter a valid phone number.");
+  if (phoneInput && phone.length !== 10) throw new Error("US phone numbers must contain exactly 10 digits.");
   Object.assign(driver, {
     name,
     truckNumber: String(input.truckNumber ?? "").trim(),
@@ -493,6 +608,94 @@ export function updateDriver(state, driverId, input, now = new Date()) {
   });
   addActivity(state, "Driver updated", `${driver.name} (${driver.id})`, now);
   return driver;
+}
+
+export function createOfficeEmployee(state, input, now = new Date()) {
+  const id = String(input.employeeId || input.id || "").trim().toUpperCase();
+  const firstName = String(input.firstName || "").trim();
+  const lastName = String(input.lastName || "").trim();
+  const email = String(input.email || "").trim();
+  const phoneInput = String(input.phone || "").trim();
+  const phone = normalizePhone(phoneInput);
+  if (!id || !firstName || !lastName) throw new Error("Enter an employee ID, first name, and last name.");
+  if (state.officeEmployees.some((employee) => employee.id === id || employee.employeeId === id)) throw new Error("That employee ID already exists.");
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
+  if (phoneInput && phone.length !== 10) throw new Error("US phone numbers must contain exactly 10 digits.");
+  const hireDate = normalizeHireDate(input.hireDate);
+  if (String(input.hireDate || "").trim() && !hireDate) throw new Error("Enter a valid hire date.");
+  const employee = {
+    id,
+    employeeId: id,
+    firstName,
+    lastName,
+    email,
+    phone,
+    jobTitle: String(input.jobTitle || "").trim(),
+    department: String(input.department || "").trim(),
+    hireDate,
+    status: ["Active", "Inactive"].includes(input.status) ? input.status : "Active"
+  };
+  state.officeEmployees.push(employee);
+  addActivity(state, "Office employee added", `${firstName} ${lastName} (${id})`, now);
+  return employee;
+}
+
+export function updateOfficeEmployee(state, employeeId, input, now = new Date()) {
+  const employee = state.officeEmployees.find((item) => item.id === employeeId || item.employeeId === employeeId);
+  if (!employee) throw new Error("Office employee not found.");
+  const firstName = String(input.firstName || "").trim();
+  const lastName = String(input.lastName || "").trim();
+  const email = String(input.email || "").trim();
+  const phoneInput = String(input.phone || "").trim();
+  const phone = normalizePhone(phoneInput);
+  if (!firstName || !lastName) throw new Error("Enter a first name and last name.");
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid email address.");
+  if (phoneInput && phone.length !== 10) throw new Error("US phone numbers must contain exactly 10 digits.");
+  const hireDate = normalizeHireDate(input.hireDate ?? employee.hireDate);
+  if (String(input.hireDate ?? employee.hireDate).trim() && !hireDate) throw new Error("Enter a valid hire date.");
+  Object.assign(employee, {
+    firstName,
+    lastName,
+    email,
+    phone,
+    jobTitle: String(input.jobTitle || "").trim(),
+    department: String(input.department || "").trim(),
+    hireDate,
+    status: ["Active", "Inactive"].includes(input.status) ? input.status : employee.status
+  });
+  addActivity(state, "Office employee updated", `${employee.firstName} ${employee.lastName} (${employee.id})`, now);
+  return employee;
+}
+
+export function deactivateOfficeEmployee(state, employeeId, now = new Date()) {
+  const employee = state.officeEmployees.find((item) => item.id === employeeId || item.employeeId === employeeId);
+  if (!employee) throw new Error("Office employee not found.");
+  employee.status = "Inactive";
+  addActivity(state, "Office employee deactivated", `${employee.firstName} ${employee.lastName} (${employee.id})`, now);
+  return employee;
+}
+
+export function reactivateOfficeEmployee(state, employeeId, now = new Date()) {
+  const employee = state.officeEmployees.find((item) => item.id === employeeId || item.employeeId === employeeId);
+  if (!employee) throw new Error("Office employee not found.");
+  employee.status = "Active";
+  addActivity(state, "Office employee reactivated", `${employee.firstName} ${employee.lastName} (${employee.id})`, now);
+  return employee;
+}
+
+export function deleteOfficeEmployee(state, employeeId, now = new Date()) {
+  const employee = state.officeEmployees.find((item) => item.id === employeeId || item.employeeId === employeeId);
+  if (!employee) throw new Error("Office employee not found.");
+  const requiredRecords = state.assignments.some((assignment) => assignment.officeEmployeeId === employee.id);
+  if (requiredRecords) {
+    employee.status = "Inactive";
+    employee.deletedAt = isoDate(now);
+    addActivity(state, "Office employee removal prevented; record preserved", `${employee.firstName} ${employee.lastName} (${employee.id})`, now);
+    throw new Error("Employee records are required for training history and were preserved; employee was deactivated.");
+  }
+  state.officeEmployees = state.officeEmployees.filter((item) => item !== employee);
+  addActivity(state, "Office employee deleted", `${employee.firstName} ${employee.lastName} (${employee.id})`, now);
+  return employee;
 }
 
 export function deleteDriver(state, driverId, now = new Date()) {
@@ -556,6 +759,26 @@ export function filterReportAssignments(state, filters = {}) {
     (!filters.courseId || filters.courseId === "all" || assignment.courseId === filters.courseId) &&
     (!filters.status || filters.status === "all" || assignmentStatus(assignment) === filters.status)
   );
+}
+
+export function officeEmployeeDashboard(state, employeeId = null, now = new Date()) {
+  const assignments = state.assignments.filter((assignment) =>
+    assignment.officeEmployeeId && (!employeeId || assignment.officeEmployeeId === employeeId));
+  const completed = assignments.filter((assignment) => assignment.status === "Completed").length;
+  const overdue = assignments.filter((assignment) => assignmentStatus(assignment, now) === "Overdue").length;
+  const attempts = state.attempts.filter((attempt) =>
+    assignments.some((assignment) => assignment.id === attempt.assignmentId));
+  return {
+    completionRate: assignments.length ? Math.round(completed / assignments.length * 100) : 0,
+    completed,
+    pending: assignments.length - completed,
+    overdue,
+    assessmentResults: attempts.map((attempt) => ({
+      score: attempt.score,
+      passed: attempt.passed,
+      attemptedAt: attempt.attemptedAt
+    }))
+  };
 }
 
 export function exportCsv(state, filters = {}) {

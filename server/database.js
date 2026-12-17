@@ -38,15 +38,16 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
   if (authMode !== "local") return;
   const users = [
     { email: config.localAdminEmail, role: "admin", driverId: null, password: config.localAdminPassword },
-    { email: config.localDriverEmail, role: "driver", driverId: config.localDriverId, password: config.localDriverPassword }
+    { email: config.localDriverEmail, role: "driver", driverId: config.localDriverId, password: config.localDriverPassword },
+    { email: config.localOfficeEmail, role: "office_employee", officeEmployeeId: config.localOfficeEmployeeId, password: config.localOfficePassword }
   ];
   for (const user of users) {
     const found = await db.query("SELECT id FROM users WHERE lower(email) = lower($1)", [user.email]);
     if (!found.rows.length) {
       await db.query(
-        `INSERT INTO users (id, email, role, driver_id, password_hash)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [randomUUID(), user.email, user.role, user.driverId, await hashPassword(user.password)]
+        `INSERT INTO users (id, email, role, driver_id, office_employee_id, password_hash)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), user.email, user.role, user.driverId || null, user.officeEmployeeId || null, await hashPassword(user.password)]
       );
     }
     if (user.role === "driver" && user.driverId) {
@@ -55,6 +56,14 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
          VALUES ($1, $2, $3, $4, 'Active')
          ON CONFLICT (id) DO NOTHING`,
         [user.driverId, user.driverId, "Demo Driver", user.email]
+      );
+    }
+    if (user.role === "office_employee" && user.officeEmployeeId) {
+      await db.query(
+        `INSERT INTO office_employees (id, employee_id, first_name, last_name, email, employment_status)
+         VALUES ($1, $2, 'Demo', 'Office Employee', $3, 'Active')
+         ON CONFLICT (id) DO NOTHING`,
+        [user.officeEmployeeId, user.officeEmployeeId, user.email]
       );
     }
   }

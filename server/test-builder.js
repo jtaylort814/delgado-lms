@@ -75,6 +75,7 @@ function mapTest(row) {
     id: row.id,
     title: row.title,
     description: row.description,
+    audience: row.audience || "Both",
     bankIds: row.bank_ids,
     multipleChoiceCount: row.multiple_choice_count,
     trueFalseCount: row.true_false_count,
@@ -278,6 +279,7 @@ export async function importQuestionsCsv(db, bankId, text) {
 
 export function normalizeTest(input) {
   const bankIds = [...new Set((Array.isArray(input.bankIds) ? input.bankIds : []).map(String).filter(Boolean))];
+  const audience = ["Drivers", "Office Employees", "Both"].includes(input.audience) ? input.audience : "Both";
   if (!bankIds.length) throw new ClientError("Select at least one question bank.");
   const multipleChoiceCount = input.multipleChoiceCount == null || input.multipleChoiceCount === ""
     ? 0
@@ -315,6 +317,7 @@ export function normalizeTest(input) {
   return {
     title: assertText(input.title, "Test title"),
     description: String(input.description ?? "").trim(),
+    audience,
     bankIds,
     multipleChoiceCount,
     trueFalseCount,
@@ -326,7 +329,7 @@ export function normalizeTest(input) {
   };
 }
 
-const testColumns = `id, title, description, bank_ids, multiple_choice_count,
+const testColumns = `id, title, description, audience, bank_ids, multiple_choice_count,
   true_false_count, randomize_questions, randomize_answers, passing_score,
   time_limit_minutes, max_attempts, published, created_at, updated_at`;
 
@@ -346,12 +349,12 @@ export async function saveTest(db, input, userId, testId = "") {
   }
   if (testId) {
     const result = await db.query(
-      `UPDATE tests SET title=$2, description=$3, bank_ids=$4::jsonb,
-       multiple_choice_count=$5, true_false_count=$6, randomize_questions=$7,
-       randomize_answers=$8, passing_score=$9, time_limit_minutes=$10,
-       max_attempts=$11, published=FALSE, updated_at=now()
+      `UPDATE tests SET title=$2, description=$3, audience=$4, bank_ids=$5::jsonb,
+       multiple_choice_count=$6, true_false_count=$7, randomize_questions=$8,
+       randomize_answers=$9, passing_score=$10, time_limit_minutes=$11,
+       max_attempts=$12, published=FALSE, updated_at=now()
        WHERE id=$1 RETURNING ${testColumns}`,
-      [testId, test.title, test.description, JSON.stringify(test.bankIds),
+      [testId, test.title, test.description, test.audience, JSON.stringify(test.bankIds),
         test.multipleChoiceCount, test.trueFalseCount, test.randomizeQuestions,
         test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts]
     );
@@ -359,12 +362,12 @@ export async function saveTest(db, input, userId, testId = "") {
     return mapTest(result.rows[0]);
   }
   const result = await db.query(
-    `INSERT INTO tests (id, title, description, bank_ids, multiple_choice_count,
+    `INSERT INTO tests (id, title, description, audience, bank_ids, multiple_choice_count,
       true_false_count, randomize_questions, randomize_answers, passing_score,
       time_limit_minutes, max_attempts, created_by)
-     VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13)
      RETURNING ${testColumns}`,
-    [randomUUID(), test.title, test.description, JSON.stringify(test.bankIds),
+    [randomUUID(), test.title, test.description, test.audience, JSON.stringify(test.bankIds),
       test.multipleChoiceCount, test.trueFalseCount, test.randomizeQuestions,
       test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts, userId]
   );

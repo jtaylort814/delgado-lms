@@ -17,6 +17,14 @@ The original course library, assignments, driver demo switch, reports, and certi
 
 ### Existing training features
 
+### Office employee training
+
+The LMS now includes office employee records with employee ID, contact details, job title, department, hire date, and Active/Inactive employment status. Courses can target Drivers, Office Employees, or Both, and office assignments support individual, bulk, and department-based assignment workflows.
+
+Office employee accounts can complete assigned assessments and review training history. Deactivation or deletion preserves required training and audit records; deletion is blocked or converted to deactivation when historical assignments exist.
+
+Hire dates are displayed as MM/DD/YYYY with a calendar picker and stored internally as YYYY-MM-DD. US phone numbers are displayed as `(XXX) XXX-XXXX` and stored internally as normalized 10-digit strings.
+
 Administrators can create courses with required or optional lesson text, PDF documents, PPTX presentations, MP4 narrated presentations, and configurable multiple-choice assessments. Course content can be reordered, appended, or removed, and drivers can resume progress after reloads. Required content must be completed before the course assessment unlocks.
 
 Administrators can assign courses to fictional drivers with due dates, expiration dates, monthly/quarterly/annual recurrence, passing scores, and attempt limits. The prototype tracks completion and remedial history, exports a CSV register, and provides printable HTML completion certificates. Failed assessments can create remedial assignments; passing recurring assignments can schedule the next occurrence.

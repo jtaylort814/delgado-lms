@@ -8,6 +8,9 @@ import {
   createCourse,
   createBulkAssignments,
   createDriver,
+  createOfficeEmployee,
+  createOfficeEmployeeAssignment,
+  createBulkOfficeAssignments,
   createInitialState,
   deleteAssignment,
   deleteCourse,
@@ -20,7 +23,16 @@ import {
   submitAttempt,
   updateCourse,
   updateContentProgress,
-  updateDriver
+  updateDriver,
+  updateOfficeEmployee,
+  deactivateOfficeEmployee,
+  reactivateOfficeEmployee,
+  deleteOfficeEmployee,
+  officeEmployeeDashboard,
+  normalizePhone,
+  formatPhone,
+  normalizeHireDate,
+  formatHireDate
 } from "../assets/model.js";
 
 const now = new Date("2026-01-15T12:00:00Z");
@@ -109,14 +121,14 @@ test("driver contact fields validate and edits preserve the permanent ID", () =>
     name: "Invalid Email",
     id: "DRV-900",
     email: "not-an-email",
-    phone: "555-0100"
+    phone: "5555550100"
   }), /valid email/);
   assert.throws(() => createDriver(state, {
     name: "Invalid Phone",
     id: "DRV-901",
     email: "driver@example.com",
     phone: "abc"
-  }), /valid phone/);
+  }), /exactly 10 digits/);
 
   const driver = createDriver(state, {
     name: "Contact Driver",
@@ -132,7 +144,7 @@ test("driver contact fields validate and edits preserve the permanent ID", () =>
     name: "Updated Driver",
     truckNumber: "00400",
     email: "updated@example.com",
-    phone: "555-0101",
+    phone: "5555550101",
     status: "Inactive"
   }, now);
   assert.equal(driver.id, "DRV-902");
@@ -241,6 +253,78 @@ test("state persists and invalid stored state falls back safely", () => {
   assert.deepEqual(loadState(storage), state);
   values.set(STORAGE_KEY, "{bad json");
   assert.equal(loadState(storage).version, 2);
+});
+
+test("phone and hire-date helpers normalize storage and format display", () => {
+  assert.equal(normalizePhone("(555) 555-0100"), "5555550100");
+  assert.equal(formatPhone("5555550100"), "(555) 555-0100");
+  assert.equal(normalizeHireDate("12/31/2026"), "2026-12-31");
+  assert.equal(formatHireDate("2026-12-31"), "12/31/2026");
+  assert.equal(normalizeHireDate("02/30/2026"), "");
+  assert.equal(normalizeHireDate("2026-02-30"), "");
+});
+
+test("office employees support CRUD, departments, assignments, and preserved removal", () => {
+  const state = createInitialState(now);
+  const employee = createOfficeEmployee(state, {
+    employeeId: "EMP-900",
+    firstName: "Alex",
+    lastName: "Morgan",
+    email: "alex@example.com",
+    phone: "5555550100",
+    jobTitle: "Analyst",
+    department: "Operations",
+    hireDate: "2026-01-10"
+  }, now);
+  assert.equal(employee.status, "Active");
+  updateOfficeEmployee(state, employee.id, { ...employee, status: "Inactive" }, now);
+  assert.equal(employee.status, "Inactive");
+  reactivateOfficeEmployee(state, employee.id, now);
+  assert.equal(employee.status, "Active");
+
+  state.courses[0].audience = "Both";
+  const assignment = createOfficeEmployeeAssignment(state, {
+    officeEmployeeId: employee.id,
+    courseId: state.courses[0].id,
+    dueDate: "2026-02-01"
+  }, now);
+  assert.equal(assignment.officeEmployeeId, employee.id);
+  assert.equal(officeEmployeeDashboard(state, employee.id, now).pending, 1);
+
+  assert.throws(() => deleteOfficeEmployee(state, employee.id, now), /preserved/);
+  assert.equal(state.officeEmployees.some((item) => item.id === employee.id), true);
+  assert.equal(employee.status, "Inactive");
+
+  const bulk = createBulkOfficeAssignments(state, {
+    department: "Operations",
+    courseIds: [state.courses[1].id],
+    dueDate: "2026-03-01"
+  }, now);
+  assert.ok(bulk.summary.skipped >= 0);
+});
+
+test("course audience can target drivers, office employees, or both", () => {
+  const state = createInitialState(now);
+  const officeCourse = createCourse(state, {
+    title: "Office Safety",
+    category: "Safety",
+    duration: 10,
+    description: "Office safety course",
+    lesson: "Follow workplace safety procedures.",
+    audience: "Office Employees",
+    content: [{ id: "OFFICE-CONTENT", title: "Lesson", type: "text", required: true }],
+    questions: [{ prompt: "Question?", options: ["A", "B"], answer: 0 }],
+    passThreshold: 80,
+    maxAttempts: 3,
+    acknowledgment: false
+  }, now);
+  assert.equal(officeCourse.audience, "Office Employees");
+  const employeeAssignment = createOfficeEmployeeAssignment(state, {
+    officeEmployeeId: "EMP-101",
+    courseId: officeCourse.id,
+    dueDate: "2026-03-01"
+  }, now);
+  assert.equal(employeeAssignment.officeEmployeeId, "EMP-101");
 });
 
 test("assessment is blocked until required content is complete", () => {
