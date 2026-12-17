@@ -140,6 +140,13 @@ export function createInitialState(now = new Date()) {
   return {
     version: 2,
     initializedAt: now.toISOString(),
+    notificationTemplates: [
+      { id: "template-assignment", notificationType: "assignment", name: "New assignment", subject: "Delgado Logistics: New training assignment", body: "Hello {{driverName}}, you have been assigned {{courseName}} on {{assignmentDate}}. Due date: {{dueDate}}. Log in: {{lmsLoginLink}}", enabled: true, reminders: [] },
+      { id: "template-upcoming", notificationType: "upcoming", name: "Upcoming due date", subject: "Delgado Logistics: Training deadline approaching", body: "Hello {{driverName}}, {{courseName}} is due on {{dueDate}}. Log in: {{lmsLoginLink}}", enabled: true, reminders: [{ amount: 3, unit: "days", recurring: false }] },
+      { id: "template-overdue", notificationType: "overdue", name: "Overdue assignment", subject: "Delgado Logistics: Overdue training", body: "Hello {{driverName}}, {{courseName}} was due on {{dueDate}}. Log in: {{lmsLoginLink}}", enabled: true, reminders: [{ amount: 1, unit: "days", recurring: true }] },
+      { id: "template-completion", notificationType: "completion", name: "Course completion", subject: "Delgado Logistics: Training completed", body: "Hello {{driverName}}, you successfully completed {{courseName}} on {{assignmentDate}}.", enabled: true, reminders: [] }
+    ],
+    notificationOutbox: [],
     drivers: [
       { id: "DRV-101", name: "Avery Morgan", status: "Active", truckNumber: "", email: "", phone: "" },
       { id: "DRV-204", name: "Jordan Lee", status: "Active", truckNumber: "", email: "", phone: "" },
@@ -172,6 +179,8 @@ export function loadState(storage, fallback = createInitialState()) {
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== 2) throw new Error("Unsupported demo state");
+    parsed.notificationTemplates = parsed.notificationTemplates || createInitialState().notificationTemplates;
+    parsed.notificationOutbox = parsed.notificationOutbox || [];
     parsed.drivers = (parsed.drivers || []).map((driver) => ({
       ...driver,
       truckNumber: driver.truckNumber ?? "",
@@ -243,6 +252,38 @@ export function createAssignment(state, input, now = new Date()) {
   state.assignments.push(assignment);
   addActivity(state, "Training assigned", `${input.driverId} → ${course.title}`, now);
   return assignment;
+}
+
+export function createBulkAssignments(state, input, now = new Date()) {
+  const driverIds = [...new Set(input.driverIds || [])];
+  const courseIds = [...new Set(input.courseIds || [])];
+  if (!driverIds.length) throw new Error("Select at least one active driver.");
+  if (!courseIds.length) throw new Error("Select at least one training course.");
+  if (!input.dueDate) throw new Error("Choose a training deadline.");
+  const successful = [];
+  const skipped = [];
+  const failed = [];
+  for (const driverId of driverIds) {
+    const driver = state.drivers.find((item) => item.id === driverId);
+    if (!driver || driver.status !== "Active") {
+      skipped.push({ driverId, reason: "Inactive or unknown driver" });
+      continue;
+    }
+    for (const courseId of courseIds) {
+      try {
+        const assignment = createAssignment(state, { driverId, courseId, dueDate: input.dueDate }, now);
+        successful.push({ driverId, courseId, assignmentId: assignment.id });
+      } catch (error) {
+        if (/already has an open assignment/.test(error.message)) {
+          skipped.push({ driverId, courseId, reason: "Active assignment already exists" });
+        } else {
+          failed.push({ driverId, courseId, reason: error.message });
+        }
+      }
+    }
+  }
+  return { successful, skipped, failed,
+    summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } };
 }
 
 export function scoreAnswers(course, answers) {

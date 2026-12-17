@@ -5,6 +5,7 @@ import {
   courseProgress,
   createAssignment,
   createCourse,
+  createBulkAssignments,
   createDriver,
   createInitialState,
   exportCsv,
@@ -92,6 +93,8 @@ const adminViews = [
   ["drivers", "Drivers"],
   ["assignments", "Assignments"],
   ["reports", "Reports"],
+  ["notifications", "Notifications"],
+  ["audit-log", "Audit log"],
   ["integrations", "Integrations"]
 ];
 
@@ -292,7 +295,7 @@ function renderAssignments() {
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Assignments</h1><p class="lead">Assign recurring training, expiration dates, and remedial follow-up.</p></div>
-      <button class="btn" data-open="assignment-form">Assign training</button>
+      <div class="actions"><button class="btn secondary" data-open-bulk-assignment>Bulk assign training</button><button class="btn" data-open="assignment-form">Assign training</button></div>
     </div>
     <div class="toolbar">
       <label class="sr-only" for="assignment-filter">Filter assignments</label>
@@ -337,6 +340,181 @@ function renderReports() {
       const assignment = assignmentFor(attempt.assignmentId);
       return `<tr><td>${formatDate(attempt.attemptedAt.slice(0, 10))}</td><td>${escapeHtml(driverFor(assignment?.driverId)?.name)}</td><td>${escapeHtml(courseFor(assignment?.courseId)?.title)}</td><td>${attempt.score}%</td><td>${attempt.passed ? "Passed" : "Failed"}</td></tr>`;
     }).join("") : '<tr><td colspan="5" class="muted">No assessment attempts match these filters.</td></tr>'}</tbody></table></div></section>`;
+}
+
+async function openBulkAssignment() {
+  let drivers = state.drivers.filter((driver) => driver.status === "Active");
+  let courses = state.courses;
+  if (backendMode) {
+    try {
+      const [driverResponse, testResponse] = await Promise.all([
+        apiRequest("/api/drivers"),
+        apiRequest("/api/tests")
+      ]);
+      drivers = driverResponse.drivers.filter((driver) => driver.status === "Active");
+      courses = testResponse.tests.map((test) => ({ id: test.id, title: test.title }));
+    } catch (error) {
+      notify(error.message);
+      return;
+    }
+  }
+  openDialog("Bulk assign training", `
+    <form id="bulk-assignment-form" class="form-grid">
+      <div class="field full"><label for="bulk-driver-search">Search drivers</label><input id="bulk-driver-search" type="search" placeholder="Name or employee ID"></div>
+      <div class="field full"><label class="checkbox"><input id="bulk-select-all" type="checkbox"> Select All Active Drivers</label></div>
+      <div class="field full">
+        <label>Active drivers</label>
+        <div id="bulk-driver-list" class="bulk-list">${drivers.map((driver) => `
+          <label class="checkbox bulk-driver-option" data-driver-search="${escapeHtml(`${driver.name} ${driver.employeeId || driver.id}`.toLowerCase())}">
+            <input type="checkbox" name="driverIds" value="${escapeHtml(driver.employeeId || driver.id)}">
+            ${escapeHtml(driver.name)} (${escapeHtml(driver.employeeId || driver.id)})
+          </label>`).join("")}</div>
+      </div>
+      <div class="field full"><label>Training courses</label>
+        <div class="bulk-list">${courses.map((course) => `
+          <label class="checkbox"><input type="checkbox" name="courseIds" value="${escapeHtml(course.id)}">${escapeHtml(course.title)}</label>`).join("")}</div>
+      </div>
+      <div class="field"><label for="bulk-due-date">Training deadline</label><input id="bulk-due-date" name="dueDate" type="date" required></div>
+      <div class="actions field full"><button class="btn" type="submit">Review bulk assignments</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+}
+
+function renderNotificationOutbox(notifications) {
+  const target = document.querySelector("#notification-outbox");
+  if (!target) return;
+  target.innerHTML = notifications.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Attempts</th><th>Action</th></tr></thead><tbody>${notifications.map((item) => `<tr><td>${escapeHtml(new Date(item.created_at).toLocaleString())}</td><td>${escapeHtml(item.notification_type)}</td><td>${escapeHtml(item.recipient)}</td><td>${escapeHtml(item.subject)}</td><td>${escapeHtml(item.delivery_status)}</td><td>${item.attempts}</td><td>${item.delivery_status === "Failed" ? `<button class="btn secondary small" data-retry-notification="${escapeHtml(item.id)}">Retry</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+    : '<div class="card empty">No simulated notifications have been queued.</div>';
+}
+
+function renderNotificationTemplates(templates) {
+  const target = document.querySelector("#notification-template-list");
+  if (!target) return;
+  target.innerHTML = templates.length
+    ? `<div class="grid two">${templates.map((template) => `
+      <article class="card notification-template-card">
+        <span class="badge ${template.enabled ? "completed" : "expired"}">${template.enabled ? "Enabled" : "Disabled"}</span>
+        <h2>${escapeHtml(template.name)}</h2>
+        <div class="meta">${escapeHtml(template.notification_type)} · ${Array.isArray(template.reminders) ? template.reminders.length : 0} reminder${Array.isArray(template.reminders) && template.reminders.length === 1 ? "" : "s"}</div>
+        <p><strong>Subject:</strong> ${escapeHtml(template.subject)}</p>
+        <p class="muted">${escapeHtml(template.body)}</p>
+        <div class="actions"><button class="btn secondary small" data-notification-action="edit-template" data-template-id="${escapeHtml(template.id)}">Edit</button><button class="btn secondary small" data-notification-action="preview-template" data-template-id="${escapeHtml(template.id)}">Preview</button><button class="btn small" data-notification-action="toggle-template" data-template-id="${escapeHtml(template.id)}">${template.enabled ? "Disable" : "Enable"}</button></div>
+      </article>`).join("")}</div>`
+    : '<div class="card empty">No email templates exist.</div>';
+  const testSelect = document.querySelector("#notification-test-template");
+  if (testSelect) testSelect.innerHTML = `<option value="">Default test template</option>${templates.map((template) => `<option value="${escapeHtml(template.id)}">${escapeHtml(template.name)}</option>`).join("")}`;
+}
+
+function renderBrowserNotificationTemplates() {
+  renderNotificationTemplates(state.notificationTemplates);
+  renderNotificationOutbox(state.notificationOutbox);
+}
+
+function reminderText(reminders) {
+  return (reminders || []).map((item) => `${item.amount} ${item.unit}${item.recurring ? " recurring" : ""}`).join("\n");
+}
+
+function parseReminderText(value) {
+  return String(value || "").split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [amountText, unitText, ...flags] = line.split(/\s+/);
+    const amount = Math.max(1, Number(amountText || 1));
+    const unit = unitText === "hours" ? "hours" : "days";
+    return { amount, unit, recurring: flags.includes("recurring") };
+  });
+}
+
+function notificationTemplateForm(template = null) {
+  const notificationType = template?.notificationType || template?.notification_type;
+  const reminders = template?.reminders;
+  openDialog(template ? "Edit email template" : "Create email template", `
+    <form id="notification-template-form" class="form-grid" ${template ? `data-template-id="${escapeHtml(template.id)}"` : ""}>
+      <div class="field"><label for="notification-template-name">Template name</label><input id="notification-template-name" name="name" value="${escapeHtml(template?.name || "")}" required></div>
+      <div class="field"><label for="notification-template-type">Notification type</label><select id="notification-template-type" name="notificationType"><option value="assignment" ${notificationType === "assignment" ? "selected" : ""}>New assignment</option><option value="upcoming" ${notificationType === "upcoming" ? "selected" : ""}>Upcoming due date</option><option value="overdue" ${notificationType === "overdue" ? "selected" : ""}>Overdue assignment</option><option value="completion" ${notificationType === "completion" ? "selected" : ""}>Course completion</option><option value="recurring" ${notificationType === "recurring" ? "selected" : ""}>Recurring overdue</option></select></div>
+      <div class="field full"><label class="checkbox"><input name="enabled" type="checkbox" ${template?.enabled !== false ? "checked" : ""}> Enable this template</label></div>
+      <div class="field full"><label for="notification-template-subject">Email subject</label><input id="notification-template-subject" name="subject" value="${escapeHtml(template?.subject || "")}" required></div>
+      <div class="field full"><label for="notification-template-body">Message body</label><textarea id="notification-template-body" name="body" rows="7" required>${escapeHtml(template?.body || "")}</textarea></div>
+      <div class="field full"><label>Dynamic placeholders</label><div class="meta">{{driverName}} · {{courseName}} · {{assignmentDate}} · {{dueDate}} · {{companyName}} · {{lmsLoginLink}}</div></div>
+      <div class="field full"><label for="notification-template-reminders">Reminder schedule (one per line)</label><textarea id="notification-template-reminders" name="reminders" rows="4" placeholder="3 days&#10;24 hours&#10;1 days recurring">${escapeHtml(reminderText(template?.reminders))}</textarea><small class="muted">Use “amount unit” or “amount unit recurring”, for example “3 days” or “24 hours”.</small></div>
+      <div class="actions field full"><button class="btn" type="submit">${template ? "Save template" : "Create template"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+}
+
+function interpolateBrowserTemplate(template) {
+  const values = {
+    "{{driverName}}": "Morgan Test Driver",
+    "{{courseName}}": "Hours of Service Essentials",
+    "{{assignmentDate}}": "January 15, 2027",
+    "{{dueDate}}": "January 31, 2027",
+    "{{companyName}}": "Delgado Logistics",
+    "{{lmsLoginLink}}": "https://delgado-logistics.example/lms"
+  };
+  let subject = template.subject;
+  let body = template.body;
+  for (const [token, value] of Object.entries(values)) {
+    subject = subject.split(token).join(value);
+    body = body.split(token).join(value);
+  }
+  return { subject, body };
+}
+
+async function renderNotifications() {
+  main.innerHTML = `<div class="page-head"><div><h1>Email notification settings</h1><p class="lead">Create templates, configure due-date reminders, and review the simulated delivery outbox.</p></div><div class="actions"><button class="btn" data-notification-action="create-template">Create template</button></div></div>
+    <div class="notice warning section">Actual email delivery is disabled. Amazon SES delivery must be enabled with secured credentials and AWS infrastructure.</div>
+    <section class="section"><h2>Email templates</h2><div id="notification-template-list">Loading…</div></section>
+    <section class="section"><h2>Delivery history</h2><div id="notification-outbox">Loading…</div></section>
+    <section class="section"><h2>Test email</h2><form id="notification-test-form" class="form-grid"><div class="field"><label for="notification-test-email">Recipient email</label><input id="notification-test-email" name="recipient" type="email" required></div><div class="field"><label for="notification-test-template">Template</label><select id="notification-test-template" name="templateId"><option value="">Default test template</option></select></div><div class="actions field full"><button class="btn" type="submit">Send test email</button></div></form></section>`;
+  if (!backendMode) {
+    renderBrowserNotificationTemplates();
+    return;
+  }
+  try {
+    const [templateResponse, outboxResponse] = await Promise.all([
+      apiRequest("/api/notification-templates"),
+      apiRequest("/api/notifications/outbox")
+    ]);
+    renderNotificationTemplates(templateResponse.templates);
+    renderNotificationOutbox(outboxResponse.notifications);
+  } catch (error) {
+    document.querySelector("#notification-template-list").innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function renderAuditLog() {
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Administrative audit log</h1><p class="lead">Search append-only administrative events and export the audit trail.</p></div><button class="btn" id="export-audit-csv">Export CSV</button></div>
+    <div class="toolbar section">
+      <input id="audit-search" type="search" placeholder="Search users, actions, or records">
+      <input id="audit-from" type="date" aria-label="Audit start date">
+      <input id="audit-to" type="date" aria-label="Audit end date">
+      <input id="audit-action" type="search" placeholder="Action filter">
+      <input id="audit-driver" type="search" placeholder="Driver record filter">
+    </div>
+    <div id="audit-event-table">${backendMode ? "Loading audit events…" : '<div class="card empty">Audit events are stored server-side in authenticated LMS mode.</div>'}</div>`;
+  if (backendMode) await loadAuditEvents();
+}
+
+async function loadAuditEvents() {
+  if (!backendMode) return;
+  const params = new URLSearchParams();
+  const search = document.querySelector("#audit-search")?.value.trim();
+  const action = document.querySelector("#audit-action")?.value.trim();
+  const driverId = document.querySelector("#audit-driver")?.value.trim();
+  const from = document.querySelector("#audit-from")?.value;
+  const to = document.querySelector("#audit-to")?.value;
+  if (search) params.set("search", search);
+  if (action) params.set("action", action);
+  if (driverId) params.set("driverId", driverId);
+  if (from) params.set("from", from);
+  if (to) params.set("to", to);
+  try {
+    const response = await apiRequest(`/api/audit-events${params.size ? `?${params}` : ""}`);
+    const target = document.querySelector("#audit-event-table");
+    target.innerHTML = response.events.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Event ID</th><th>Date / time</th><th>Responsible user</th><th>Action</th><th>Affected record</th><th>Previous</th><th>Updated</th></tr></thead><tbody>${response.events.map((event) => `<tr><td><code>${escapeHtml(event.id)}</code></td><td>${escapeHtml(new Date(event.occurred_at).toLocaleString())}</td><td>${escapeHtml(event.actor_name)}</td><td>${escapeHtml(event.action)}</td><td>${escapeHtml(event.affected_record)}</td><td><code>${escapeHtml(event.previous_values ? JSON.stringify(event.previous_values) : "—")}</code></td><td><code>${escapeHtml(event.updated_values ? JSON.stringify(event.updated_values) : "—")}</code></td></tr>`).join("")}</tbody></table></div>`
+      : '<div class="card empty">No audit events match these filters.</div>';
+  } catch (error) {
+    document.querySelector("#audit-event-table").innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
 }
 
 function renderIntegrations() {
@@ -409,6 +587,8 @@ function render() {
     assignments: renderAssignments,
     reports: renderReports,
     integrations: renderIntegrations,
+    notifications: renderNotifications,
+    "audit-log": renderAuditLog,
     certificate: renderCertificate,
     "question-bank": renderQuestionBank,
     "test-builder": renderTestBuilder,
@@ -911,6 +1091,37 @@ async function handleForm(form) {
     } else if (formId === "assignment-form") {
       createAssignment(state, data);
       notify("Training assigned.");
+    } else if (formId === "bulk-assignment-form") {
+      const formData = new FormData(form);
+      const driverIds = formData.getAll("driverIds").map(String);
+      const courseIds = formData.getAll("courseIds").map(String);
+      const dueDate = formData.get("dueDate");
+      if (!driverIds.length) throw new Error("Select at least one active driver.");
+      if (!courseIds.length) throw new Error("Select at least one training course.");
+      if (!dueDate) throw new Error("Choose a training deadline.");
+      if (!window.confirm(`Confirm assigning ${courseIds.length} course(s) to ${driverIds.length} active driver(s) due ${formatDate(dueDate)}?`)) return;
+      let result;
+      if (backendMode) {
+        result = await apiRequest("/api/training-assignments/bulk", {
+          method: "POST",
+          body: { driverIds, testIds: courseIds, dueDate }
+        });
+      } else {
+        result = createBulkAssignments(state, { driverIds, courseIds, dueDate });
+      }
+      persist();
+      dialog.close();
+      openDialog("Bulk assignment summary", `
+        <div class="grid cards">
+          ${metric("Successful", result.summary.successful, "Assignments created")}
+          ${metric("Skipped", result.summary.skipped, "Duplicates or inactive drivers")}
+          ${metric("Failed", result.summary.failed, "Could not be processed")}
+        </div>
+        ${result.skipped.length ? `<section class="section"><h2>Skipped</h2><ul>${result.skipped.map((item) => `<li>${escapeHtml(item.driverId)}${item.courseId ? ` · ${escapeHtml(item.courseId)}` : ""}: ${escapeHtml(item.reason)}</li>`).join("")}</ul></section>` : ""}
+        ${result.failed.length ? `<section class="section"><h2>Failed</h2><ul>${result.failed.map((item) => `<li>${escapeHtml(item.driverId)}: ${escapeHtml(item.reason)}</li>`).join("")}</ul></section>` : ""}
+        <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`, true);
+      render();
+      return;
     } else if (formId === "quiz-form") {
       const assignment = assignmentFor(activeAssignmentId);
       const course = assignment && courseFor(assignment.courseId);
@@ -956,7 +1167,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-edit-driver], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #backend-logout, #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     setNavigationOpen(!isCompactNavigation());
@@ -972,6 +1183,61 @@ document.addEventListener("click", (event) => {
     if (target.dataset.open === "course-form") courseForm();
     if (target.dataset.open === "driver-form") driverForm();
     if (target.dataset.open === "assignment-form") assignmentForm();
+  }
+  if (target?.hasAttribute("data-open-bulk-assignment")) openBulkAssignment();
+  if (target?.hasAttribute("data-notification-action")) {
+    const action = target.dataset.notificationAction;
+    const templateId = target.dataset.templateId;
+    if (action === "create-template") notificationTemplateForm();
+    if (action === "edit-template") {
+      if (backendMode) {
+        apiRequest("/api/notification-templates").then(({ templates }) => {
+          const template = templates.find((item) => item.id === templateId);
+          if (template) notificationTemplateForm(template);
+        }).catch((error) => notify(error.message));
+      } else {
+        const template = state.notificationTemplates.find((item) => item.id === templateId);
+        if (template) notificationTemplateForm(template);
+      }
+    }
+    if (action === "preview-template") {
+      if (backendMode) {
+        apiRequest(`/api/notification-templates/${templateId}/preview`, { method: "POST", body: {} })
+          .then(({ preview }) => openDialog("Email preview", `<div class="notice"><strong>Subject:</strong> ${escapeHtml(preview.subject)}</div><div class="card section"><p>${escapeHtml(preview.body).replaceAll("\\n", "<br>")}</p></div><div class="actions"><button class="btn" type="button" data-close-dialog>Close</button></div>`))
+          .catch((error) => notify(error.message));
+      } else {
+        const template = state.notificationTemplates.find((item) => item.id === templateId);
+        if (template) {
+          const preview = interpolateBrowserTemplate(template);
+          openDialog("Email preview", `<div class="notice"><strong>Subject:</strong> ${escapeHtml(preview.subject)}</div><div class="card section"><p>${escapeHtml(preview.body).replaceAll("\\n", "<br>")}</p></div><div class="actions"><button class="btn" type="button" data-close-dialog>Close</button></div>`);
+        }
+      }
+    }
+    if (action === "toggle-template") {
+      if (backendMode) {
+        apiRequest("/api/notification-templates").then(({ templates }) => {
+          const template = templates.find((item) => item.id === templateId);
+          if (!template) return;
+          apiRequest(`/api/notification-templates/${templateId}`, {
+            method: "PATCH",
+            body: { enabled: !template.enabled }
+          }).then(() => { notify(template.enabled ? "Email template disabled." : "Email template enabled."); renderNotifications(); }).catch((error) => notify(error.message));
+        }).catch((error) => notify(error.message));
+      } else {
+        const template = state.notificationTemplates.find((item) => item.id === templateId);
+        if (template) {
+          template.enabled = !template.enabled;
+          persist();
+          notify(template.enabled ? "Email template enabled." : "Email template disabled.");
+          renderNotifications();
+        }
+      }
+    }
+  }
+  if (target?.hasAttribute("data-retry-notification")) {
+    apiRequest(`/api/notifications/${target.dataset.retryNotification}/retry`, { method: "POST" })
+      .then(() => { notify("Notification retry queued."); renderNotifications(); })
+      .catch((error) => notify(error.message));
   }
   if (target?.hasAttribute("data-preview")) previewCourse(target.dataset.preview);
   if (target?.hasAttribute("data-edit-course")) courseForm(courseFor(target.dataset.editCourse));
@@ -1075,12 +1341,114 @@ document.addEventListener("click", (event) => {
     link.download = "delgado-lms-demo-register.csv";
     link.click();
     URL.revokeObjectURL(url);
+  }
+  if (target?.id === "export-audit-csv" && backendMode) {
+    const params = new URLSearchParams();
+    const search = document.querySelector("#audit-search")?.value.trim();
+    const action = document.querySelector("#audit-action")?.value.trim();
+    const driverId = document.querySelector("#audit-driver")?.value.trim();
+    const from = document.querySelector("#audit-from")?.value;
+    const to = document.querySelector("#audit-to")?.value;
+    if (search) params.set("search", search);
+    if (action) params.set("action", action);
+    if (driverId) params.set("driverId", driverId);
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    params.set("format", "csv");
+    fetch(`/api/audit-events?${params}`, { credentials: "same-origin" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error((await response.json()).error || "Audit export failed.");
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "delgado-lms-audit.csv";
+        link.click();
+        URL.revokeObjectURL(url);
+      })
+      .catch((error) => notify(error.message));
     notify("Training records exported.");
   }
   if (target?.id === "print-certificate") window.print();
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.id === "notification-template-form") {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    const input = {
+      name: data.get("name"),
+      notificationType: data.get("notificationType"),
+      enabled: data.get("enabled") === "on",
+      subject: data.get("subject"),
+      body: data.get("body"),
+      reminders: parseReminderText(data.get("reminders"))
+    };
+    if (backendMode) {
+      apiRequest(form.dataset.templateId ? `/api/notification-templates/${form.dataset.templateId}` : "/api/notification-templates", {
+        method: form.dataset.templateId ? "PATCH" : "POST",
+        body: input
+      }).then(() => { dialog.close(); notify(form.dataset.templateId ? "Email template updated." : "Email template created."); renderNotifications(); })
+        .catch((error) => notify(error.message));
+    } else {
+      if (form.dataset.templateId) {
+        const template = state.notificationTemplates.find((item) => item.id === form.dataset.templateId);
+        if (template) Object.assign(template, input);
+      } else {
+        state.notificationTemplates.push({ id: `template-${Date.now()}`, ...input });
+      }
+      persist();
+      dialog.close();
+      notify(form.dataset.templateId ? "Email template updated." : "Email template created.");
+      renderNotifications();
+    }
+    return;
+  }
+  if (event.target.id === "notification-test-form") {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    const recipient = data.get("recipient");
+    const templateId = data.get("templateId");
+    if (backendMode) {
+      apiRequest("/api/notifications/test", { method: "POST", body: { recipient, templateId } })
+        .then(() => { notify("Test email queued in the simulated outbox."); renderNotifications(); })
+        .catch((error) => notify(error.message));
+    } else {
+      const template = state.notificationTemplates.find((item) => item.id === templateId);
+      const preview = template ? interpolateBrowserTemplate(template) : { subject: "Delgado Logistics: Test email", body: "This is a simulated test email from Delgado Logistics LMS." };
+      state.notificationOutbox.unshift({
+        id: `test-${Date.now()}`,
+        created_at: new Date().toISOString(),
+        notification_type: "test",
+        recipient,
+        subject: preview.subject,
+        body: preview.body,
+        delivery_status: "Simulated",
+        attempts: 1
+      });
+      persist();
+      notify("Test email queued in the simulated outbox.");
+      renderNotifications();
+    }
+    return;
+  }
+  if (event.target.matches(".notification-setting")) {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    apiRequest(`/api/notification-settings/${encodeURIComponent(form.dataset.notificationType)}`, {
+      method: "PUT",
+      body: {
+        enabled: data.get("enabled") === "on",
+        reminderIntervalDays: data.get("reminderIntervalDays"),
+        templateSubject: data.get("templateSubject"),
+        templateBody: data.get("templateBody")
+      }
+    }).then(() => { notify("Notification settings saved."); renderNotifications(); })
+      .catch((error) => notify(error.message));
+    return;
+  }
   if (event.target.matches("#backend-login-form")) {
     event.preventDefault();
     const form = event.target;
@@ -1099,13 +1467,18 @@ document.addEventListener("submit", (event) => {
     });
     return;
   }
-  if (event.target.matches("#course-form, #driver-form, #assignment-form, #quiz-form")) {
+  if (event.target.matches("#course-form, #driver-form, #assignment-form, #bulk-assignment-form, #quiz-form")) {
     event.preventDefault();
     handleForm(event.target);
   }
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.id === "bulk-select-all") {
+    document.querySelectorAll("#bulk-driver-list input[name='driverIds']").forEach((checkbox) => {
+      checkbox.checked = event.target.checked;
+    });
+  }
   if (event.target.id === "assignment-filter") document.querySelector("#assignment-table").innerHTML = assignmentTable(event.target.value);
   if (event.target.matches("#report-driver-filter, #report-course-filter, #report-status-filter")) {
     reportFilters = {
@@ -1119,6 +1492,19 @@ document.addEventListener("change", (event) => {
   if (event.target.matches("[data-content-required]")) {
     const item = courseDraftContent.find((content) => content.id === event.target.dataset.contentRequired);
     if (item) item.required = event.target.checked;
+  }
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.id === "bulk-driver-search") {
+    const search = event.target.value.trim().toLowerCase();
+    document.querySelectorAll(".bulk-driver-option").forEach((option) => {
+      option.hidden = Boolean(search) && !option.dataset.driverSearch.includes(search);
+    });
+  }
+  if (event.target.matches("#audit-search, #audit-from, #audit-to, #audit-action, #audit-driver")) {
+    clearTimeout(window.__auditFilterTimer);
+    window.__auditFilterTimer = setTimeout(loadAuditEvents, 250);
   }
 });
 

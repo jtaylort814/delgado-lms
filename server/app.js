@@ -136,12 +136,128 @@ function mapDriver(driver) {
   };
 }
 
+async function recordAudit(db, user, action, affectedRecord, previousValues = null, updatedValues = null) {
+  await db.query(
+    `INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [randomUUID(), user?.id || null, user?.email || "System", action, affectedRecord,
+      previousValues ? JSON.stringify(previousValues) : null,
+      updatedValues ? JSON.stringify(updatedValues) : null]
+  );
+}
+
+function notificationKey(type, driverId, courseId, dueDate = "") {
+  return `${type}:${driverId}:${courseId}:${dueDate}`;
+}
+
+function interpolateNotificationTemplate(subject, body, values) {
+  let renderedSubject = String(subject || "");
+  let renderedBody = String(body || "");
+  for (const [token, value] of Object.entries(values)) {
+    renderedSubject = renderedSubject.split(token).join(String(value ?? ""));
+    renderedBody = renderedBody.split(token).join(String(value ?? ""));
+  }
+  return { subject: renderedSubject, body: renderedBody };
+}
+
+async function cancelPendingReminders(db, assignmentId) {
+  await db.query(
+    `UPDATE notification_reminders
+     SET status='Canceled', updated_at=now()
+     WHERE assignment_id=$1 AND status='Pending'`,
+    [assignmentId]
+  );
+}
+
+function reminderMilliseconds(amount, unit) {
+  const quantity = Math.max(0, Number(amount || 0));
+  return quantity * (unit === "hours" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000);
+}
+
+async function scheduleAssignmentReminders(db, user, assignment) {
+  const templates = await db.query(
+    `SELECT * FROM notification_templates
+     WHERE enabled=TRUE AND notification_type IN ('upcoming','overdue')`
+  );
+  for (const template of templates.rows) {
+    const reminders = Array.isArray(template.reminders) ? template.reminders : [];
+    for (const reminder of reminders) {
+      const due = new Date(`${assignment.due_date}T23:59:59Z`);
+      if (Number.isNaN(due.getTime())) continue;
+      const scheduled = new Date(due.getTime() - reminderMilliseconds(reminder.amount, reminder.unit));
+      if (reminder.recurring) {
+        for (let occurrence = 0; occurrence < 6; occurrence += 1) {
+          const occurrenceDate = new Date(scheduled.getTime() + occurrence * reminderMilliseconds(reminder.amount || 1, reminder.unit));
+          await insertReminder(db, user, assignment, template, occurrenceDate);
+        }
+      } else {
+        await insertReminder(db, user, assignment, template, scheduled);
+      }
+    }
+  }
+}
+
+async function insertReminder(db, user, assignment, template, scheduledAt) {
+  const key = `${template.id}:${assignment.id}:${scheduledAt.toISOString()}`;
+  await db.query(
+    `INSERT INTO notification_reminders
+     (id, assignment_id, template_id, driver_id, course_id, notification_type, scheduled_at, status, notification_key)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,'Pending',$8)
+     ON CONFLICT (notification_key) DO NOTHING`,
+    [randomUUID(), assignment.id, template.id, assignment.driver_id, assignment.test_id,
+      template.notification_type, scheduledAt.toISOString(), key]
+  );
+  await recordAudit(db, user, "Notification reminder scheduled", assignment.id, null,
+    { templateId: template.id, scheduledAt: scheduledAt.toISOString() });
+}
+
+async function queueNotification(db, user, input) {
+  const settingsResult = await db.query(
+    "SELECT * FROM notification_settings WHERE notification_type=$1",
+    [input.type]
+  );
+  const settings = settingsResult.rows[0];
+  if (!settings?.enabled) return null;
+  const driverResult = await db.query("SELECT * FROM drivers WHERE id=$1", [input.driverId]);
+  const driver = driverResult.rows[0];
+  if (!driver?.email) return null;
+  const testResult = await db.query("SELECT id, title FROM tests WHERE id=$1", [input.courseId]);
+  const courseName = testResult.rows[0]?.title || input.courseName || "Assigned training";
+  const dueDate = input.dueDate || "";
+  const key = notificationKey(input.type, input.driverId, input.courseId, dueDate);
+  const values = {
+    "{{driverName}}": driver.name,
+    "{{courseName}}": courseName,
+    "{{dueDate}}": dueDate || "Not specified",
+    "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
+  };
+  let subject = settings.template_subject;
+  let body = settings.template_body;
+  for (const [token, value] of Object.entries(values)) {
+    subject = subject.replaceAll(token, value);
+    body = body.replaceAll(token, value);
+  }
+  try {
+    await db.query(
+      `INSERT INTO notification_outbox
+       (id, notification_type, driver_id, course_id, recipient, subject, body, delivery_status, attempts, notification_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'Simulated',1,$8)
+       ON CONFLICT (notification_key) DO NOTHING`,
+      [randomUUID(), input.type, input.driverId, input.courseId, driver.email, subject, body, key]
+    );
+  } catch (error) {
+    await recordAudit(db, user, "Notification failed", input.driverId, null, { type: input.type, error: error.message });
+  }
+  await recordAudit(db, user, "Notification queued", input.driverId, null, { type: input.type, recipient: driver.email });
+  return key;
+}
+
 async function listDrivers(db) {
   const result = await db.query("SELECT * FROM drivers ORDER BY name, employee_id");
   return result.rows.map(mapDriver);
 }
 
-async function createDriverRecord(db, input) {
+async function createDriverRecord(db, input, user = null) {
   const driver = validateDriver(input);
   const id = randomUUID();
   const result = await db.query(
@@ -150,12 +266,14 @@ async function createDriverRecord(db, input) {
      RETURNING *`,
     [id, driver.employeeId, driver.name, driver.truckNumber, driver.email, driver.phone, driver.status]
   );
+  await recordAudit(db, user, "Driver created", result.rows[0].id, null, mapDriver(result.rows[0]));
   return mapDriver(result.rows[0]);
 }
 
-async function updateDriverRecord(db, driverId, input) {
+async function updateDriverRecord(db, driverId, input, user = null) {
   const existing = await db.query("SELECT * FROM drivers WHERE id=$1", [driverId]);
   if (!existing.rows[0]) throw Object.assign(new Error("Driver not found."), { status: 404 });
+  const previous = mapDriver(existing.rows[0]);
   const driver = validateDriver({ ...existing.rows[0], employeeId: existing.rows[0].employee_id, truckNumber: existing.rows[0].truck_number, ...input });
   const result = await db.query(
     `UPDATE drivers
@@ -164,7 +282,9 @@ async function updateDriverRecord(db, driverId, input) {
      RETURNING *`,
     [driverId, driver.employeeId, driver.name, driver.truckNumber, driver.email, driver.phone, driver.status]
   );
-  return mapDriver(result.rows[0]);
+  const updated = mapDriver(result.rows[0]);
+  await recordAudit(db, user, updated.status !== previous.status ? (updated.status === "Inactive" ? "Driver deactivated" : "Driver activated") : "Driver modified", driverId, previous, updated);
+  return updated;
 }
 
 export function createApp({ db, objectStore, staticPath = config.staticPath }) {
@@ -189,7 +309,10 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({
       ok: true,
       authMode: config.authMode,
-      objectStorage: objectStore?.provider || "local"
+      objectStorage: objectStore?.provider || "local",
+      emailProvider: config.emailDeliveryEnabled && config.sesFromEmail ? "ses" : "simulated",
+      emailDeliveryEnabled: config.emailDeliveryEnabled,
+      eventBridgeReady: Boolean(config.eventBridgeScheduleRoleArn)
     });
   });
 
@@ -260,11 +383,286 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.post("/api/drivers", requireRole("admin"), asyncRoute(async (req, res) => {
-    res.status(201).json({ driver: await createDriverRecord(db, req.body || {}) });
+    res.status(201).json({ driver: await createDriverRecord(db, req.body || {}, req.user) });
   }));
 
   app.patch("/api/drivers/:driverId", requireRole("admin"), asyncRoute(async (req, res) => {
-    res.json({ driver: await updateDriverRecord(db, req.params.driverId, req.body || {}) });
+    res.json({ driver: await updateDriverRecord(db, req.params.driverId, req.body || {}, req.user) });
+  }));
+
+  app.get("/api/training-assignments", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query(
+      `SELECT ta.*, d.name AS driver_name, d.employee_id, t.title AS course_name
+       FROM training_assignments ta
+       JOIN drivers d ON d.id=ta.driver_id
+       JOIN tests t ON t.id=ta.test_id
+       ORDER BY ta.created_at DESC`
+    );
+    res.json({ assignments: result.rows });
+  }));
+
+  app.post("/api/training-assignments", requireRole("admin"), asyncRoute(async (req, res) => {
+    const driverId = String(req.body?.driverId || "").trim();
+    const testId = String(req.body?.testId || req.body?.courseId || "").trim();
+    const dueDate = String(req.body?.dueDate || "").trim();
+    if (!driverId || !testId || !dueDate) throw Object.assign(new Error("Driver, course, and deadline are required."), { status: 400 });
+    const duplicate = await db.query(
+      "SELECT id FROM training_assignments WHERE driver_id=$1 AND test_id=$2 AND status='Open'",
+      [driverId, testId]
+    );
+    if (duplicate.rows.length) throw Object.assign(new Error("This driver already has an active assignment for that course."), { status: 409 });
+    const result = await db.query(
+      `INSERT INTO training_assignments (id, driver_id, test_id, due_date, status, source, assigned_by)
+       VALUES ($1,$2,$3,$4,'Open','Individual',$5) RETURNING *`,
+      [randomUUID(), driverId, testId, dueDate, req.user.id]
+    );
+    await queueNotification(db, req.user, { type: "assignment", driverId, courseId: testId, dueDate });
+    await scheduleAssignmentReminders(db, req.user, result.rows[0]);
+    await recordAudit(db, req.user, "Training assignment", `${driverId}:${testId}`, null,
+      { dueDate, source: "Individual", assignmentId: result.rows[0].id });
+    res.status(201).json({ assignment: result.rows[0] });
+  }));
+
+  app.patch("/api/training-assignments/:assignmentId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const existing = await db.query("SELECT * FROM training_assignments WHERE id=$1", [req.params.assignmentId]);
+    if (!existing.rows[0]) throw Object.assign(new Error("Training assignment not found."), { status: 404 });
+    const dueDate = String(req.body?.dueDate || existing.rows[0].due_date).trim();
+    if (!dueDate) throw Object.assign(new Error("Choose a training deadline."), { status: 400 });
+    const previous = existing.rows[0];
+    const result = await db.query(
+      `UPDATE training_assignments
+       SET due_date=$2, updated_at=now()
+       WHERE id=$1 RETURNING *`,
+      [req.params.assignmentId, dueDate]
+    );
+    await db.query(
+      `UPDATE notification_reminders
+       SET status='Canceled', updated_at=now()
+       WHERE assignment_id=$1 AND status='Pending'`,
+      [req.params.assignmentId]
+    );
+    await scheduleAssignmentReminders(db, req.user, result.rows[0]);
+    await recordAudit(db, req.user, "Training assignment due date changed", req.params.assignmentId,
+      { dueDate: previous.due_date }, { dueDate });
+    res.json({ assignment: result.rows[0] });
+  }));
+
+  app.post("/api/training-assignments/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
+    const driverIds = Array.isArray(req.body?.driverIds) ? [...new Set(req.body.driverIds.map(String))] : [];
+    const testIds = Array.isArray(req.body?.testIds)
+      ? [...new Set(req.body.testIds.map(String))]
+      : Array.isArray(req.body?.courseIds)
+        ? [...new Set(req.body.courseIds.map(String))]
+        : [];
+    const dueDate = String(req.body?.dueDate || "").trim();
+    if (!driverIds.length) throw Object.assign(new Error("Select at least one active driver."), { status: 400 });
+    if (!testIds.length) throw Object.assign(new Error("Select at least one training course."), { status: 400 });
+    if (!dueDate) throw Object.assign(new Error("Choose a training deadline."), { status: 400 });
+    const successful = [];
+    const skipped = [];
+    const failed = [];
+    for (const driverId of driverIds) {
+      const driverResult = await db.query("SELECT id, name, status FROM drivers WHERE id=$1", [driverId]);
+      const driver = driverResult.rows[0];
+      if (!driver || driver.status !== "Active") {
+        skipped.push({ driverId, reason: "Inactive or unknown driver" });
+        continue;
+      }
+      for (const testId of testIds) {
+        try {
+          const testResult = await db.query("SELECT id, title FROM tests WHERE id=$1", [testId]);
+          if (!testResult.rows[0]) throw new Error("Training course not found");
+          const duplicate = await db.query(
+            `SELECT id FROM training_assignments
+             WHERE driver_id=$1 AND test_id=$2 AND status='Open'`,
+            [driverId, testId]
+          );
+          if (duplicate.rows.length) {
+            skipped.push({ driverId, testId, reason: "Active assignment already exists" });
+            continue;
+          }
+          const result = await db.query(
+            `INSERT INTO training_assignments (id, driver_id, test_id, due_date, status, source, assigned_by)
+             VALUES ($1,$2,$3,$4,'Open','Bulk',$5)
+             RETURNING *`,
+            [randomUUID(), driverId, testId, dueDate, req.user.id]
+          );
+          successful.push({ driverId, testId, assignmentId: result.rows[0].id });
+          await queueNotification(db, req.user, { type: "assignment", driverId, courseId: testId, dueDate });
+          await scheduleAssignmentReminders(db, req.user, result.rows[0]);
+          await recordAudit(db, req.user, "Bulk training assignment", `${driverId}:${testId}`, null,
+            { dueDate, source: "Bulk", assignmentId: result.rows[0].id });
+        } catch (error) {
+          failed.push({ driverId, testId, reason: error.message });
+          await recordAudit(db, req.user, "Bulk training assignment failed", `${driverId}:${testId}`, null, { dueDate, error: error.message });
+        }
+      }
+    }
+    res.status(201).json({ successful, skipped, failed,
+      summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } });
+  }));
+
+  app.get("/api/notification-settings", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query("SELECT * FROM notification_settings ORDER BY notification_type");
+    res.json({ settings: result.rows });
+  }));
+
+  app.put("/api/notification-settings/:notificationType", requireRole("admin"), asyncRoute(async (req, res) => {
+    const previous = await db.query("SELECT * FROM notification_settings WHERE notification_type=$1", [req.params.notificationType]);
+    if (!previous.rows[0]) throw Object.assign(new Error("Notification type not found."), { status: 404 });
+    const enabled = Boolean(req.body?.enabled);
+    const reminderInterval = Math.max(1, Number(req.body?.reminderIntervalDays || 1));
+    const subject = String(req.body?.templateSubject || "").trim();
+    const body = String(req.body?.templateBody || "").trim();
+    if (!subject || !body) throw Object.assign(new Error("Notification subject and template are required."), { status: 400 });
+    const result = await db.query(
+      `UPDATE notification_settings
+       SET enabled=$2, reminder_interval_days=$3, template_subject=$4, template_body=$5
+       WHERE notification_type=$1
+       RETURNING *`,
+      [req.params.notificationType, enabled, reminderInterval, subject, body]
+    );
+    await recordAudit(db, req.user, "Notification settings modified", req.params.notificationType, previous.rows[0], result.rows[0]);
+    res.json({ setting: result.rows[0] });
+  }));
+
+  app.get("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query("SELECT * FROM notification_templates ORDER BY notification_type, name");
+    res.json({ templates: result.rows });
+  }));
+
+  app.post("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+    const notificationType = String(req.body?.notificationType || "").trim();
+    const name = String(req.body?.name || "").trim();
+    const subject = String(req.body?.subject || "").trim();
+    const body = String(req.body?.body || "").trim();
+    const enabled = req.body?.enabled !== false;
+    const reminders = Array.isArray(req.body?.reminders) ? req.body.reminders : [];
+    if (!["assignment","upcoming","overdue","completion","recurring"].includes(notificationType)) throw Object.assign(new Error("Choose a valid notification type."), { status: 400 });
+    if (!name || !subject || !body) throw Object.assign(new Error("Template name, subject, and message are required."), { status: 400 });
+    const result = await db.query(
+      `INSERT INTO notification_templates
+       (id, notification_type, name, subject, body, enabled, reminders, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [randomUUID(), notificationType, name, subject, body, enabled, JSON.stringify(reminders), req.user.id]
+    );
+    await recordAudit(db, req.user, "Email template created", result.rows[0].id, null, result.rows[0]);
+    res.status(201).json({ template: result.rows[0] });
+  }));
+
+  app.patch("/api/notification-templates/:templateId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const previous = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
+    if (!previous.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
+    const notificationType = String(req.body?.notificationType || previous.rows[0].notification_type).trim();
+    const name = String(req.body?.name ?? previous.rows[0].name).trim();
+    const subject = String(req.body?.subject ?? previous.rows[0].subject).trim();
+    const body = String(req.body?.body ?? previous.rows[0].body).trim();
+    const enabled = req.body?.enabled === undefined ? previous.rows[0].enabled : Boolean(req.body.enabled);
+    const reminders = Array.isArray(req.body?.reminders) ? req.body.reminders : previous.rows[0].reminders;
+    if (!name || !subject || !body) throw Object.assign(new Error("Template name, subject, and message are required."), { status: 400 });
+    const result = await db.query(
+      `UPDATE notification_templates
+       SET notification_type=$2, name=$3, subject=$4, body=$5, enabled=$6, reminders=$7, updated_at=now()
+       WHERE id=$1 RETURNING *`,
+      [req.params.templateId, notificationType, name, subject, body, enabled, JSON.stringify(reminders)]
+    );
+    await recordAudit(db, req.user, "Email template modified", req.params.templateId, previous.rows[0], result.rows[0]);
+    res.json({ template: result.rows[0] });
+  }));
+
+  app.post("/api/notification-templates/:templateId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
+    if (!result.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
+    const template = result.rows[0];
+    const values = {
+      "{{driverName}}": req.body?.driverName || "Morgan Test Driver",
+      "{{courseName}}": req.body?.courseName || "Hours of Service Essentials",
+      "{{assignmentDate}}": req.body?.assignmentDate || new Date().toISOString().slice(0, 10),
+      "{{dueDate}}": req.body?.dueDate || "2027-01-31",
+      "{{companyName}}": "Delgado Logistics",
+      "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
+    };
+    res.json({ preview: interpolateNotificationTemplate(template.subject, template.body, values), placeholders: Object.keys(values) });
+  }));
+
+  app.post("/api/notifications/test", requireRole("admin"), asyncRoute(async (req, res) => {
+    const recipient = String(req.body?.recipient || "").trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) throw Object.assign(new Error("Enter a valid test recipient email."), { status: 400 });
+    const templateId = String(req.body?.templateId || "").trim();
+    const templateResult = templateId
+      ? await db.query("SELECT * FROM notification_templates WHERE id=$1", [templateId])
+      : null;
+    const template = templateResult?.rows[0];
+    const subject = template?.subject || "Delgado Logistics: Test email";
+    const body = template?.body || "This is a simulated test email from Delgado Logistics LMS.";
+    const rendered = interpolateNotificationTemplate(subject, body, {
+      "{{driverName}}": "Morgan Test Driver",
+      "{{courseName}}": "Driver Safety Orientation",
+      "{{assignmentDate}}": new Date().toISOString().slice(0, 10),
+      "{{dueDate}}": "2027-01-31",
+      "{{companyName}}": "Delgado Logistics",
+      "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
+    });
+    const key = `test:${recipient}:${randomUUID()}`;
+    await db.query(
+      `INSERT INTO notification_outbox
+       (id, notification_type, recipient, subject, body, delivery_status, attempts, notification_key)
+       VALUES ($1,'test',$2,$3,$4,'Simulated',1,$5)`,
+      [randomUUID(), recipient, rendered.subject, rendered.body, key]
+    );
+    await recordAudit(db, req.user, "Test email sent", recipient, null, { templateId: templateId || null, deliveryMode: "Simulated" });
+    res.status(201).json({ notification: { recipient, subject: rendered.subject, body: rendered.body, deliveryStatus: "Simulated" } });
+  }));
+
+  app.get("/api/notifications/outbox", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query("SELECT * FROM notification_outbox ORDER BY created_at DESC LIMIT 250");
+    res.json({ notifications: result.rows });
+  }));
+
+  app.post("/api/notifications/:notificationId/retry", requireRole("admin"), asyncRoute(async (req, res) => {
+    const existing = await db.query("SELECT * FROM notification_outbox WHERE id=$1", [req.params.notificationId]);
+    if (!existing.rows[0]) throw Object.assign(new Error("Notification not found."), { status: 404 });
+    const result = await db.query(
+      `UPDATE notification_outbox
+       SET delivery_status='Simulated', attempts=attempts+1, last_error='', sent_at=now()
+       WHERE id=$1
+       RETURNING *`,
+      [req.params.notificationId]
+    );
+    await recordAudit(db, req.user, "Notification retry", req.params.notificationId, existing.rows[0], result.rows[0]);
+    res.json({ notification: result.rows[0] });
+  }));
+
+  app.get("/api/audit-events", requireRole("admin"), asyncRoute(async (req, res) => {
+    const action = String(req.query.action || "").trim();
+    const search = String(req.query.search || "").trim();
+    const driverId = String(req.query.driverId || "").trim();
+    const from = String(req.query.from || "").trim();
+    const to = String(req.query.to || "").trim();
+    const values = [];
+    const where = [];
+    if (action) { values.push(action); where.push(`action=$${values.length}`); }
+    if (search) { values.push(`%${search}%`); const p = values.length; where.push(`(action ILIKE $${p} OR affected_record ILIKE $${p} OR actor_name ILIKE $${p})`); }
+    if (driverId) { values.push(`%${driverId}%`); where.push(`affected_record ILIKE $${values.length}`); }
+    if (from) { values.push(from); where.push(`occurred_at >= $${values.length}::timestamptz`); }
+    if (to) { values.push(`${to}T23:59:59.999Z`); where.push(`occurred_at <= $${values.length}::timestamptz`); }
+    const result = await db.query(
+      `SELECT * FROM audit_events${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
+       ORDER BY occurred_at DESC LIMIT 1000`,
+      values
+    );
+    if (req.query.format === "csv") {
+      const csvRows = [["Event ID", "Date/Time", "Responsible User", "Action", "Affected Record", "Previous Values", "Updated Values"]];
+      for (const row of result.rows) csvRows.push([
+        row.id, row.occurred_at, row.actor_name, row.action, row.affected_record,
+        row.previous_values ? JSON.stringify(row.previous_values) : "", row.updated_values ? JSON.stringify(row.updated_values) : ""
+      ]);
+      const csv = csvRows.map((row) => row.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\r\n");
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", 'attachment; filename="delgado-lms-audit.csv"');
+      return res.send(`\ufeff${csv}`);
+    }
+    res.json({ events: result.rows });
   }));
 
   app.get("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -354,12 +752,37 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.post("/api/driver/tests/:testId/attempts", requireRole("driver"), asyncRoute(async (req, res) => {
-    res.status(201).json({ attempt: await startTestAttempt(db, req.user.id, req.params.testId) });
+    const attempt = await startTestAttempt(db, req.user.id, req.params.testId);
+    await recordAudit(db, req.user, "Assessment attempt started", req.params.testId, null, { attemptId: attempt.id });
+    res.status(201).json({ attempt });
   }));
 
   app.post("/api/driver/attempts/:attemptId/submit", requireRole("driver"), asyncRoute(async (req, res) => {
     const result = await submitTestAttempt(db, req.user.id, req.params.attemptId, req.body?.answers);
-    if (result.expired) return sendError(res, new Error("The time limit has expired; this attempt was recorded as expired."), 410);
+    if (result.expired) {
+      await recordAudit(db, req.user, "Assessment attempt expired", req.params.attemptId, null, {});
+      return sendError(res, new Error("The time limit has expired; this attempt was recorded as expired."), 410);
+    }
+    const attemptRecord = await db.query("SELECT test_id FROM test_attempts WHERE id=$1", [req.params.attemptId]);
+    const testId = attemptRecord.rows[0]?.test_id;
+    await recordAudit(db, req.user, result.passed ? "Training completed" : "Assessment attempt failed", req.params.attemptId, null,
+      { passed: Boolean(result.passed), score: result.score });
+    if (result.passed) {
+      await queueNotification(db, req.user, { type: "completion", driverId: req.user.driver_id, courseId: testId });
+      await db.query(
+        `UPDATE training_assignments
+         SET status='Completed', completed_at=now(), updated_at=now()
+         WHERE driver_id=$1 AND test_id=$2 AND status='Open'`,
+        [req.user.driver_id, testId]
+      );
+      const completedAssignments = await db.query(
+        "SELECT id FROM training_assignments WHERE driver_id=$1 AND test_id=$2 AND status='Completed'",
+        [req.user.driver_id, testId]
+      );
+      for (const assignment of completedAssignments.rows) await cancelPendingReminders(db, assignment.id);
+    } else {
+      await queueNotification(db, req.user, { type: "remedial", driverId: req.user.driver_id, courseId: testId });
+    }
     return res.json({ result });
   }));
 
