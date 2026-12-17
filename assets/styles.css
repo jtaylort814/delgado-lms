@@ -37,8 +37,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .brand:hover { background: #1b3a57; }
 .brand-mark { width: 48px; height: 62px; display: grid; flex: 0 0 48px; place-items: center; }
 .brand-mark img { width: 48px; height: 62px; object-fit: contain; }
-.brand-copy { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-align: center; }
-.brand-copy strong, .brand-copy small { display: block; }
+.brand-copy { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-align: center; }
+.brand-copy strong, .brand-copy small { display: block; width: 100%; text-align: center; }
 .brand-copy strong { font-size: 26px; font-weight: 400; line-height: 1.05; }
 .brand-copy small { margin-top: .12rem; color: #b8cce0; font-size: 13px; font-weight: 400; line-height: 1.2; }
 .expand-chevron { flex: 0 0 auto; margin-left: auto; color: var(--gold); font-size: 1.2rem; line-height: 1; transition: transform .24s ease; }
