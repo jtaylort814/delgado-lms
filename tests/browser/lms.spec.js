@@ -291,6 +291,9 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await page.reload();
 
   await clickNavigation(page, "Drivers");
+  const existingDriverRow = page.getByRole("row", { name: /Avery Morgan/ });
+  await expect(existingDriverRow.locator("a[href^='mailto:']")).toHaveCount(0);
+  await expect(existingDriverRow.locator("a[href^='tel:']")).toHaveCount(0);
   await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
   await page.evaluate(() => {
     document.addEventListener("submit", () => {
@@ -315,6 +318,9 @@ test("creates, validates, edits, and persists driver information", async ({ page
   })).toEqual(expect.objectContaining({ id: "DRV-999", name: "Morgan Test Driver" }));
   const row = page.getByRole("row", { name: /Morgan Test Driver/ });
   await expect(row).toBeVisible();
+  await expect(row.locator('a[href="mailto:morgan@example.com"]')).toBeVisible();
+  await expect(row.getByText("555-0100", { exact: true })).toBeVisible();
+  await expect(row.locator('a[href^="tel:"]')).toHaveCount(0);
   const generatedId = (await row.locator("td").first().textContent()).trim();
   expect(generatedId).toBe("DRV-999");
 
@@ -333,12 +339,17 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await expect(page.getByRole("row", { name: /Morgan Test Driver/ })).toBeVisible();
   await page.getByRole("row", { name: /Morgan Test Driver/ }).getByRole("button", { name: "Edit Driver" }).click();
   await expect(page.getByLabel("Truck/Unit number")).toHaveValue("00124");
+  await expect(page.locator("#driver-form").locator('a[href="mailto:morgan@example.com"]')).toBeVisible();
   await page.getByLabel("Fictional name").fill("Morgan Updated");
   await page.getByLabel("Truck/Unit number").fill("00400");
   await page.getByLabel("Email address").fill("updated@example.com");
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByText("Driver changes saved.")).toBeVisible();
   await expect(page.getByRole("row", { name: /Morgan Updated/ })).toBeVisible();
+  const updatedRow = page.getByRole("row", { name: /Morgan Updated/ });
+  await expect(updatedRow.locator('a[href="mailto:updated@example.com"]')).toBeVisible();
+  await expect(updatedRow.getByText("555-0100", { exact: true })).toBeVisible();
+  await expect(updatedRow.locator('a[href^="tel:"]')).toHaveCount(0);
 
   await clickNavigation(page, "Assignments");
   await page.locator("#main").getByRole("button", { name: "Assign training" }).click();

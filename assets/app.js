@@ -106,6 +106,18 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
+function emailLink(email) {
+  const value = String(email || "").trim();
+  return value
+    ? `<a href="mailto:${escapeHtml(value)}">${escapeHtml(value)}</a>`
+    : "<span class=\"muted\">—</span>";
+}
+
+function phoneText(phone) {
+  const value = String(phone || "").trim();
+  return value ? escapeHtml(value) : "<span class=\"muted\">—</span>";
+}
+
 function formatDate(value) {
   if (!value) return "—";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(`${value}T00:00:00`));
@@ -271,7 +283,7 @@ function renderDrivers() {
       <tbody>${state.drivers.map((driver) => {
         const assignments = state.assignments.filter((item) => item.driverId === driver.id);
         const completed = assignments.filter((item) => item.status === "Completed").length;
-        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "")}</td><td>${escapeHtml(driver.email || "")}</td><td>${escapeHtml(driver.phone || "")}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="toolbar"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}">Edit Driver</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></div></td></tr>`;
+        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="toolbar"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}">Edit Driver</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></div></td></tr>`;
       }).join("")}</tbody>
     </table></div>`;
 }
@@ -504,6 +516,7 @@ function driverForm(driver = null) {
       <div class="field"><label for="driver-email">Email address</label><input id="driver-email" name="email" type="email" value="${escapeHtml(driver?.email || "")}"></div>
       <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" value="${escapeHtml(driver?.phone || "")}"></div>
       ${driver ? '<div class="field"><label for="driver-status">Status</label><select id="driver-status" name="status"><option value="Active" ' + (driver.status === "Active" ? "selected" : "") + '>Active</option><option value="Inactive" ' + (driver.status === "Inactive" ? "selected" : "") + '>Inactive</option></select></div>' : ""}
+      ${driver ? `<div class="field full"><label>Driver contact details</label><div class="toolbar"><span>Email: ${emailLink(driver.email)}</span><span>Phone: ${phoneText(driver.phone)}</span></div></div>` : ""}
       <div class="actions field full"><button class="btn" type="submit">${driver ? "Save Changes" : "Add driver"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
   if (driver) dialog.querySelector("#driver-form").dataset.driverId = driver.id;
