@@ -18,7 +18,8 @@ import {
   scoreAnswers,
   submitAttempt,
   updateCourse,
-  updateContentProgress
+  updateContentProgress,
+  updateDriver
 } from "../assets/model.js";
 
 const now = new Date("2026-01-15T12:00:00Z");
@@ -97,6 +98,44 @@ test("driver IDs are entered and validated", () => {
   assert.equal(driver.id, "DRV-999");
   assert.equal(state.drivers.at(-1), driver);
   assert.throws(() => createDriver(state, { name: "Duplicate Driver", id: "DRV-999" }), /already exists/);
+});
+
+test("driver contact fields validate and edits preserve the permanent ID", () => {
+  const state = createInitialState(now);
+  assert.throws(() => createDriver(state, {
+    name: "Invalid Email",
+    id: "DRV-900",
+    email: "not-an-email",
+    phone: "555-0100"
+  }), /valid email/);
+  assert.throws(() => createDriver(state, {
+    name: "Invalid Phone",
+    id: "DRV-901",
+    email: "driver@example.com",
+    phone: "abc"
+  }), /valid phone/);
+
+  const driver = createDriver(state, {
+    name: "Contact Driver",
+    id: "DRV-902",
+    truckNumber: "00124",
+    email: "contact@example.com",
+    phone: "(555) 555-0100"
+  }, now);
+  assert.equal(driver.truckNumber, "00124");
+  assert.equal(typeof driver.truckNumber, "string");
+
+  updateDriver(state, "DRV-902", {
+    name: "Updated Driver",
+    truckNumber: "00400",
+    email: "updated@example.com",
+    phone: "555-0101",
+    status: "Inactive"
+  }, now);
+  assert.equal(driver.id, "DRV-902");
+  assert.equal(driver.name, "Updated Driver");
+  assert.equal(driver.truckNumber, "00400");
+  assert.equal(driver.status, "Inactive");
 });
 
 test("deleting a driver cascades its assignments and attempts", () => {

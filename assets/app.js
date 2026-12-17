@@ -15,6 +15,7 @@ import {
   submitAttempt,
   updateCourse,
   updateContentProgress,
+  updateDriver,
   deleteAssignment,
   deleteCourse,
   deleteDriver
@@ -103,6 +104,18 @@ function escapeHtml(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function emailLink(email) {
+  const value = String(email || "").trim();
+  return value
+    ? `<a href="mailto:${escapeHtml(value)}">${escapeHtml(value)}</a>`
+    : "<span class=\"muted\">—</span>";
+}
+
+function phoneText(phone) {
+  const value = String(phone || "").trim();
+  return value ? escapeHtml(value) : "<span class=\"muted\">—</span>";
 }
 
 function formatDate(value) {
@@ -266,11 +279,11 @@ function renderDrivers() {
       <button class="btn" data-open="driver-form">Add demo driver</button>
     </div>
     <div class="table-wrap"><table>
-      <thead><tr><th>Employee ID</th><th>Name</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Employee ID</th><th>Name</th><th>Truck/Unit</th><th>Email</th><th>Phone</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
       <tbody>${state.drivers.map((driver) => {
         const assignments = state.assignments.filter((item) => item.driverId === driver.id);
         const completed = assignments.filter((item) => item.status === "Completed").length;
-        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></td></tr>`;
+        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="toolbar"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}">Edit Driver</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></div></td></tr>`;
       }).join("")}</tbody>
     </table></div>`;
 }
@@ -494,13 +507,19 @@ function courseForm(course = null) {
   renderCourseDraftContent();
 }
 
-function driverForm() {
-  openDialog("Add a demo driver", `
-    <form id="driver-form" class="form-grid">
-      <div class="field full"><label for="driver-name">Fictional name</label><input id="driver-name" name="name" required></div>
-      <div class="field full"><label for="driver-id">Driver ID</label><input id="driver-id" name="id" required placeholder="DRV-999"></div>
-      <div class="actions field full"><button class="btn" type="submit">Add driver</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
-    </form>`);
+function driverForm(driver = null) {
+  openDialog(driver ? "Edit Driver" : "Add a demo driver", `
+    <form id="driver-form" class="form-grid" novalidate>
+      <div class="field full"><label for="driver-name">Fictional name</label><input id="driver-name" name="name" required value="${escapeHtml(driver?.name || "")}"></div>
+      <div class="field"><label for="driver-id">Driver ID</label><input id="driver-id" name="id" required placeholder="DRV-999" value="${escapeHtml(driver?.id || "")}" ${driver ? "readonly" : ""}></div>
+      <div class="field"><label for="driver-truck-number">Truck/Unit number</label><input id="driver-truck-number" name="truckNumber" type="text" inputmode="text" value="${escapeHtml(driver?.truckNumber || "")}"></div>
+      <div class="field"><label for="driver-email">Email address</label><input id="driver-email" name="email" type="email" value="${escapeHtml(driver?.email || "")}"></div>
+      <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" value="${escapeHtml(driver?.phone || "")}"></div>
+      ${driver ? '<div class="field"><label for="driver-status">Status</label><select id="driver-status" name="status"><option value="Active" ' + (driver.status === "Active" ? "selected" : "") + '>Active</option><option value="Inactive" ' + (driver.status === "Inactive" ? "selected" : "") + '>Inactive</option></select></div>' : ""}
+      ${driver ? `<div class="field full"><label>Driver contact details</label><div class="toolbar"><span>Email: ${emailLink(driver.email)}</span><span>Phone: ${phoneText(driver.phone)}</span></div></div>` : ""}
+      <div class="actions field full"><button class="btn" type="submit">${driver ? "Save Changes" : "Add driver"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+  if (driver) dialog.querySelector("#driver-form").dataset.driverId = driver.id;
 }
 
 function assignmentForm() {
@@ -882,8 +901,13 @@ async function handleForm(form) {
       }
       return;
     } else if (formId === "driver-form") {
-      createDriver(state, { name: data.name, id: data.id });
-      notify("Demo driver added.");
+      if (form.dataset.driverId) {
+        updateDriver(state, form.dataset.driverId, data);
+        notify("Driver changes saved.");
+      } else {
+        createDriver(state, data);
+        notify("Demo driver added.");
+      }
     } else if (formId === "assignment-form") {
       createAssignment(state, data);
       notify("Training assigned.");
@@ -932,7 +956,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #backend-logout, #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-preview], [data-edit-course], [data-edit-driver], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], #backend-logout, #export-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     setNavigationOpen(!isCompactNavigation());
@@ -951,6 +975,10 @@ document.addEventListener("click", (event) => {
   }
   if (target?.hasAttribute("data-preview")) previewCourse(target.dataset.preview);
   if (target?.hasAttribute("data-edit-course")) courseForm(courseFor(target.dataset.editCourse));
+  if (target?.hasAttribute("data-edit-driver")) {
+    const driver = state.drivers.find((item) => item.id === target.dataset.editDriver);
+    if (driver) driverForm(driver);
+  }
   if (target?.hasAttribute("data-start")) openTraining(target.dataset.start);
   if (target?.id === "add-training-files") document.querySelector("#course-files")?.click();
   if (target?.hasAttribute("data-content-remove")) {

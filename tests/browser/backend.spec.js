@@ -50,6 +50,36 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
   await signIn(page, "admin@delgado.local", "local-only-change-me");
 
+  const driverApi = await page.evaluate(async () => {
+    const invalid = await fetch("/api/drivers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "API Test Driver", employeeId: "DRV-API-001", truckNumber: "00177", email: "invalid", phone: "555-0100" })
+    });
+    if (invalid.status !== 400) return { invalidStatus: invalid.status };
+    const created = await fetch("/api/drivers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "API Test Driver", employeeId: "DRV-API-001", truckNumber: "00177", email: "api@example.com", phone: "(555) 555-0177" })
+    });
+    const createdBody = await created.json();
+    const updated = await fetch(`/api/drivers/${encodeURIComponent(createdBody.driver.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "API Updated Driver", employeeId: "DRV-API-001", truckNumber: "00477", email: "updated@example.com", phone: "555-0177", status: "Inactive" })
+    });
+    return { invalidStatus: invalid.status, createdStatus: created.status, updatedStatus: updated.status, updated: await updated.json() };
+  });
+  expect(driverApi.invalidStatus).toBe(400);
+  expect(driverApi.createdStatus).toBe(201);
+  expect(driverApi.updatedStatus).toBe(200);
+  expect(driverApi.updated.driver).toEqual(expect.objectContaining({
+    employeeId: "DRV-API-001",
+    truckNumber: "00477",
+    email: "updated@example.com",
+    status: "Inactive"
+  }));
+
   await clickNavigation(page, "Question bank");
   await page.getByRole("button", { name: "Create question bank" }).click();
   await page.getByLabel("Question bank name").fill("Defensive Driving Safety");
@@ -98,6 +128,8 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
   await signIn(page, "driver@delgado.local", "local-only-change-me");
   await expect(page.getByRole("button", { name: "Question bank" })).toHaveCount(0);
+  const driverReadStatus = await page.evaluate(async () => (await fetch("/api/drivers")).status);
+  expect(driverReadStatus).toBe(403);
   await clickNavigation(page, "My tests");
   await page.getByRole("button", { name: "Start test" }).click();
   await expect(page.getByRole("heading", { name: "Defensive Driving Check" })).toBeVisible();
