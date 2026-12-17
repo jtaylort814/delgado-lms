@@ -317,7 +317,7 @@ function renderCourses() {
 function renderDrivers() {
   main.innerHTML = `
     <div class="page-head">
-      <div><h1>Demo drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
+      <div><h1>Drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
       <button class="btn" data-open="driver-form">Add demo driver</button>
     </div>
     <div class="table-wrap"><table>
@@ -678,8 +678,9 @@ async function initializeBackendMode() {
   }
 }
 
-function openDialog(title, body, wide = false) {
+function openDialog(title, body, wide = false, dialogClass = "") {
   dialog.classList.toggle("wide", wide);
+  dialog.classList.toggle("office-employee-dialog", dialogClass === "office-employee");
   dialog.innerHTML = `<div class="dialog-head"><h2 id="dialog-title">${escapeHtml(title)}</h2><button class="dialog-close" aria-label="Close dialog" data-close-dialog>×</button></div><div class="dialog-body">${body}</div>`;
   dialog.showModal();
 }
@@ -780,7 +781,7 @@ function setupEmployeeInputFormatters() {
 
 function officeEmployeeForm(employee = null) {
   openDialog(employee ? "Edit Office Employee" : "Add Office Employee", `
-    <form id="office-employee-form" class="form-grid" novalidate>
+    <form id="office-employee-form" class="form-grid office-employee-form-grid" novalidate>
       <div class="field"><label for="office-employee-id">Employee ID</label><input id="office-employee-id" name="employeeId" required value="${escapeHtml(employee?.employeeId || employee?.id || "")}" ${employee ? "readonly" : ""}></div>
       <div class="field"><label for="office-first-name">First name</label><input id="office-first-name" name="firstName" required value="${escapeHtml(employee?.firstName || "")}"></div>
       <div class="field"><label for="office-last-name">Last name</label><input id="office-last-name" name="lastName" required value="${escapeHtml(employee?.lastName || "")}"></div>
@@ -788,10 +789,10 @@ function officeEmployeeForm(employee = null) {
       <div class="field"><label for="office-phone">Phone number</label><input id="office-phone" name="phone" type="tel" inputmode="numeric" placeholder="(XXX) XXX-XXXX" value="${escapeHtml(formatPhone(employee?.phone))}"></div>
       <div class="field"><label for="office-job-title">Job title</label><input id="office-job-title" name="jobTitle" value="${escapeHtml(employee?.jobTitle || "")}"></div>
       <div class="field"><label for="office-department">Department</label><input id="office-department" name="department" value="${escapeHtml(employee?.department || "")}"></div>
-      <div class="field"><label for="office-hire-date">Hire date</label><input id="office-hire-date" name="hireDate" type="text" inputmode="numeric" maxlength="10" placeholder="MM/DD/YYYY" value="${escapeHtml(formatHireDate(employee?.hireDate))}" pattern="(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/\\d{4}" required><input id="office-hire-date-picker" type="date" aria-label="Choose hire date" value="${escapeHtml(normalizeHireDate(employee?.hireDate) || "")}"></div>
+      <div class="field"><label for="office-hire-date">Hire date</label><div class="office-hire-date-control"><input id="office-hire-date" name="hireDate" type="text" inputmode="numeric" maxlength="10" placeholder="MM/DD/YYYY" value="${escapeHtml(formatHireDate(employee?.hireDate))}" pattern="(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/\\d{4}" required><input id="office-hire-date-picker" type="date" aria-label="Choose hire date" value="${escapeHtml(normalizeHireDate(employee?.hireDate) || "")}"></div></div>
       ${employee ? `<div class="field"><label for="office-status">Employment status</label><select id="office-status" name="status"><option value="Active" ${employee.status === "Active" ? "selected" : ""}>Active</option><option value="Inactive" ${employee.status === "Inactive" ? "selected" : ""}>Inactive</option></select></div>` : ""}
-      <div class="actions field full"><button class="btn" type="submit">${employee ? "Save changes" : "Add office employee"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
-    </form>`, true);
+      <div class="office-employee-form-actions actions field full"><button class="btn" type="submit">${employee ? "Save changes" : "Add office employee"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, false, "office-employee");
   if (employee) dialog.querySelector("#office-employee-form").dataset.employeeId = employee.id;
   setupEmployeeInputFormatters();
 }

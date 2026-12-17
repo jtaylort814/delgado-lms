@@ -500,6 +500,51 @@ test("deletes drivers, courses, and assigned training and persists deletions", a
   expect(browserErrors).toEqual([]);
 });
 
+test("office employee add and edit dialogs use the refined desktop and mobile layout", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Office Employees");
+
+  await page.getByRole("button", { name: "Add office employee" }).click();
+  const dialog = page.locator("dialog.office-employee-dialog");
+  await expect(dialog).toBeVisible();
+
+  const desktopLayout = await dialog.evaluate((element) => {
+    const form = element.querySelector("#office-employee-form");
+    const actionRow = element.querySelector(".office-employee-form-actions");
+    const hireControl = element.querySelector(".office-hire-date-control");
+    const department = element.querySelector("#office-department");
+    const inputs = Array.from(form.querySelectorAll("input:not([type='date']), select"));
+    return {
+      width: element.getBoundingRect?.width || element.getBoundingClientRect().width,
+      columns: getComputedStyle(form).gridTemplateColumns,
+      gap: getComputedStyle(form).rowGap,
+      actionJustify: getComputedStyle(actionRow).justifyContent,
+      hireControlCount: hireControl ? 1 : 0,
+      departmentWhiteSpace: getComputedStyle(department).whiteSpace,
+      inputHeights: inputs.map((input) => getComputedStyle(input).height)
+    };
+  });
+  expect(desktopLayout.width).toBeLessThanOrEqual(850);
+  expect(desktopLayout.columns.split(" ").length).toBeGreaterThanOrEqual(2);
+  expect(desktopLayout.gap).toBe("16px");
+  expect(["flex-end", "flow-end"].includes(desktopLayout.actionJustify)).toBe(true);
+  expect(desktopLayout.hireControlCount).toBe(1);
+  expect(desktopLayout.departmentWhiteSpace).toBe("nowrap");
+  expect(desktopLayout.inputHeights.every((height) => height === "42px")).toBe(true);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileColumns = await dialog.locator("#office-employee-form").evaluate((form) =>
+    getComputedStyle(form).gridTemplateColumns);
+  expect(mobileColumns.split(" ").length).toBe(1);
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await page.locator("[data-edit-office]").first().click();
+  await expect(page.locator("dialog.office-employee-dialog")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Edit Office Employee" })).toBeVisible();
+});
+
 test("office employee table stays on one line with side-by-side actions", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(() => localStorage.clear());
