@@ -6,6 +6,7 @@ import {
   courseProgress,
   createAssignment,
   createCourse,
+  createBulkAssignments,
   createDriver,
   createInitialState,
   deleteAssignment,
@@ -30,6 +31,8 @@ test("initial state includes the documented synthetic records", () => {
   assert.equal(state.courses.length, 6);
   assert.equal(state.assignments.length, 8);
   assert.equal(state.assignments[0].dueDate, "2026-01-13");
+  assert.ok(state.notificationTemplates.length >= 4);
+  assert.ok(state.notificationOutbox.length === 0);
 });
 
 test("duplicate open assignments are rejected", () => {
@@ -136,6 +139,20 @@ test("driver contact fields validate and edits preserve the permanent ID", () =>
   assert.equal(driver.name, "Updated Driver");
   assert.equal(driver.truckNumber, "00400");
   assert.equal(driver.status, "Inactive");
+});
+
+test("bulk assignments create unique active records and skip duplicates", () => {
+  const state = createInitialState(now);
+  state.drivers.find((driver) => driver.id === "DRV-427").status = "Inactive";
+  const result = createBulkAssignments(state, {
+    driverIds: ["DRV-101", "DRV-101", "DRV-427"],
+    courseIds: ["COURSE-001", "COURSE-003"],
+    dueDate: "2026-03-01"
+  }, now);
+  assert.equal(result.summary.successful, 1);
+  assert.equal(result.summary.skipped, 2);
+  assert.equal(result.summary.failed, 0);
+  assert.equal(state.assignments.filter((assignment) => assignment.driverId === "DRV-101" && assignment.courseId === "COURSE-003").length, 1);
 });
 
 test("deleting a driver cascades its assignments and attempts", () => {

@@ -159,6 +159,8 @@ tr:last-child td { border-bottom: 0; }
 .field textarea { min-height: 84px; resize: vertical; }
 .field input[type="checkbox"] { width: auto; }
 .checkbox { display: flex; align-items: center; gap: .55rem; }
+.bulk-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: .65rem; display: grid; gap: .35rem; background: #fff; }
+.notification-setting { margin-bottom: .85rem; }
 .notice { padding: .85rem 1rem; border: 1px solid #c9dbe8; border-left: 4px solid var(--blue); border-radius: 8px; color: #2f5068; background: #f1f6fa; }
 .notice.warning { border-color: #ead7ad; border-left-color: var(--amber); color: #704900; background: var(--amber-soft); }
 .notice.error { border-color: #ecc5c5; border-left-color: var(--red); color: #7a2222; background: var(--red-soft); }

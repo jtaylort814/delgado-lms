@@ -97,3 +97,150 @@ CREATE TABLE IF NOT EXISTS test_attempts (
 
 CREATE INDEX IF NOT EXISTS test_attempts_user_test
   ON test_attempts (user_id, test_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS training_assignments (
+  id TEXT PRIMARY KEY,
+  driver_id TEXT NOT NULL REFERENCES drivers(id),
+  test_id TEXT NOT NULL REFERENCES tests(id) ON DELETE CASCADE,
+  due_date DATE NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN ('Open', 'Completed', 'Expired')),
+  source TEXT NOT NULL DEFAULT 'Individual',
+  assigned_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS training_assignments_active_unique
+  ON training_assignments (driver_id, test_id)
+  WHERE status = 'Open';
+
+CREATE TABLE IF NOT EXISTS notification_settings (
+  notification_type TEXT PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  reminder_interval_days INTEGER NOT NULL DEFAULT 3 CHECK (reminder_interval_days >= 1),
+  template_subject TEXT NOT NULL DEFAULT '',
+  template_body TEXT NOT NULL DEFAULT ''
+);
+
+ALTER TABLE notification_settings ADD COLUMN IF NOT EXISTS reminder_interval_days INTEGER NOT NULL DEFAULT 3;
+ALTER TABLE notification_settings ADD COLUMN IF NOT EXISTS template_subject TEXT NOT NULL DEFAULT '';
+ALTER TABLE notification_settings ADD COLUMN IF NOT EXISTS template_body TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS notification_templates (
+  id TEXT PRIMARY KEY,
+  notification_type TEXT NOT NULL CHECK (notification_type IN ('assignment','upcoming','overdue','completion','recurring')),
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  reminders JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS notification_reminders (
+  id TEXT PRIMARY KEY,
+  assignment_id TEXT NOT NULL REFERENCES training_assignments(id) ON DELETE CASCADE,
+  template_id TEXT NOT NULL REFERENCES notification_templates(id) ON DELETE CASCADE,
+  driver_id TEXT NOT NULL REFERENCES drivers(id),
+  course_id TEXT NOT NULL,
+  notification_type TEXT NOT NULL,
+  scheduled_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Sent','Canceled','Failed')),
+  notification_key TEXT NOT NULL UNIQUE,
+  sent_at TIMESTAMPTZ,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS notification_reminders_due
+  ON notification_reminders (status, scheduled_at);
+
+INSERT INTO notification_settings (notification_type, enabled, reminder_interval_days, template_subject, template_body)
+VALUES
+  ('assignment', TRUE, 3, 'Delgado Logistics: New training assignment', 'Hello {{driverName}}, you have been assigned {{courseName}}. Due date: {{dueDate}}. LMS: {{lmsLink}}'),
+  ('upcoming', TRUE, 3, 'Delgado Logistics: Training deadline approaching', 'Hello {{driverName}}, {{courseName}} is due {{dueDate}}. LMS: {{lmsLink}}'),
+  ('overdue', TRUE, 1, 'Delgado Logistics: Overdue training', 'Hello {{driverName}}, {{courseName}} was due {{dueDate}}. LMS: {{lmsLink}}'),
+  ('completion', TRUE, 3, 'Delgado Logistics: Training completed', 'Hello {{driverName}}, you successfully completed {{courseName}}.'),
+  ('remedial', TRUE, 3, 'Delgado Logistics: Remedial training required', 'Hello {{driverName}}, {{courseName}} requires remedial training. LMS: {{lmsLink}}'),
+  ('recurring', TRUE, 30, 'Delgado Logistics: Recurring training requirement', 'Hello {{driverName}}, recurring training is due for {{courseName}} on {{dueDate}}. LMS: {{lmsLink}}')
+ON CONFLICT (notification_type) DO NOTHING;
+
+INSERT INTO notification_templates (id, notification_type, name, subject, body, enabled, reminders, created_by)
+SELECT 'template-assignment-default', 'assignment', 'New assignment',
+       'Delgado Logistics: New training assignment',
+       'Hello {{driverName}}, you have been assigned {{courseName}} on {{assignmentDate}}. Due date: {{dueDate}}. Log in: {{lmsLoginLink}}',
+       TRUE, '[]'::jsonb, NULL
+WHERE NOT EXISTS (SELECT 1 FROM notification_templates WHERE id='template-assignment-default');
+
+INSERT INTO notification_templates (id, notification_type, name, subject, body, enabled, reminders, created_by)
+SELECT 'template-upcoming-default', 'upcoming', 'Upcoming due date',
+       'Delgado Logistics: Training deadline approaching',
+       'Hello {{driverName}}, {{courseName}} is due on {{dueDate}}. Log in: {{lmsLoginLink}}',
+       TRUE, '[{"amount":3,"unit":"days"}]'::jsonb, NULL
+WHERE NOT EXISTS (SELECT 1 FROM notification_templates WHERE id='template-upcoming-default');
+
+INSERT INTO notification_templates (id, notification_type, name, subject, body, enabled, reminders, created_by)
+SELECT 'template-overdue-default', 'overdue', 'Overdue assignment',
+       'Delgado Logistics: Overdue training',
+       'Hello {{driverName}}, {{courseName}} was due on {{dueDate}}. Log in: {{lmsLoginLink}}',
+       TRUE, '[{"amount":1,"unit":"days","recurring":true}]'::jsonb, NULL
+WHERE NOT EXISTS (SELECT 1 FROM notification_templates WHERE id='template-overdue-default');
+
+INSERT INTO notification_templates (id, notification_type, name, subject, body, enabled, reminders, created_by)
+SELECT 'template-completion-default', 'completion', 'Course completion',
+       'Delgado Logistics: Training completed',
+       'Hello {{driverName}}, you successfully completed {{courseName}} on {{assignmentDate}}.',
+       TRUE, '[]'::jsonb, NULL
+WHERE NOT EXISTS (SELECT 1 FROM notification_templates WHERE id='template-completion-default');
+
+CREATE TABLE IF NOT EXISTS notification_outbox (
+  id TEXT PRIMARY KEY,
+  notification_type TEXT NOT NULL,
+  driver_id TEXT REFERENCES drivers(id),
+  course_id TEXT,
+  recipient TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  delivery_status TEXT NOT NULL DEFAULT 'Simulated' CHECK (delivery_status IN ('Simulated', 'Sent', 'Failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at TIMESTAMPTZ,
+  notification_key TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  actor_id TEXT,
+  actor_name TEXT NOT NULL DEFAULT 'System',
+  action TEXT NOT NULL,
+  affected_record TEXT NOT NULL,
+  previous_values JSONB,
+  updated_values JSONB
+);
+
+CREATE INDEX IF NOT EXISTS audit_events_occurred_at ON audit_events (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS audit_events_action ON audit_events (action);
+CREATE INDEX IF NOT EXISTS audit_events_affected_record ON audit_events (affected_record);
+
+CREATE OR REPLACE FUNCTION prevent_audit_event_changes()
+RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'Audit events are append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_events_append_only_update ON audit_events;
+CREATE TRIGGER audit_events_append_only_update
+BEFORE UPDATE ON audit_events
+FOR EACH ROW EXECUTE FUNCTION prevent_audit_event_changes();
+
+DROP TRIGGER IF EXISTS audit_events_append_only_delete ON audit_events;
+CREATE TRIGGER audit_events_append_only_delete
+BEFORE DELETE ON audit_events
+FOR EACH ROW EXECUTE FUNCTION prevent_audit_event_changes();

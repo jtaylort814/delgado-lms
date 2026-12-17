@@ -22,6 +22,10 @@ export const config = {
   cognitoRedirectUri: process.env.COGNITO_REDIRECT_URI || "",
   s3Bucket: process.env.S3_BUCKET || "",
   awsRegion: process.env.AWS_REGION || "us-east-1",
+  emailDeliveryEnabled: process.env.EMAIL_DELIVERY_ENABLED === "true",
+  sesFromEmail: process.env.SES_FROM_EMAIL || "",
+  sesConfigurationSet: process.env.SES_CONFIGURATION_SET || "",
+  eventBridgeScheduleRoleArn: process.env.EVENTBRIDGE_SCHEDULE_ROLE_ARN || "",
   localStoragePath: resolve(process.env.LOCAL_STORAGE_PATH || "./data/uploads"),
   staticPath: resolve(process.env.STATIC_PATH || "./_site")
 };

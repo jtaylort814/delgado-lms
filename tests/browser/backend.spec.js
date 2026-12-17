@@ -79,6 +79,54 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
     email: "updated@example.com",
     status: "Inactive"
   }));
+  const notificationResponse = await page.evaluate(async () => {
+    const response = await fetch("/api/notification-settings");
+    return { status: response.status, body: await response.json() };
+  });
+  expect(notificationResponse.status).toBe(200);
+  expect(notificationResponse.body.settings.length).toBeGreaterThanOrEqual(6);
+  const templateApi = await page.evaluate(async () => {
+    const created = await fetch("/api/notification-templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Browser test reminder",
+        notificationType: "upcoming",
+        enabled: true,
+        subject: "{{companyName}}: {{courseName}} due",
+        body: "Hello {{driverName}}, due {{dueDate}}. Log in: {{lmsLoginLink}}",
+        reminders: [{ amount: 24, unit: "hours", recurring: false }, { amount: 1, unit: "days", recurring: false }]
+      })
+    });
+    const createdBody = await created.json();
+    const preview = await fetch(`/api/notification-templates/${createdBody.template.id}/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ driverName: "Alex Driver", courseName: "Safety", dueDate: "2027-02-01" })
+    });
+    const testEmail = await fetch("/api/notifications/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ recipient: "test@example.com", templateId: createdBody.template.id })
+    });
+    return { createdStatus: created.status, previewStatus: preview.status, preview: await preview.json(), testStatus: testEmail.status };
+  });
+  expect(templateApi.createdStatus).toBe(201);
+  expect(templateApi.previewStatus).toBe(200);
+  expect(templateApi.preview.preview.subject).toContain("Delgado Logistics");
+  expect(templateApi.testStatus).toBe(201);
+  const auditResponse = await page.evaluate(async () => {
+    const response = await fetch("/api/audit-events");
+    return { status: response.status, body: await response.json() };
+  });
+  expect(auditResponse.status).toBe(200);
+  expect(Array.isArray(auditResponse.body.events)).toBe(true);
+  await clickNavigation(page, "Notifications");
+  await expect(page.getByRole("heading", { name: "Email notification settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Delivery history" })).toBeVisible();
+  await clickNavigation(page, "Audit log");
+  await expect(page.getByRole("heading", { name: "Administrative audit log" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Export CSV" })).toBeVisible();
 
   await clickNavigation(page, "Question bank");
   await page.getByRole("button", { name: "Create question bank" }).click();
@@ -130,6 +178,15 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await expect(page.getByRole("button", { name: "Question bank" })).toHaveCount(0);
   const driverReadStatus = await page.evaluate(async () => (await fetch("/api/drivers")).status);
   expect(driverReadStatus).toBe(403);
+  const restrictedStatuses = await page.evaluate(async () => {
+    const [notifications, audit, bulk] = await Promise.all([
+      fetch("/api/notification-settings"),
+      fetch("/api/audit-events"),
+      fetch("/api/training-assignments/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ driverIds: ["DRV-LOCAL"], testIds: [], dueDate: "2027-01-31" }) })
+    ]);
+    return [notifications.status, audit.status, bulk.status];
+  });
+  expect(restrictedStatuses).toEqual([403, 403, 403]);
   await clickNavigation(page, "My tests");
   await page.getByRole("button", { name: "Start test" }).click();
   await expect(page.getByRole("heading", { name: "Defensive Driving Check" })).toBeVisible();

@@ -113,10 +113,10 @@ test("uploads, previews, resumes, enforces, completes, and downloads", async ({ 
   await expect(page.locator("#training-video")).toBeVisible();
   await page.locator("#training-video").evaluate((video) => video.play());
   await expect(page.getByText("100% watched")).toBeVisible({ timeout: 10_000 });
-  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
 
   await clickNavigation(page, "Assignments");
-  await page.locator("#main").getByRole("button", { name: "Assign training" }).click();
+  await page.locator("#main").getByRole("button", { name: "Assign training", exact: true }).click();
   await page.getByLabel("Demo driver").selectOption("DRV-101");
   await page.getByLabel("Course").selectOption({ label: "Browser Verified Safety" });
   await page.getByLabel("Due date").fill("2027-01-15");
@@ -282,6 +282,49 @@ test("adds, orders, removes, and persists multiple files on an existing course",
   await expect(page.getByRole("button", { name: "Submit assessment" })).toHaveCount(0);
 });
 
+test("creates, previews, enables, and test-sends notification templates", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Notifications");
+  await expect(page.getByRole("heading", { name: "Email notification settings" })).toBeVisible();
+  await page.getByRole("button", { name: "Create template" }).click();
+  await page.getByLabel("Template name").fill("Safety reminder");
+  await page.getByLabel("Notification type").selectOption("upcoming");
+  await page.getByLabel("Email subject").fill("{{companyName}}: {{courseName}} is due");
+  await page.getByLabel("Message body").fill("Hello {{driverName}}, complete {{courseName}} by {{dueDate}}. {{lmsLoginLink}}");
+  await page.getByLabel("Reminder schedule (one per line)").fill("24 hours\n3 days");
+  await page.getByRole("button", { name: "Create template" }).last().click();
+  await expect(page.getByText("Email template created.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Safety reminder" })).toBeVisible();
+  await page.getByRole("article").filter({ hasText: "Safety reminder" }).getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByText("Delgado Logistics: Hours of Service Essentials is due")).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByLabel("Recipient email").fill("test@example.com");
+  await page.getByRole("button", { name: "Send test email" }).click();
+  await expect(page.getByText("Test email queued in the simulated outbox.")).toBeVisible();
+  await expect(page.getByText("test@example.com").last()).toBeVisible();
+});
+
+test("bulk assigns active drivers with search, select-all, confirmation, and summary", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Assignments");
+  await page.getByRole("button", { name: "Bulk assign training" }).click();
+  await expect(page.getByText("Select All Active Drivers")).toBeVisible();
+  await page.getByLabel("Search drivers").fill("Avery");
+  await expect(page.locator("#bulk-driver-list").getByText("Avery Morgan (DRV-101)", { exact: true })).toBeVisible();
+  await page.getByLabel("Search drivers").fill("");
+  await page.getByLabel("Select All Active Drivers").check();
+  await page.getByLabel("Hours of Service Essentials").check();
+  await page.getByLabel("Training deadline").fill("2027-01-31");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Review bulk assignments" }).click();
+  await expect(page.getByText("Bulk assignment summary")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Skipped" })).toBeVisible();
+});
+
 test("creates, validates, edits, and persists driver information", async ({ page }) => {
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -352,7 +395,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await expect(updatedRow.locator('a[href^="tel:"]')).toHaveCount(0);
 
   await clickNavigation(page, "Assignments");
-  await page.locator("#main").getByRole("button", { name: "Assign training" }).click();
+  await page.locator("#main").getByRole("button", { name: "Assign training", exact: true }).click();
   await expect(page.getByLabel("Demo driver").locator(`option[value="${generatedId}"]`)).toHaveCount(1);
   expect(browserErrors).toEqual([]);
 });
