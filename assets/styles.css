@@ -187,6 +187,28 @@ tr:last-child td { border-bottom: 0; }
 .certificate-name { margin: 1.2rem 0; font-size: 1.8rem; font-weight: 800; }
 .certificate-meta { color: var(--muted); }
 .empty { padding: 2.2rem; color: var(--muted); text-align: center; }
+.auth-panel { max-width: 620px; margin: 5vh auto; padding: 2rem; }
+.auth-panel h1 { margin-top: .65rem; }
+.question-filters .field-inline { display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; color: var(--muted); font-size: .82rem; }
+.field-inline input { min-width: 22px; min-height: 22px; }
+.csv-picker { display: inline-flex; align-items: center; justify-content: center; }
+.compact-actions { margin: 0; gap: .35rem; }
+.compact-actions .btn { flex: 0 0 auto; }
+.test-card { display: flex; flex-direction: column; min-width: 0; }
+.test-card > p { flex: 1; color: var(--muted); }
+.test-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.test-card-head h2 { flex: 1 1 100%; margin-top: .25rem; }
+.test-card .meta { color: var(--muted); font-size: .82rem; line-height: 1.5; }
+.bank-choice { margin: 0; padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 9px; }
+.bank-choice legend { padding: 0 .25rem; font-weight: 730; }
+.bank-choice .option { margin-top: .3rem; }
+.admin-preview-question { margin-top: .75rem; }
+.correct-preview-answer { color: #155d39; font-weight: 750; }
+.result-card { max-width: 620px; margin: 2rem auto; text-align: center; }
+.timer { align-self: center; padding: .65rem .9rem; border: 1px solid var(--line); border-radius: 8px; color: var(--blue-dark); background: white; font-weight: 750; white-space: nowrap; }
+.error-toast { background: var(--red) !important; }
+.btn:disabled { cursor: not-allowed; opacity: .58; }
+code { overflow-wrap: anywhere; }
 dialog { width: min(680px, calc(100% - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; border: 0; border-radius: 13px; padding: 0; box-shadow: 0 24px 70px rgba(0,0,0,.25); }
 dialog.wide { width: min(1120px, calc(100% - 2rem)); }
 dialog::backdrop { background: rgba(17, 39, 64, .58); }

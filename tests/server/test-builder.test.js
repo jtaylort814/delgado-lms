@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { after, before, test } from "node:test";
+import { PGlite } from "@electric-sql/pglite";
+import { createApp } from "../../server/app.js";
+import { initializeDatabase } from "../../server/database.js";
+
+let db;
+let server;
+let baseUrl;
+let adminCookie;
+let driverCookie;
+let bankId;
+let testId;
+const admin = { email: "admin@delgado.local", password: "local-only-change-me" };
+const driver = { email: "driver@delgado.local", password: "local-only-change-me" };
+
+async function request(path, { cookie = adminCookie, ...options } = {}) {
+  const headers = new Headers(options.headers || {});
+  if (cookie) headers.set("cookie", cookie);
+  if (options.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
+  const body = response.status === 204 ? null : await response.json();
+  return { response, body };
+}
+
+async function signIn(credentials) {
+  const { response, body } = await request("/api/auth/local", {
+    cookie: "",
+    method: "POST",
+    body: JSON.stringify(credentials)
+  });
+  assert.equal(response.status, 200, JSON.stringify(body));
+  const cookie = response.headers.getSetCookie()?.find((value) => value.startsWith("delgado_session="));
+  assert.ok(cookie);
+  return cookie.split(";")[0];
+}
+
+before(async () => {
+  db = new PGlite();
+  await initializeDatabase(db);
+  const app = createApp({ db, staticPath: "/nonexistent-static-directory" });
+  server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  adminCookie = await signIn(admin);
+  driverCookie = await signIn(driver);
+});
+
+after(async () => {
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await db?.close();
+});
+
+test("admin-only question bank and question management includes validation, filters, import and archive", async () => {
+  const forbidden = await request("/api/question-banks", { cookie: driverCookie });
+  assert.equal(forbidden.response.status, 403);
+
+  const createdBank = await request("/api/question-banks", {
+    method: "POST",
+    body: JSON.stringify({ name: "Defensive driving", courseName: "Defensive Driving", category: "Safety" })
+  });
+  assert.equal(createdBank.response.status, 201);
+  bankId = createdBank.body.bank.id;
+
+  const question = await request(`/api/question-banks/${bankId}/questions`, {
+    method: "POST",
+    body: JSON.stringify({
+      prompt: "What should a defensive driver do?",
+      type: "multiple-choice",
+      options: ["Follow closely", "Anticipate hazards", "Ignore signs"],
+      correctAnswer: 1,
+      explanation: "Anticipating hazards leaves more time to react."
+    })
+  });
+  assert.equal(question.response.status, 201);
+  assert.equal(question.body.question.correctAnswer, 1);
+  const questionId = question.body.question.id;
+
+  const duplicate = await request(`/api/questions/${questionId}/duplicate`, { method: "POST" });
+  assert.equal(duplicate.response.status, 201);
+  assert.match(duplicate.body.question.prompt, /\(copy\)$/);
+
+  const imported = await request(`/api/question-banks/${bankId}/import`, {
+    method: "POST",
+    body: JSON.stringify({
+      csv: 'question,type,option_a,option_b,option_c,correct_answer,explanation\r\n' +
+        '"What is safest?","multiple-choice","Stop","Check, then proceed","Rush","B","Use the safe option."\r\n' +
+        '"Is inspection required?","true-false",,,,true,"Required before departure."\r\n'
+    })
+  });
+  assert.equal(imported.response.status, 201);
+  assert.equal(imported.body.imported, 2);
+
+  const filtered = await request("/api/questions?course=Defensive%20Driving&type=true-false");
+  assert.equal(filtered.body.questions.length, 1);
+  assert.equal(filtered.body.questions[0].type, "true-false");
+
+  const archived = await request(`/api/questions/${questionId}/archive`, {
+    method: "POST",
+    body: JSON.stringify({ archived: true })
+  });
+  assert.equal(archived.body.question.archived, true);
+  assert.equal((await request("/api/questions")).body.questions.length, 3);
+  assert.equal((await request("/api/questions?includeArchived=true")).body.questions.length, 4);
+
+  const malformed = await request(`/api/question-banks/${bankId}/import`, {
+    method: "POST",
+    body: JSON.stringify({ csv: "question,type\nMissing columns,multiple-choice" })
+  });
+  assert.equal(malformed.response.status, 400);
+});
+
+test("test publication enforces eligible counts and does not expose keys to drivers", async () => {
+  const banks = await request("/api/question-banks");
+  assert.equal(banks.body.banks.length, 1);
+  const available = banks.body.banks[0].questionCount;
+  assert.equal(available, 4);
+
+  const create = await request("/api/tests", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Defensive driving check",
+      description: "",
+      bankIds: [bankId],
+      multipleChoiceCount: 2,
+      trueFalseCount: 1,
+      randomizeQuestions: true,
+      randomizeAnswers: false,
+      passingScore: 67,
+      timeLimitMinutes: 10,
+      maxAttempts: 2
+    })
+  });
+  assert.equal(create.response.status, 201, JSON.stringify(create.body));
+  testId = create.body.test.id;
+
+  const preview = await request(`/api/tests/${testId}/preview`, { method: "POST" });
+  assert.equal(preview.response.status, 200);
+  assert.equal(preview.body.questions.length, 3);
+  assert.equal(new Set(preview.body.questions.map((question) => question.id)).size, 3);
+  assert.ok(preview.body.questions.every((question) => Number.isInteger(question.correctAnswer)));
+
+  const published = await request(`/api/tests/${testId}/publish`, { method: "POST" });
+  assert.equal(published.response.status, 200);
+  assert.equal(published.body.test.published, true);
+
+  const randomizedTest = await request("/api/tests", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Randomized answer validation",
+      bankIds: [bankId],
+      multipleChoiceCount: 2,
+      trueFalseCount: 0,
+      passingScore: 50,
+      maxAttempts: 1,
+      randomizeQuestions: false,
+      randomizeAnswers: true
+    })
+  });
+  assert.equal(randomizedTest.response.status, 201);
+  const randomizedPreview = await request(`/api/tests/${randomizedTest.body.test.id}/preview`, { method: "POST" });
+  assert.deepEqual(
+    randomizedPreview.body.questions.map((question) => question.options[question.correctAnswer]).sort(),
+    ["Anticipate hazards", "Check, then proceed"].sort()
+  );
+  const testCopy = await request(`/api/tests/${testId}/duplicate`, { method: "POST" });
+  assert.equal(testCopy.response.status, 201);
+  assert.equal(testCopy.body.test.published, false);
+  assert.equal((await request(`/api/tests/${testCopy.body.test.id}`, { method: "DELETE" })).response.status, 204);
+  assert.equal((await request(`/api/tests/${randomizedTest.body.test.id}`, { method: "DELETE" })).response.status, 204);
+
+  const driverTests = await request("/api/driver/tests", { cookie: driverCookie });
+  assert.equal(driverTests.response.status, 200);
+  assert.equal(driverTests.body.tests[0].id, testId);
+  const started = await request(`/api/driver/tests/${testId}/attempts`, {
+    cookie: driverCookie,
+    method: "POST"
+  });
+  assert.equal(started.response.status, 201);
+  const attempt = started.body.attempt;
+  const serialized = JSON.stringify(attempt);
+  assert.doesNotMatch(serialized, /correctAnswer|explanation/);
+  assert.equal(attempt.questions.length, 3);
+
+  const answers = Object.fromEntries(attempt.questions.map((question) => [
+    question.id,
+    question.type === "true-false" ? 0 :
+      Math.max(1, question.options.indexOf("Check, then proceed"))
+  ]));
+  const submitted = await request(`/api/driver/attempts/${attempt.id}/submit`, {
+    cookie: driverCookie,
+    method: "POST",
+    body: JSON.stringify({ answers })
+  });
+  assert.equal(submitted.response.status, 200, JSON.stringify(submitted.body));
+  assert.deepEqual(submitted.body.result, {
+    attemptId: attempt.id,
+    score: 100,
+    passed: true,
+    passingScore: 67,
+    correctCount: 3,
+    questionCount: 3,
+    completedAt: submitted.body.result.completedAt
+  });
+
+  const edited = await request(`/api/questions/${attempt.questions.find((item) => item.type === "multiple-choice").id}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      prompt: "Edited question, after attempt",
+      type: "multiple-choice",
+      options: ["New wrong", "New right"],
+      correctAnswer: 0,
+      explanation: "Updated explanation"
+    })
+  });
+  assert.equal(edited.response.status, 200);
+
+  const records = await request(`/api/tests/${testId}/attempts`);
+  assert.equal(records.body.attempts.length, 1);
+  assert.equal(records.body.attempts[0].configSnapshot.passingScore, 67);
+  assert.ok(records.body.attempts[0].questions.some((question) => question.prompt !== "Edited question, after attempt"));
+
+  const second = await request(`/api/driver/tests/${testId}/attempts`, {
+    cookie: driverCookie,
+    method: "POST"
+  });
+  assert.equal(second.response.status, 201);
+  assert.ok(second.body.attempt.questions.some((question) => question.prompt === "Edited question, after attempt"));
+  const secondAnswers = Object.fromEntries(second.body.attempt.questions.map((question) => [
+    question.id,
+    question.type === "true-false" ? 0 : question.options.includes("New wrong") ? 0 : 1
+  ]));
+  const secondSubmit = await request(`/api/driver/attempts/${second.body.attempt.id}/submit`, {
+    cookie: driverCookie,
+    method: "POST",
+    body: JSON.stringify({ answers: secondAnswers })
+  });
+  assert.equal(secondSubmit.response.status, 200);
+
+  const third = await request(`/api/driver/tests/${testId}/attempts`, {
+    cookie: driverCookie,
+    method: "POST"
+  });
+  assert.equal(third.response.status, 400);
+
+  const editedQuestionId = edited.body.question.id;
+  assert.equal((await request(`/api/questions/${editedQuestionId}`, { method: "DELETE" })).response.status, 204);
+  const snapshotAfterQuestionDelete = await request(`/api/tests/${testId}/attempts`);
+  assert.ok(snapshotAfterQuestionDelete.body.attempts.some((savedAttempt) => savedAttempt.questions.some(
+    (question) => question.id === editedQuestionId && question.prompt !== "Edited question, after attempt"
+  )));
+  assert.equal((await request(`/api/tests/${testId}`, { method: "DELETE" })).response.status, 204);
+  const retained = await db.query("SELECT test_id, test_title, status, config_snapshot FROM test_attempts WHERE test_id IS NULL");
+  assert.equal(retained.rows.length, 2);
+  assert.ok(retained.rows.every((row) => row.test_title === "Defensive driving check" && row.status === "completed"));
+  assert.ok(retained.rows.every((row) => row.config_snapshot.passingScore === 67));
+});
+
+test("publishing is blocked if an eligible question is archived or removed", async () => {
+  const create = await request("/api/tests", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Insufficient question test",
+      bankIds: [bankId],
+      multipleChoiceCount: 3,
+      trueFalseCount: 0,
+      passingScore: 70,
+      maxAttempts: 1
+    })
+  });
+  assert.equal(create.response.status, 201);
+  const blocked = await request(`/api/tests/${create.body.test.id}/publish`, { method: "POST" });
+  assert.equal(blocked.response.status, 409);
+  assert.match(blocked.body.error, /Insufficient eligible questions/);
+});
+
+test("invalid logins and unauthenticated access fail closed", async () => {
+  const invalid = await request("/api/auth/local", {
+    cookie: "",
+    method: "POST",
+    body: JSON.stringify({ email: admin.email, password: "incorrect" })
+  });
+  assert.equal(invalid.response.status, 401);
+  const unauthenticated = await request("/api/tests", { cookie: "" });
+  assert.equal(unauthenticated.response.status, 401);
+});
+
+test("expired attempts are server-recorded and counted against the attempt limit", async () => {
+  const create = await request("/api/tests", {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Timed test",
+      bankIds: [bankId],
+      multipleChoiceCount: 1,
+      trueFalseCount: 0,
+      passingScore: 70,
+      maxAttempts: 1,
+      timeLimitMinutes: 1
+    })
+  });
+  assert.equal(create.response.status, 201);
+  const testToPublish = create.body.test;
+  assert.equal((await request(`/api/tests/${testToPublish.id}/publish`, { method: "POST" })).response.status, 200);
+  const started = await request(`/api/driver/tests/${testToPublish.id}/attempts`, {
+    cookie: driverCookie,
+    method: "POST"
+  });
+  assert.equal(started.response.status, 201);
+  await db.query(
+    "UPDATE test_attempts SET started_at=now()-interval '2 minutes' WHERE id=$1",
+    [started.body.attempt.id]
+  );
+
+  const expired = await request(`/api/driver/attempts/${started.body.attempt.id}/submit`, {
+    cookie: driverCookie,
+    method: "POST",
+    body: JSON.stringify({ answers: {} })
+  });
+  assert.equal(expired.response.status, 410);
+  const attempt = await db.query("SELECT status, score FROM test_attempts WHERE id=$1", [started.body.attempt.id]);
+  assert.deepEqual(attempt.rows[0], { status: "expired", score: null });
+  const tests = await request("/api/driver/tests", { cookie: driverCookie });
+  assert.equal(tests.body.tests.find((item) => item.id === testToPublish.id).attemptsRemaining, 0);
+});
