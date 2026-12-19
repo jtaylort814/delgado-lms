@@ -11,10 +11,15 @@ async function clickNavigation(page, label) {
   const compactToggle = page.locator("#nav-toggle");
   if (await compactToggle.isVisible()) {
     if (await compactToggle.getAttribute("aria-expanded") !== "true") await compactToggle.click();
-  } else if (!(await page.locator("#sidebar").evaluate((element) => element.classList.contains("is-open")))) {
-    await page.locator("#sidebar-brand-toggle").hover();
+    // Compact layout - click in dropdown nav
+    await page.locator("#dropdown-nav").getByRole("button", { name: label }).click();
+  } else {
+    if (!(await page.locator("#sidebar").evaluate((element) => element.classList.contains("is-open")))) {
+      await page.locator("#sidebar-brand-toggle").hover();
+    }
+    // Desktop layout - click in sidebar nav
+    await page.locator("#nav").getByRole("button", { name: label }).click();
   }
-  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: label }).click();
 }
 
 function pdfFixture() {
@@ -608,7 +613,8 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
       await menu.click();
       await expect(menu).toHaveAttribute("aria-expanded", "false");
       await menu.click();
-      await page.getByRole("button", { name: "Reports" }).click();
+      // Click the dropdown menu item (which should close the menu)
+      await page.locator("#dropdown-nav").getByRole("button", { name: "Reports" }).click();
       await expect(menu).toHaveAttribute("aria-expanded", "false");
     } else {
       await expect(menu).toBeHidden();
@@ -617,10 +623,10 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
       await expect(brand).toBeVisible();
       await expect(brand.locator(".brand-copy")).toContainText("Delgado Logistics");
       await expect(brand.locator(".brand-copy")).toContainText("Safety • Compliance • Training");
-      await expect(page.getByRole("button", { name: "Reports" })).toBeHidden();
+      await expect(page.locator("#nav").getByRole("button", { name: "Reports" })).toBeHidden();
       await brand.hover();
       await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
-      await page.getByRole("button", { name: "Reports" }).hover();
+      await page.locator("#nav").getByRole("button", { name: "Reports" }).hover();
       await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
       await page.locator("#main").hover();
       await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
@@ -630,7 +636,7 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
       await page.keyboard.press("Escape");
       await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
       await brand.hover();
-      await page.getByRole("button", { name: "Reports" }).click();
+      await page.locator("#nav").getByRole("button", { name: "Reports" }).click();
     }
 
     const activeBrand = compact ? menu.locator(".brand-copy") : page.locator("#sidebar-brand-toggle .brand-copy");
@@ -682,7 +688,7 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
 
     if (compact) {
       await menu.click();
-      await page.getByRole("button", { name: "Course library" }).click();
+      await page.locator("#dropdown-nav").getByRole("button", { name: "Course library" }).click();
     } else {
       await page.locator("#sidebar-brand-toggle").hover();
       await page.getByRole("button", { name: "Course library" }).click();

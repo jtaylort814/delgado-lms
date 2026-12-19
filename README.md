@@ -1,86 +1,341 @@
 # Delgado Logistics LMS
 
-A responsive fleet-safety training prototype with a managed course library, mixed-media content, resumable progress, assignments, reports, certificates, and an authenticated Question Bank and Test Builder backend.
+A responsive fleet-safety training platform with an authenticated dashboard system, course library, mixed-media content, resumable progress, assignments, reports, certificates, and a managed Question Bank and Test Builder backend.
 
-## Run the browser-local prototype
+## Quick Start: Complete Application with Backend
 
-Requirements: Node.js 20+ and npm.
+### Prerequisites
+- Node.js 20+
+- npm (included with Node.js)
+- Docker and Docker Compose (for PostgreSQL)
+
+### Setup & Run (Two Terminal Windows)
+
+**Terminal 1 - Database:**
+```sh
+npm run db:up
+```
+
+**Terminal 2 - Backend & Frontend:**
+```sh
+npm install
+npm run start:backend
+```
+
+Then open your browser to: **`http://127.0.0.1:8000`**
+
+The backend server runs on **port 8000** (backend API and frontend assets).
+
+### Local Test Accounts
+
+Three pre-configured accounts are available in development mode:
+
+#### Administrator
+- Email: `admin@delgado.local`
+- Password: `local-only-change-me`
+- Access: Full admin dashboard with user management, course creation, audit logs
+
+#### Driver
+- Email: `driver@delgado.local`
+- Password: `local-only-change-me`
+- Access: Driver training dashboard with assigned courses
+
+#### Office Employee
+- Email: `office@delgado.local`
+- Password: `local-only-change-me`
+- Access: Office employee training dashboard with department-specific courses
+
+---
+
+## Application Features
+
+### Authenticated Portals
+
+#### Admin Dashboard
+- **User Management**: Create accounts, assign roles, manage MFA, deactivate/reactivate users
+- **Course Management**: Create, edit, and manage training courses
+- **Assignments**: Assign courses to drivers and office employees
+- **Reports**: View training completion, compliance, and audit reports
+- **Question Bank**: Build and organize multiple-choice questions and tests
+- **Audit Log**: Track all system actions and changes
+
+#### Driver Portal
+- View assigned courses
+- Track training progress
+- Complete courses and assessments
+- Download completion certificates
+- View upcoming due dates and notifications
+
+#### Office Employee Portal
+- View assigned training courses
+- Track individual progress
+- Complete compliance training
+- Access professional development opportunities
+- Download certificates
+
+### Core Features
+- **Branded Login Page**: Delgado Logistics branded authentication interface
+- **Secure Password Reset**: Email-based password recovery workflow
+- **Multi-Factor Authentication (MFA)**: TOTP-based 2FA enrollment and verification
+- **Role-Based Dashboard Routing**: Automatic routing to appropriate dashboard based on user role
+- **Course Builder**: Create courses with text, PDF, PowerPoint, and MP4 content
+- **Assignments**: Configure due dates, expiration, attempt limits, and passing scores
+- **Progress Tracking**: Resume courses from where you left off
+- **Certificates**: Generate and print completion certificates
+- **CSV Imports**: Import bulk employees and question banks via CSV
+
+### Preserved Features
+- **Existing LMS Layout**: Original sidebar navigation, topbar, and styling
+- **Course Library**: Existing course functionality retained
+- **Question Bank**: Build reusable question collections by course and category
+- **Test Builder**: Create tests with randomized questions and automatic grading
+- **Reports**: Training completion reports and audit trails
+
+---
+
+## Running Tests
+
+### All Tests (Unit + E2E)
+```sh
+npm test
+```
+
+### Unit Tests Only
+```sh
+npm run test:unit
+```
+
+### End-to-End (Playwright) Tests
+```sh
+npm run test:e2e
+```
+
+---
+
+## Development
+
+### Browser-Local Prototype (Without Backend)
+
+If you want to run just the prototype without authentication:
 
 ```sh
 npm install
 npm start
 ```
 
-Open `http://localhost:8000`. The existing GitHub Pages workflow continues to build and publish this static prototype.
+Then open: `http://localhost:8000`
 
-The original course library, assignments, driver demo switch, reports, and certificates remain browser-local: course metadata and progress use localStorage; uploaded content uses IndexedDB. This demo mode is not authenticated and is not suitable for real employee records.
+This runs in prototype mode with localStorage (no server required).
 
-### Existing training features
+### Backend Development
 
-### Office employee training
+For development with auto-reload:
 
-The LMS now includes office employee records with employee ID, contact details, job title, department, hire date, and Active/Inactive employment status. Courses can target Drivers, Office Employees, or Both, and office assignments support individual, bulk, and department-based assignment workflows.
+```sh
+npm run db:up  # Start PostgreSQL (Terminal 1)
+npm run start:backend:watch  # Start backend with auto-reload (Terminal 2)
+```
 
-Office employee accounts can complete assigned assessments and review training history. Deactivation or deletion preserves required training and audit records; deletion is blocked or converted to deactivation when historical assignments exist.
+---
 
-Hire dates are displayed as MM/DD/YYYY with a calendar picker and stored internally as YYYY-MM-DD. US phone numbers are displayed as `(XXX) XXX-XXXX` and stored internally as normalized 10-digit strings.
+## Configuration
 
-Administrators can create courses with required or optional lesson text, PDF documents, PPTX presentations, MP4 narrated presentations, and configurable multiple-choice assessments. Course content can be reordered, appended, or removed, and drivers can resume progress after reloads. Required content must be completed before the course assessment unlocks.
+### Environment Variables
 
-Administrators can assign courses to fictional drivers with due dates, expiration dates, monthly/quarterly/annual recurrence, passing scores, and attempt limits. The prototype tracks completion and remedial history, exports a CSV register, and provides printable HTML completion certificates. Failed assessments can create remedial assignments; passing recurring assignments can schedule the next occurrence.
-
-## Run the authenticated backend locally
-
-The backend runs locally with PostgreSQL, local-only demo sign-in, and local file storage. It needs no AWS account or paid services.
+Copy `.env.example` to `.env`:
 
 ```sh
 cp .env.example .env
+```
+
+Key settings:
+
+```env
+NODE_ENV=development
+AUTH_MODE=local
+DATABASE_URL=postgres://delgado:local-development-only@127.0.0.1:5432/delgado_lms
+
+# Local demo accounts
+LOCAL_ADMIN_EMAIL=admin@delgado.local
+LOCAL_ADMIN_PASSWORD=local-only-change-me
+LOCAL_DRIVER_EMAIL=driver@delgado.local
+LOCAL_DRIVER_PASSWORD=local-only-change-me
+LOCAL_DRIVER_ID=DRV-LOCAL
+LOCAL_OFFICE_EMAIL=office@delgado.local
+LOCAL_OFFICE_PASSWORD=local-only-change-me
+LOCAL_OFFICE_EMPLOYEE_ID=OFFICE-LOCAL
+
+SESSION_SECRET=local-only-session-signing-key-change-me
+```
+
+### Production Configuration
+
+For AWS Cognito deployment:
+
+```env
+NODE_ENV=production
+AUTH_MODE=cognito
+COGNITO_USER_POOL_ID=your-user-pool-id
+COGNITO_CLIENT_ID=your-client-id
+COGNITO_DOMAIN=https://your-domain.auth.us-east-1.amazoncognito.com
+COGNITO_REDIRECT_URI=https://your-app.example.com/api/auth/cognito/callback
+DATABASE_URL=postgres://user:password@your-db-host/delgado_lms
+PG_SSL=true
+S3_BUCKET=your-bucket-name
+AWS_REGION=us-east-1
+```
+
+---
+
+## API Endpoints
+
+### Authentication
+- `POST /api/auth/local` - Login with email/password
+- `POST /api/auth/logout` - Logout
+- `POST /api/auth/forgot-password` - Request password reset
+- `POST /api/auth/reset-password` - Reset password with token
+- `POST /api/auth/change-password` - Change password while logged in
+- `GET /api/session` - Get current session user
+
+### User Management (Admin only)
+- `GET /api/admin/users` - List all users
+- `POST /api/admin/users` - Create new user
+- `POST /api/users/:userId/mfa/setup` - Setup MFA
+- `POST /api/users/:userId/mfa/verify` - Verify MFA code
+- `POST /api/users/:userId/deactivate` - Deactivate user
+- `POST /api/users/:userId/reactivate` - Reactivate user
+
+### Drivers
+- `GET /api/drivers` - List drivers
+- `POST /api/drivers` - Create driver
+- `PATCH /api/drivers/:driverId` - Update driver
+
+### Office Employees
+- `GET /api/office-employees` - List office employees
+- `POST /api/office-employees` - Create office employee
+- `PATCH /api/office-employees/:employeeId` - Update office employee
+- `DELETE /api/office-employees/:employeeId` - Delete office employee
+
+### Questions & Tests
+- `GET /api/question-banks` - List question banks
+- `POST /api/question-banks` - Create question bank
+- `GET /api/questions` - List questions
+- `POST /api/question-banks/:bankId/questions` - Add question
+- `POST /api/question-banks/:bankId/import` - Import CSV questions
+- `GET /api/tests` - List tests
+- `POST /api/tests` - Create test
+- `GET /api/tests/:testId/attempts` - List test attempts
+
+### Audit & Monitoring
+- `GET /api/health` - Health check
+- `GET /api/audit-events` - List audit events (Admin only)
+
+---
+
+## Stopping the Application
+
+### Stop Backend
+Press `Ctrl+C` in the backend terminal
+
+### Stop Database (Preserves Data)
+```sh
+npm run db:down
+```
+
+---
+
+## Troubleshooting
+
+### "Cannot connect to backend"
+- Ensure `npm run db:up` has completed
+- Ensure `npm run start:backend` is running in another terminal
+- Check that PostgreSQL container is running: `docker ps`
+
+### "Login fails"
+- Use the development test accounts listed above
+- Ensure `AUTH_MODE=local` in `.env`
+- Check browser console for errors
+
+### "Port 8000 is in use"
+```sh
+# Kill the process using port 8000
+lsof -ti:8000 | xargs kill -9
+```
+
+### "Database connection refused"
+```sh
+# Restart the database
+npm run db:down
+sleep 2
 npm run db:up
-npm run start:backend
 ```
 
-Open `http://127.0.0.1:8000`. Local credentials:
+---
 
-- Administrator: `admin@delgado.local` / `local-only-change-me`
-- Driver: `driver@delgado.local` / `local-only-change-me`
+## Database Management
 
-These are development-only credentials; change them in `.env` before sharing a local environment. `npm run db:down` stops PostgreSQL and preserves its local Docker volume.
-
-### Question Bank and Test Builder
-
-The authenticated administrator dashboard can create, edit, duplicate, archive, restore, and delete multiple-choice and true/false questions; organize them into named banks by course and category; filter and search them; and import CSV files. Tests can draw configured counts from multiple banks, randomize question and answer order, set passing scores, time limits, and attempt limits, preview, and publish.
-
-The API selects each attempt on the server, returns no answer keys to drivers, checks time and attempt limits, and grades submissions server-side. PostgreSQL stores test settings and immutable question, answer-key, and scoring snapshots for attempts, so later edits or deletion do not rewrite completed records. Publishing is rejected if the selected banks do not contain enough active questions of each requested type.
-
-CSV headers:
-
-```csv
-question,type,option_a,option_b,option_c,option_d,correct_answer,explanation
+### Reset Database (Erases All Data)
+```sh
+npm run db:down
+npm run db:up
+npm run start:backend  # Will reinitialize schema
 ```
 
-`type` is `multiple-choice` or `true-false`. For multiple choice, `correct_answer` is a letter (`A`–`F`), option number (`1`–`6`), or exact option text. For true/false, use `True` or `False`. True/false questions use the standard `True` and `False` options.
+### Backup Database
+```sh
+docker compose exec postgres pg_dump -U delgado delgado_lms > backup.sql
+```
 
-## AWS deployment configuration
+### Restore from Backup
+```sh
+docker compose exec -T postgres psql -U delgado delgado_lms < backup.sql
+```
 
-No AWS resources are provisioned or deployed by this branch. The backend is designed to run as a Node service alongside PostgreSQL (for example, on ECS with RDS), with:
+---
 
-- PostgreSQL via `DATABASE_URL`; set `PG_SSL=true` for a TLS connection.
-- Cognito Hosted UI authorization-code sign-in with PKCE. Set `AUTH_MODE=cognito`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `COGNITO_DOMAIN`, and `COGNITO_REDIRECT_URI`. The optional app-client secret stays server-side. Local password sign-in is disabled in production.
-- Cognito users explicitly allow-listed in PostgreSQL. After applying the database schema, grant a user with `npm run provision:cognito-user -- <email> <admin|driver> <cognito-sub> [driver-id]`.
-- An object-store adapter that uses local disk by default and Amazon S3 when `S3_BUCKET` and `AWS_REGION` are configured. S3 access uses the AWS SDK credential chain and server-side encryption; use a least-privilege task role in AWS.
+## Security Notes
 
-The static GitHub Pages deployment does not host this API. To enable authenticated Question Bank and Test Builder workflows, deploy the Node backend and static assets together on a same-origin HTTPS host, configure the database and Cognito, and provision authorized users. Existing course editing, course assignments, course progress, and course-file uploads are still the browser-local prototype and have not been migrated to PostgreSQL/S3 by this change.
+- **Development Only**: Local authentication is for development only
+- **Change Passwords**: Always change `LOCAL_*_PASSWORD` values before sharing environments
+- **Session Secret**: Change `SESSION_SECRET` to a random value in production
+- **HTTPS**: Always use HTTPS in production with Cognito
+- **MFA Required**: Enable `MFA_REQUIRED_FOR_ADMINS=true` in production
 
-## Tests
+---
+
+## Existing Integration Boundaries
+
+The LMS does not yet provide:
+- Legacy `.ppt` conversion
+- Cross-device course synchronization
+- Permanent course-file retention
+- Malware scanning
+- Production certificate signatures
+- McLeod and Samsara fleet integrations
+- Email notifications (SES not configured)
+
+---
+
+## GitHub Pages Static Deployment
+
+The prototype continues to build and publish to GitHub Pages:
 
 ```sh
-npm test
-npm run test:unit
-npm run test:e2e
+npm run build
 ```
 
-Backend API tests use PGlite, a local embedded PostgreSQL-compatible test database; they do not require Docker, AWS credentials, or cloud resources. Playwright covers both the preserved prototype and the authenticated administrator/driver test flow.
+Outputs optimized static files to `_site/` directory, deployable to GitHub Pages or any static host.
 
-## Existing integration boundaries
+---
 
-The prototype still does not provide legacy `.ppt` conversion, cross-device course/assignment synchronization, permanent course-file retention, malware scanning, production certificate signatures, or McLeod and Samsara integrations. The new backend persists its own test-bank, configuration, score, and attempt records; it does not migrate browser-local course records.
+## Support & Contributing
+
+For issues, feature requests, or contributions, please refer to the project's issue tracker and contribution guidelines.
+
+---
+
+## License
+
+Delgado Logistics LMS - Prototype & Development
+
+

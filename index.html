@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>Delgado LMS | Training Center</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/styles.css">
 </head>
 <body>
@@ -27,11 +28,14 @@
     <div class="body">
       <header class="topbar">
         <div class="topbar-title">
-          <button id="nav-toggle" class="nav-toggle brand-toggle" type="button" aria-label="Toggle Delgado Logistics navigation" aria-controls="sidebar" aria-expanded="false">
-            <span class="brand-mark" aria-hidden="true"><img src="assets/Delgado-logo.png" alt=""></span>
-            <span class="brand-copy"><strong>Delgado Logistics</strong><small>Safety • Compliance • Training</small></span>
-            <span class="expand-chevron" aria-hidden="true">⌄</span>
-          </button>
+          <div class="brand-toggle-wrapper">
+            <button id="nav-toggle" class="nav-toggle brand-toggle" type="button" aria-label="Toggle Delgado Logistics navigation" aria-controls="sidebar" aria-expanded="false" aria-haspopup="true">
+              <span class="brand-mark" aria-hidden="true"><img src="assets/Delgado-logo.png" alt=""></span>
+              <span class="brand-copy"><strong>Delgado Logistics</strong><small>Safety • Compliance • Training</small></span>
+              <span class="expand-chevron" aria-hidden="true">⌄</span>
+            </button>
+            <nav id="dropdown-nav" class="dropdown-menu" aria-label="Main navigation"></nav>
+          </div>
           <div>
           <span class="eyebrow">FLEET SAFETY & DRIVER DEVELOPMENT</span>
           <div id="breadcrumb" class="breadcrumb">Training overview</div>
@@ -40,7 +44,7 @@
         <div class="header-actions">
           <label for="role" class="sr-only">Demo view</label>
           <select id="role" aria-label="Demo view"></select>
-          <button id="backend-logout" class="btn secondary small" type="button" hidden>Sign out</button>
+          <button id="backend-logout" class="btn-logout" type="button" hidden aria-label="Sign out of your account"><span class="logout-icon">🚪</span><span class="logout-text">Sign Out</span></button>
           <div class="avatar" aria-hidden="true">DL</div>
         </div>
       </header>
@@ -52,6 +56,6 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
   <script src="assets/vendor/jszip.min.js"></script>
-  <script type="module" src="assets/app.js?v=20261217"></script>
+  <script type="module" src="assets/init.js"></script>
 </body>
 </html>

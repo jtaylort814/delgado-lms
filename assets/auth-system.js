@@ -1,0 +1,469 @@
+/**
+ * Authentication Initialization Module
+ * Integrates authentication with the existing LMS
+ */
+
+import { AuthManager, SessionManager } from "./auth-manager.js";
+import {
+  renderLoginPage,
+  renderForgotPasswordPage,
+  renderMFASetupPage,
+  renderMFAVerifyPage,
+  setupAuthEventHandlers,
+  showForgotPasswordStep,
+  showMFASetupStep,
+  displayMFAQRCode
+} from "./auth-ui.js";
+import {
+  renderAdminDashboard,
+  renderDriverDashboard,
+  renderOfficeDashboard,
+  renderUserManagementPage,
+  renderMFAManagementPage,
+  setupDashboardHandlers
+} from "./dashboard-ui.js";
+
+export class AuthenticationSystem {
+  constructor(mainElement) {
+    this.main = mainElement;
+    this.auth = new AuthManager();
+    this.session = new SessionManager(this.auth);
+    this.currentView = null;
+    this.stats = {};
+    this.users = [];
+  }
+
+  /**
+   * Initialize the authentication system
+   */
+  async initialize() {
+    // Check if user has an existing session
+    const hasSession = await this.auth.checkSession();
+    
+    if (hasSession) {
+      this.renderUserDashboard();
+    } else {
+      this.renderLoginPage();
+    }
+  }
+
+  /**
+   * Render the login page
+   */
+  async renderLoginPage() {
+    this.currentView = "login";
+    this.main.innerHTML = await renderLoginPage();
+    
+    setupAuthEventHandlers({
+      onLogin: (email, password) => this.handleLogin(email, password),
+      onForgotPassword: () => this.renderForgotPasswordPage(),
+      onBackToLogin: () => this.renderLoginPage()
+    });
+  }
+
+  /**
+   * Handle login form submission
+   */
+  async handleLogin(email, password) {
+    try {
+      const result = await this.auth.login(email, password);
+      
+      if (result.requiresMFA) {
+        this.renderMFAVerifyPage();
+        return;
+      }
+
+      // Show success message and redirect
+      this.showToast("Login successful. Redirecting...", false);
+      setTimeout(() => this.renderUserDashboard(), 1000);
+    } catch (error) {
+      this.showToast(error.message, true);
+    }
+  }
+
+  /**
+   * Render forgot password page
+   */
+  async renderForgotPasswordPage() {
+    this.currentView = "forgot-password";
+    this.main.innerHTML = await renderForgotPasswordPage();
+    
+    showForgotPasswordStep(1);
+    
+    setupAuthEventHandlers({
+      onRequestPasswordReset: (email) => this.handleRequestPasswordReset(email),
+      onResetPassword: (token, password) => this.handleResetPassword(token, password),
+      onBackToLogin: () => this.renderLoginPage()
+    });
+  }
+
+  /**
+   * Handle password reset request
+   */
+  async handleRequestPasswordReset(email) {
+    try {
+      const result = await this.auth.requestPasswordReset(email);
+      this.showToast(result.message || "Reset link sent to your email", false);
+      showForgotPasswordStep(2);
+    } catch (error) {
+      this.showToast(error.message, true);
+    }
+  }
+
+  /**
+   * Handle password reset with token
+   */
+  async handleResetPassword(token, password) {
+    try {
+      await this.auth.resetPassword(token, password);
+      this.showToast("Password reset successfully. Redirecting to login...", false);
+      setTimeout(() => this.renderLoginPage(), 1500);
+    } catch (error) {
+      this.showToast(error.message, true);
+    }
+  }
+
+  /**
+   * Render MFA verification page
+   */
+  async renderMFAVerifyPage() {
+    this.currentView = "mfa-verify";
+    this.main.innerHTML = await renderMFAVerifyPage();
+    
+    setupAuthEventHandlers({
+      onMFAVerifyLogin: (code) => this.handleMFAVerifyLogin(code)
+    });
+  }
+
+  /**
+   * Handle MFA verification during login
+   */
+  async handleMFAVerifyLogin(code) {
+    try {
+      const result = await this.auth.verifyMFALogin(code);
+      this.showToast("Login successful. Redirecting...", false);
+      setTimeout(() => this.renderUserDashboard(), 1000);
+    } catch (error) {
+      this.showToast(error.message, true);
+    }
+  }
+
+  /**
+   * Render appropriate dashboard based on user role
+   */
+  async renderUserDashboard() {
+    if (!this.auth.isAuthenticated()) {
+      this.renderLoginPage();
+      return;
+    }
+
+    switch (this.auth.user.role) {
+      case "admin":
+        this.renderAdminDashboard();
+        break;
+      case "driver":
+        this.renderDriverDashboard();
+        break;
+      case "office_employee":
+        this.renderOfficeDashboard();
+        break;
+      default:
+        this.renderLoginPage();
+    }
+  }
+
+  /**
+   * Render admin dashboard
+   */
+  async renderAdminDashboard() {
+    this.currentView = "admin-dashboard";
+    
+    // Load stats
+    try {
+      const stats = await this.loadAdminStats();
+      this.main.innerHTML = await renderAdminDashboard(this.auth.user, stats);
+      
+      setupDashboardHandlers({
+        onAdminUsers: () => this.renderUserManagement(),
+        onAdminReports: () => this.showToast("Reports view coming soon", false),
+        onCreateCourse: () => this.showToast("Course creation coming soon", false),
+        onAssignTraining: () => this.showToast("Training assignment coming soon", false),
+        onViewReports: () => this.showToast("Reports view coming soon", false),
+        onManageUsers: () => this.renderUserManagement(),
+        onAuditLog: () => this.showToast("Audit log coming soon", false),
+        onQuestionBank: () => this.showToast("Question bank coming soon", false)
+      });
+    } catch (error) {
+      this.showToast("Error loading dashboard: " + error.message, true);
+    }
+  }
+
+  /**
+   * Render driver dashboard
+   */
+  async renderDriverDashboard() {
+    this.currentView = "driver-dashboard";
+    
+    try {
+      const stats = await this.loadDriverStats();
+      this.main.innerHTML = await renderDriverDashboard(this.auth.user, stats);
+      
+      setupDashboardHandlers({
+        onEnrollCourse: (courseId) => this.showToast("Course enrollment coming soon", false)
+      });
+    } catch (error) {
+      this.showToast("Error loading dashboard: " + error.message, true);
+    }
+  }
+
+  /**
+   * Render office employee dashboard
+   */
+  async renderOfficeDashboard() {
+    this.currentView = "office-dashboard";
+    
+    try {
+      const stats = await this.loadOfficeStats();
+      this.main.innerHTML = await renderOfficeDashboard(this.auth.user, stats);
+      
+      setupDashboardHandlers({
+        onViewOpportunity: (opportunityId) => this.showToast("Opportunity details coming soon", false)
+      });
+    } catch (error) {
+      this.showToast("Error loading dashboard: " + error.message, true);
+    }
+  }
+
+  /**
+   * Render user management page
+   */
+  async renderUserManagement() {
+    this.currentView = "user-management";
+    this.main.innerHTML = await renderUserManagementPage();
+    
+    try {
+      await this.loadUsers();
+      this.renderUsersTable();
+      
+      setupDashboardHandlers({
+        onUserSearch: (query) => this.filterUsers(query),
+        onUserRoleFilter: (role) => this.filterUsersByRole(role),
+        onUserStatusFilter: (status) => this.filterUsersByStatus(status),
+        onCreateUser: () => this.showToast("User creation coming soon", false)
+      });
+    } catch (error) {
+      this.showToast("Error loading users: " + error.message, true);
+    }
+  }
+
+  /**
+   * Load admin dashboard statistics
+   */
+  async loadAdminStats() {
+    try {
+      const response = await fetch("/api/admin/users", {
+        credentials: "same-origin"
+      });
+      
+      if (!response.ok) {
+        throw new Error("Failed to load stats");
+      }
+
+      const data = await response.json();
+      return {
+        activeUsers: data.users?.length || 0,
+        drivers: data.users?.filter(u => u.role === "driver").length || 0,
+        officeEmployees: data.users?.filter(u => u.role === "office_employee").length || 0,
+        totalCourses: 0,
+        activeCourses: 0,
+        archivedCourses: 0,
+        pendingAssignments: 0,
+        overdueAssignments: 0,
+        completionRate: 0
+      };
+    } catch (error) {
+      console.error("Error loading admin stats:", error);
+      return {};
+    }
+  }
+
+  /**
+   * Load driver dashboard statistics
+   */
+  async loadDriverStats() {
+    return {
+      assignedCourses: 0,
+      completedCourses: 0,
+      dueThisWeek: 0,
+      overdue: 0,
+      completionPercentage: 0,
+      certificates: 0
+    };
+  }
+
+  /**
+   * Load office employee dashboard statistics
+   */
+  async loadOfficeStats() {
+    return {
+      assignedCourses: 0,
+      completedCourses: 0,
+      dueThisWeek: 0,
+      overdue: 0,
+      completionPercentage: 0,
+      certificates: 0,
+      department: "Sales"
+    };
+  }
+
+  /**
+   * Load users list
+   */
+  async loadUsers() {
+    try {
+      const response = await fetch("/api/admin/users", {
+        credentials: "same-origin"
+      });
+
+      if (!response.ok) {
+        throw new Error("Failed to load users");
+      }
+
+      const data = await response.json();
+      this.users = data.users || [];
+      return this.users;
+    } catch (error) {
+      console.error("Error loading users:", error);
+      this.users = [];
+      return [];
+    }
+  }
+
+  /**
+   * Render users in a table
+   */
+  renderUsersTable() {
+    const tbody = document.getElementById("users-table-body");
+    if (!tbody) return;
+
+    if (this.users.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-muted">No users found</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = this.users.map(user => `
+      <tr>
+        <td>${this.escapeHtml(user.email)}</td>
+        <td>${this.escapeHtml(user.name || user.firstName || user.email)}</td>
+        <td>${this.escapeHtml(user.role)}</td>
+        <td>${user.accountStatus || "active"}</td>
+        <td>${user.mfaEnabled ? "✓" : "—"}</td>
+        <td>${user.lastActive ? new Date(user.lastActive).toLocaleDateString() : "—"}</td>
+        <td>
+          <button class="btn secondary small" onclick="alert('Edit coming soon')">Edit</button>
+        </td>
+      </tr>
+    `).join("");
+  }
+
+  /**
+   * Filter users by search query
+   */
+  filterUsers(query) {
+    const filtered = this.users.filter(user => 
+      user.email.toLowerCase().includes(query.toLowerCase()) ||
+      (user.name && user.name.toLowerCase().includes(query.toLowerCase())) ||
+      (user.firstName && user.firstName.toLowerCase().includes(query.toLowerCase()))
+    );
+    
+    this.users = filtered;
+    this.renderUsersTable();
+  }
+
+  /**
+   * Filter users by role
+   */
+  filterUsersByRole(role) {
+    // Reset and reload users first
+    this.loadUsers().then(() => {
+      if (role) {
+        this.users = this.users.filter(u => u.role === role);
+      }
+      this.renderUsersTable();
+    });
+  }
+
+  /**
+   * Filter users by status
+   */
+  filterUsersByStatus(status) {
+    // Reset and reload users first
+    this.loadUsers().then(() => {
+      if (status) {
+        this.users = this.users.filter(u => u.accountStatus === status);
+      }
+      this.renderUsersTable();
+    });
+  }
+
+  /**
+   * Handle logout
+   */
+  async handleLogout() {
+    await this.auth.logout();
+    this.showToast("Logged out successfully", false);
+    setTimeout(() => this.renderLoginPage(), 1000);
+  }
+
+  /**
+   * Show toast notification
+   */
+  showToast(message, isError = false) {
+    const toast = document.querySelector("#toast");
+    if (!toast) return;
+    
+    toast.textContent = message;
+    toast.classList.add("show");
+    if (isError) {
+      toast.classList.add("error-toast");
+    }
+
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => {
+      toast.classList.remove("show", "error-toast");
+    }, 4000);
+  }
+
+  /**
+   * Escape HTML for safe rendering
+   */
+  escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+  }
+}
+
+/**
+ * Initialize authentication system when DOM is ready
+ */
+export async function initializeAuth() {
+  const main = document.querySelector("#main");
+  if (!main) {
+    console.error("Main element not found");
+    return;
+  }
+
+  const authSystem = new AuthenticationSystem(main);
+  await authSystem.initialize();
+
+  // Setup logout button
+  const logoutBtn = document.querySelector("#backend-logout");
+  if (logoutBtn) {
+    logoutBtn.style.display = "block";
+    logoutBtn.addEventListener("click", () => authSystem.handleLogout());
+  }
+
+  // Store for global access
+  window.__authSystem = authSystem;
+}

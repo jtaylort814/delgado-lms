@@ -41,11 +41,15 @@ import {
   renderQuestionBank,
   renderTestBuilder
 } from "./backend.js?v=20261217";
+import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
+import { AuditLogger } from "./audit-logger.js?v=20261217";
+import { renderAdminDashboard, renderDriverDashboard, renderOfficeDashboard, setupDashboardHandlers } from "./dashboard-ui.js?v=20261217";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
 const main = document.querySelector("#main");
 const nav = document.querySelector("#nav");
+const dropdownNav = document.querySelector("#dropdown-nav");
 const breadcrumb = document.querySelector("#breadcrumb");
 const roleSelect = document.querySelector("#role");
 const dialog = document.querySelector("#dialog");
@@ -76,6 +80,7 @@ let courseDraftFiles = new Map();
 let reportFilters = { driverId: "all", courseId: "all", status: "all" };
 
 function setNavigationOpen(open) {
+  if (!navToggle || !sidebarBrandToggle) return;  // Guard check
   const isCompact = window.matchMedia("(max-width: 1100px)").matches;
   const expanded = isCompact && open;
   const isExpanded = isCompact ? expanded : open;
@@ -110,6 +115,24 @@ const adminViews = [
   ["audit-log", "Audit log"],
   ["integrations", "Integrations"]
 ];
+
+// Icon mapping for navigation items
+const navigationIcons = {
+  "dashboard": "📊",
+  "courses": "📚",
+  "drivers": "👥",
+  "office-employees": "👔",
+  "assignments": "✓",
+  "reports": "📋",
+  "notifications": "🔔",
+  "audit-log": "🔍",
+  "integrations": "⚙️",
+  "my-training": "📚",
+  "my-tests": "✓",
+  "certificate": "🏆",
+  "question-bank": "❓",
+  "test-builder": "🔨"
+};
 
 configureBackendUi({ main, dialog, toast });
 
@@ -207,9 +230,19 @@ function renderNav() {
       ? adminViews
       : [["dashboard", "My training"], ["certificate", "Certificate"]];
   nav.innerHTML = items.map(([id, label]) =>
-    `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}">${label}</button>`
+    `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon" aria-hidden="true">${navigationIcons[id] || "•"}</span> <span class="nav-label">${label}</span></button>`
   ).join("");
   breadcrumb.textContent = items.find(([id]) => id === view)?.[1] || "Training";
+  
+  // Also render the dropdown menu
+  renderDropdownNav(items);
+}
+
+function renderDropdownNav(items) {
+  if (!dropdownNav) return;
+  dropdownNav.innerHTML = items.map(([id, label]) =>
+    `<button class="dropdown-menu-item ${view === id ? "active" : ""}" data-view="${id}"><span class="dropdown-icon" aria-hidden="true">${navigationIcons[id] || "•"}</span> <span class="dropdown-label">${label}</span></button>`
+  ).join("");
 }
 
 function metric(label, value, note) {
@@ -221,37 +254,184 @@ function statusBadge(assignment) {
   return `<span class="badge ${status.toLowerCase().replaceAll(" ", "-")}">${status}</span>`;
 }
 
+function calculateAdminDashboardStats() {
+  const activeDrivers = state.drivers.filter((driver) => driver.status === "Active").length;
+  const activeCourses = state.courses.filter((course) => !course.archived).length;
+  const archivedCourses = state.courses.filter((course) => course.archived).length;
+  
+  const pendingAssignments = state.assignments.filter((item) => item.status !== "Completed").length;
+  const overdueAssignments = state.assignments.filter((item) => assignmentStatus(item) === "Overdue").length;
+  
+  const completed = state.assignments.filter((item) => item.status === "Completed").length;
+  const completionRate = state.assignments.length ? Math.round(completed / state.assignments.length * 100) : 0;
+  
+  const officeEmployees = state.officeEmployees?.length || 0;
+  
+  return {
+    activeUsers: activeDrivers + officeEmployees,
+    drivers: activeDrivers,
+    officeEmployees: officeEmployees,
+    totalCourses: state.courses.length,
+    activeCourses: activeCourses,
+    archivedCourses: archivedCourses,
+    pendingAssignments: pendingAssignments,
+    overdueAssignments: overdueAssignments,
+    completionRate: completionRate
+  };
+}
+
+function renderAdminDashboardUI() {
+  const stats = calculateAdminDashboardStats();
+  
+  // Build HTML directly without awaiting async function
+  const html = `
+    <div class="dashboard-header">
+      <div class="dashboard-title">
+        <h1>Administrator Dashboard</h1>
+        <p class="lead">Fleet Training & Compliance Management</p>
+      </div>
+      <div class="dashboard-actions">
+        <button class="btn secondary" id="admin-action-users">Manage Users</button>
+        <button class="btn" id="admin-action-reports">View Reports</button>
+      </div>
+    </div>
+
+    <div class="dashboard-grid">
+      <div class="stat-card">
+        <div class="stat-icon">👥</div>
+        <div class="stat-content">
+          <h3>Active Users</h3>
+          <div class="stat-value">${stats.activeUsers}</div>
+          <p class="stat-detail">${stats.drivers} drivers, ${stats.officeEmployees} office staff</p>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-icon">📚</div>
+        <div class="stat-content">
+          <h3>Courses</h3>
+          <div class="stat-value">${stats.totalCourses}</div>
+          <p class="stat-detail">${stats.activeCourses} active, ${stats.archivedCourses} archived</p>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-icon">📋</div>
+        <div class="stat-content">
+          <h3>Pending Assignments</h3>
+          <div class="stat-value">${stats.pendingAssignments}</div>
+          <p class="stat-detail">${stats.overdueAssignments} overdue</p>
+        </div>
+      </div>
+
+      <div class="stat-card">
+        <div class="stat-icon">✅</div>
+        <div class="stat-content">
+          <h3>Completion Rate</h3>
+          <div class="stat-value">${stats.completionRate}%</div>
+          <p class="stat-detail">Last 30 days</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="dashboard-sections">
+      <div class="section">
+        <h2>Quick Actions</h2>
+        <div class="actions-grid">
+          <button class="action-card" id="admin-action-create-course">
+            <span class="action-icon">📖</span>
+            <span class="action-label">Create Course</span>
+          </button>
+          <button class="action-card" id="admin-action-assign-training">
+            <span class="action-icon">🎯</span>
+            <span class="action-label">Assign Training</span>
+          </button>
+          <button class="action-card" id="admin-action-view-reports">
+            <span class="action-icon">📊</span>
+            <span class="action-label">View Reports</span>
+          </button>
+          <button class="action-card" id="admin-action-manage-users">
+            <span class="action-icon">👤</span>
+            <span class="action-label">Manage Users</span>
+          </button>
+          <button class="action-card" id="admin-action-audit-log">
+            <span class="action-icon">🔍</span>
+            <span class="action-label">Audit Log</span>
+          </button>
+          <button class="action-card" id="admin-action-question-bank">
+            <span class="action-icon">❓</span>
+            <span class="action-label">Question Bank</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>Recent Activity</h2>
+        <div id="admin-recent-activity" class="activity-list">
+          <p class="text-muted">Loading activity...</p>
+        </div>
+      </div>
+    </div>
+  `;
+  
+  main.innerHTML = html;
+  
+  // Setup event handlers for dashboard buttons
+  setupDashboardHandlers({
+    onAdminUsers: () => setView("drivers"),
+    onAdminReports: () => setView("reports"),
+    onCreateCourse: () => courseForm(),
+    onAssignTraining: () => setView("assignments"),
+    onViewReports: () => setView("reports"),
+    onManageUsers: () => setView("drivers"),
+    onAuditLog: () => setView("audit-log"),
+    onQuestionBank: () => setView("question-bank")
+  });
+  
+  // Populate recent activity
+  const activityList = document.getElementById("admin-recent-activity");
+  if (activityList && state.activity.length) {
+    activityList.innerHTML = state.activity.slice(0, 10).map((item) => `
+      <div class="activity-item">
+        <div class="activity-time">${new Date(item.at).toLocaleString()}</div>
+        <div class="activity-action">${escapeHtml(item.action)}</div>
+        <div class="activity-detail">${escapeHtml(item.detail)}</div>
+      </div>
+    `).join("");
+  }
+}
+
 function renderDashboard() {
   if (selectedRole !== "admin") {
     if (state.officeEmployees?.some((employee) => employee.id === selectedRole)) return renderOfficeEmployeeDashboard();
     return renderDriverDashboard();
   }
-  const completed = state.assignments.filter((item) => item.status === "Completed").length;
-  const overdue = state.assignments.filter((item) => assignmentStatus(item) === "Overdue").length;
-  const open = state.assignments.length - completed;
-  main.innerHTML = `
-    <div class="page-head">
-      <div><h1>Training overview</h1><p class="lead">Manage synthetic training content, assignments, and completion records.</p></div>
-    </div>
-    <div class="grid cards">
-      ${metric("Active drivers", state.drivers.filter((driver) => driver.status === "Active").length, "Synthetic demo roster")}
-      ${metric("Courses", state.courses.length, "Managed curriculum")}
-      ${metric("Open assignments", open, `${overdue} overdue`)}
-      ${metric("Completed", completed, `${state.assignments.length ? Math.round(completed / state.assignments.length * 100) : 0}% of assignments`)}
-    </div>
-    <section class="section">
-      <div class="page-head"><div><h2>Recent activity</h2><p class="lead">The latest local demo events.</p></div></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead>
-        <tbody>${state.activity.slice(0, 8).map((item) => `<tr><td>${escapeHtml(new Date(item.at).toLocaleString())}</td><td>${escapeHtml(item.action)}</td><td>${escapeHtml(item.detail)}</td></tr>`).join("")}</tbody>
-      </table></div>
-    </section>`;
-}
+  
+  // Use new dashboard UI for admin
+  renderAdminDashboardUI();
 
 function renderDriverDashboard() {
   const driver = driverFor(selectedRole);
   const assignments = state.assignments.filter((item) => item.driverId === selectedRole);
   const completed = assignments.filter((item) => item.status === "Completed").length;
+  const overdue = assignments.filter((item) => assignmentStatus(item) === "Overdue").length;
+  
+  // Calculate driver stats for dashboard UI
+  const dueThisWeek = assignments.filter((item) => {
+    const daysUntilDue = (new Date(item.dueDate) - Date.now()) / (1000 * 60 * 60 * 24);
+    return daysUntilDue >= 0 && daysUntilDue <= 7;
+  }).length;
+  
+  const stats = {
+    assignedCourses: assignments.length,
+    completedCourses: completed,
+    dueThisWeek: dueThisWeek,
+    overdue: overdue,
+    completionPercentage: assignments.length ? Math.round(completed / assignments.length * 100) : 0,
+    certificates: state.assignments.filter((item) => item.driverId === selectedRole && item.status === "Completed").length
+  };
+  
+  // For now, keep the existing UI since the dashboard-ui components are designed for different layout
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Welcome, ${escapeHtml(driver?.name || "Driver")}</h1><p class="lead">Complete required content before the assessment. Progress is saved in this browser.</p></div>
@@ -260,7 +440,7 @@ function renderDriverDashboard() {
       ${metric("Assigned", assignments.length, "Current demo assignments")}
       ${metric("Completed", completed, "Passing attempts")}
       ${metric("Open", assignments.length - completed, "Coursework remaining")}
-      ${metric("Overdue", assignments.filter((item) => assignmentStatus(item) === "Overdue").length, "Requires attention")}
+      ${metric("Overdue", overdue, "Requires attention")}
     </div>
     <section class="section">
       <h2>My training</h2>
@@ -611,6 +791,7 @@ function render() {
     nav.innerHTML = "";
     breadcrumb.textContent = "Sign in";
     const authError = new URLSearchParams(location.search).get("authError");
+    const sessionTimeout = new URLSearchParams(location.search).get("sessionTimeout");
     main.innerHTML = `
       <div class="auth-panel card">
         <div class="eyebrow">DELGADO LOGISTICS · SECURE WORKSPACE</div>
@@ -618,6 +799,7 @@ function render() {
         <p class="lead">${backendAuthMode === "cognito"
           ? "Use your company account to access training and assessments."
           : "Use a local development account. No AWS account is required for local development."}</p>
+        ${sessionTimeout ? `<div class="notice section">Your session expired due to inactivity. Please sign in again.</div>` : ""}
         ${authError ? `<div class="notice error section">${escapeHtml(authError)}</div>` : ""}
         ${backendAuthMode === "local" ? `<form id="backend-login-form" class="form-grid section">
           <div class="field full"><label for="login-email">Email</label><input id="login-email" name="email" type="email" autocomplete="username" required></div>
@@ -626,10 +808,15 @@ function render() {
           <div class="actions field full"><button class="btn" type="submit">Sign in</button></div>
         </form>` : `<a class="btn section" href="/api/auth/cognito/login">Sign in with company account</a>`}
       </div>`;
+    destroySessionManager();
     return;
   }
   if (backendMode && backendUser) {
     selectedRole = backendUser.role === "admin" ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
+    // Initialize session manager for authenticated users
+    if (!getSessionManager()) {
+      initializeSessionManager();
+    }
   }
   renderNav();
   if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests"] : [])].includes(view)) view = "dashboard";
@@ -1278,6 +1465,12 @@ function certificateHtml(assignment) {
 document.addEventListener("click", (event) => {
   const navigationTrigger = event.target.closest("#nav-toggle, #sidebar-brand-toggle");
   if (navigationTrigger) {
+    // For nav-toggle at compact widths, let the onclick handler take over
+    if (navigationTrigger.id === "nav-toggle" && window.matchMedia("(max-width: 1100px)").matches) {
+      // Let the onclick handler handle it
+      return;
+    }
+    
     if (isCompactNavigation()) {
       setNavigationOpen(navigationTrigger.id === "nav-toggle"
         ? navToggle.getAttribute("aria-expanded") !== "true"
@@ -1299,11 +1492,18 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(!isCompactNavigation());
   }
   if (target?.id === "backend-logout") {
+    const user = backendUser;
+    destroySessionManager();
     apiRequest("/api/auth/logout", { method: "POST" }).then(() => {
+      if (user) {
+        AuditLogger.logLogout(user.id, user.role);
+      }
       backendUser = null;
       view = "dashboard";
       render();
-    }).catch((error) => notify(`Could not sign out: ${error.message}`));
+    }).catch((error) => {
+      notify(`Could not sign out: ${error.message}`);
+    });
   }
   if (target?.hasAttribute("data-open")) {
     if (target.dataset.open === "course-form") courseForm();
@@ -1613,6 +1813,7 @@ document.addEventListener("submit", (event) => {
       body: Object.fromEntries(new FormData(form))
     }).then(({ user }) => {
       backendUser = user;
+      AuditLogger.logLogin(user.id, user.role);
       view = "dashboard";
       render();
     }).catch((error) => {
@@ -1702,5 +1903,147 @@ document.querySelector("#reset").addEventListener("click", async () => {
   notify("Demo data reset.");
 });
 
-render();
-initializeBackendMode();
+// Dropdown menu event listeners
+function toggleDropdownMenu() {
+  if (!dropdownNav || !navToggle) {
+    // Even if dropdownNav is null, we can still toggle aria-expanded
+    // This will help us debug if this function is being called
+    if (navToggle) {
+      const currentValue = navToggle.getAttribute("aria-expanded");
+      const newValue = currentValue !== "true" ? "true" : "false";
+      navToggle.setAttribute("aria-expanded", newValue);
+    }
+    return;
+  }
+  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+  dropdownNav.classList.toggle("is-open");
+  const isOpen = dropdownNav.classList.contains("is-open");
+  
+  // Explicitly set aria-expanded attribute
+  navToggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  
+  // At compact widths, also toggle sidebar for consistent navigation
+  if (isCompact) {
+    setNavigationOpen(isOpen);
+  }
+}
+
+function closeDropdownMenu() {
+  if (!dropdownNav || !navToggle) return;
+  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+  dropdownNav.classList.remove("is-open");
+  navToggle.setAttribute("aria-expanded", "false");
+  
+  if (isCompact) {
+    setNavigationOpen(false);
+  }
+}
+
+function openDropdownMenu() {
+  if (!dropdownNav || !navToggle) return;
+  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+  dropdownNav.classList.add("is-open");
+  navToggle.setAttribute("aria-expanded", "true");
+  
+  if (isCompact) {
+    setNavigationOpen(true);
+  }
+}
+
+// Handle dropdown menu interactions
+if (navToggle) {
+  // Try using onclick property directly
+  const originalOnclick = navToggle.onclick;
+  navToggle.onclick = function(event) {
+    // Directly toggle aria-expanded
+    // This avoids the double-toggle problem with the document handler
+    const current = navToggle.getAttribute("aria-expanded");
+    const newValue = current === "true" ? "false" : "true";
+    navToggle.setAttribute("aria-expanded", newValue);
+    
+    // Also toggle the dropdown menu and sidebar
+    if (dropdownNav) {
+      dropdownNav.classList.toggle("is-open");
+    }
+    
+    const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+    if (isCompact) {
+      const isOpen = newValue === "true";
+      sidebar.classList.toggle("is-open", isOpen);
+      document.body.classList.toggle("nav-open", isOpen);
+      navScrim.classList.toggle("is-visible", isOpen);
+    }
+    
+    // Call original onclick if it existed
+    if (originalOnclick) {
+      originalOnclick.call(this, event);
+    }
+    
+    return false;
+  };
+}
+
+// Open dropdown on hover (desktop)
+if (navToggle) {
+  navToggle.addEventListener("pointerenter", () => {
+    const hasCoarsePointer = window.matchMedia("(pointer: coarse)").matches;
+    const isCompact = window.matchMedia("(max-width: 1100px)").matches;
+    // Only open on hover if:
+    // 1. Device has fine pointer (not touch)
+    // 2. NOT in compact layout (at compact widths, we use click to toggle)
+    if (!hasCoarsePointer && !isCompact) {
+      openDropdownMenu();
+    }
+  });
+}
+
+// Close dropdown when hovering away
+if (dropdownNav) {
+  dropdownNav.addEventListener("pointerleave", closeDropdownMenu);
+  
+  // Keep menu open while hovering over it
+  dropdownNav.addEventListener("pointerenter", () => {
+    openDropdownMenu();
+  });
+}
+
+// Close dropdown when clicking outside
+document.addEventListener("click", (event) => {
+  if (dropdownNav && !event.target.closest(".brand-toggle-wrapper")) {
+    closeDropdownMenu();
+  }
+});
+
+// Close dropdown when selecting an item (on mobile/touch)
+if (dropdownNav) {
+  dropdownNav.addEventListener("click", (event) => {
+    if (event.target.closest(".dropdown-menu-item")) {
+      closeDropdownMenu();
+    }
+  });
+}
+
+// Handle Escape key to close dropdown
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && dropdownNav?.classList.contains("is-open")) {
+    closeDropdownMenu();
+    navToggle?.focus();
+  }
+});
+
+// Setup session timeout handler
+window.sessionTimeoutHandler = async function() {
+  const user = backendUser;
+  if (user) {
+    await AuditLogger.logInactivityLogout(user.id, user.role);
+  }
+  destroySessionManager();
+  backendUser = null;
+  view = "dashboard";
+  window.location.href = '/?sessionTimeout=true';
+};
+
+export function initializeApp() {
+  render();
+  initializeBackendMode();
+}

@@ -60,26 +60,7 @@ CREATE INDEX IF NOT EXISTS user_sessions_user_id ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS user_sessions_expires_at ON user_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS user_sessions_revoked_at ON user_sessions(revoked_at) WHERE revoked_at IS NULL;
 
-ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS office_employee_id TEXT;
-ALTER TABLE users DROP CONSTRAINT IF EXISTS users_check;
-ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'driver', 'office_employee'));
-ALTER TABLE users ADD CONSTRAINT users_identity_check CHECK (
-  (role = 'driver' AND driver_id IS NOT NULL) OR
-  (role = 'office_employee' AND office_employee_id IS NOT NULL) OR
-  role = 'admin'
-);
-
--- Add account management columns if they don't exist
-ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'active';
-ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_method TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_reason TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by TEXT;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();
+-- Note: Constraints for users table are already defined in CREATE TABLE statement above
 
 CREATE TABLE IF NOT EXISTS office_employees (
   id TEXT PRIMARY KEY,

@@ -20,12 +20,21 @@ async function clickNavigation(page, label) {
 }
 
 async function signIn(page, email, password) {
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(password);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", {
-    name: email.startsWith("driver") ? "Welcome, Driver" : "Training overview"
-  })).toBeVisible();
+  // New auth system uses #email and #password inputs directly
+  await page.fill("#email", email);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "Sign In" }).click();
+  
+  // Wait for dashboard to render based on role
+  if (email.startsWith("driver")) {
+    await expect(page.getByRole("heading", {
+      name: "Driver Training Portal"
+    })).toBeVisible();
+  } else {
+    await expect(page.getByRole("heading", {
+      name: "Administrator Dashboard"
+    })).toBeVisible();
+  }
 }
 
 test.beforeAll(async () => {

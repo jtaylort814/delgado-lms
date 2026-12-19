@@ -1,0 +1,340 @@
+/**
+ * Authentication UI Module
+ * Handles login, registration, password reset, and MFA flows
+ */
+
+export async function renderLoginPage() {
+  const isProduction = !isDevMode();
+  
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <h1>Sign in to the Training Center</h1>
+          <p class="auth-tagline">Safety • Compliance • Training</p>
+        </div>
+        
+        <div class="auth-content">
+          <form id="login-form" class="login-form">
+            <div class="form-group">
+              <label for="email">Email Address</label>
+              <input 
+                id="email" 
+                type="email" 
+                name="email" 
+                placeholder="your.email@delgado.com"
+                required
+                autocomplete="email"
+              >
+            </div>
+            
+            <div class="form-group">
+              <label for="password">Password</label>
+              <input 
+                id="password" 
+                type="password" 
+                name="password"
+                required
+                autocomplete="current-password"
+              >
+            </div>
+
+            ${!isProduction ? `
+            <div class="demo-accounts-notice">
+              <p><strong>Demo Accounts (Development Only):</strong></p>
+              <ul>
+                <li><strong>Admin:</strong> admin@delgado.local / local-only-change-me</li>
+                <li><strong>Driver:</strong> driver@delgado.local / local-only-change-me</li>
+                <li><strong>Office:</strong> office@delgado.local / local-only-change-me</li>
+              </ul>
+            </div>
+            ` : ''}
+            
+            <button type="submit" class="btn primary full-width">Sign In</button>
+          </form>
+          
+          <div class="auth-links">
+            <a href="#" id="forgot-password-link" class="link">Forgot your password?</a>
+          </div>
+        </div>
+        
+        <div class="auth-footer">
+          <p class="text-muted">Protected by industry-standard encryption</p>
+          ${!isProduction ? '<p class="text-warning">Development Mode - Local Authentication</p>' : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export async function renderForgotPasswordPage() {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <div class="auth-logo">
+            <img src="assets/Delgado-logo.png" alt="Delgado Logistics">
+          </div>
+          <h1>Reset Your Password</h1>
+          <p class="auth-tagline">Safety • Compliance • Training</p>
+        </div>
+        
+        <div class="auth-content">
+          <div id="forgot-step-1" class="form-section">
+            <p class="lead">Enter your email address and we'll send you a password reset link.</p>
+            <form id="forgot-password-form" class="login-form">
+              <div class="form-group">
+                <label for="forgot-email">Email Address</label>
+                <input 
+                  id="forgot-email" 
+                  type="email" 
+                  name="email"
+                  placeholder="your.email@delgado.com"
+                  required
+                  autocomplete="email"
+                >
+              </div>
+              <button type="submit" class="btn primary full-width">Send Reset Link</button>
+            </form>
+          </div>
+          
+          <div id="forgot-step-2" class="form-section" style="display: none;">
+            <p class="lead">Check your email for a password reset link.</p>
+            <form id="reset-password-form" class="login-form">
+              <div class="form-group">
+                <label for="reset-token">Reset Token</label>
+                <input 
+                  id="reset-token" 
+                  type="text"
+                  placeholder="Paste token from email"
+                  required
+                >
+              </div>
+              <div class="form-group">
+                <label for="new-password">New Password</label>
+                <input 
+                  id="new-password" 
+                  type="password"
+                  required
+                >
+              </div>
+              <div class="form-group">
+                <label for="confirm-password">Confirm Password</label>
+                <input 
+                  id="confirm-password" 
+                  type="password"
+                  required
+                >
+              </div>
+              <button type="submit" class="btn primary full-width">Reset Password</button>
+            </form>
+          </div>
+        </div>
+        
+        <div class="auth-links">
+          <a href="#login" class="link">Back to sign in</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export async function renderMFASetupPage(userId) {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <div class="auth-logo">
+            <img src="assets/Delgado-logo.png" alt="Delgado Logistics">
+          </div>
+          <h1>Set Up Two-Factor Authentication</h1>
+        </div>
+        
+        <div class="auth-content">
+          <div id="mfa-setup-step-1" class="form-section">
+            <p class="lead">Enhance your account security with two-factor authentication.</p>
+            <div id="mfa-qr-code" class="mfa-qr-container">
+              <p class="text-muted">Loading QR code...</p>
+            </div>
+            <div class="form-group">
+              <label for="mfa-secret">Or enter this code manually:</label>
+              <code id="mfa-secret" class="secret-code" style="display: none;"></code>
+            </div>
+            <button type="button" id="mfa-show-manual" class="btn secondary full-width">Show manual entry code</button>
+          </div>
+          
+          <div id="mfa-setup-step-2" class="form-section" style="display: none;">
+            <p class="lead">Enter the 6-digit code from your authenticator app:</p>
+            <form id="mfa-verify-form" class="login-form">
+              <div class="form-group">
+                <label for="mfa-code">Verification Code</label>
+                <input 
+                  id="mfa-code" 
+                  type="text"
+                  placeholder="000000"
+                  inputmode="numeric"
+                  pattern="\\d{6}"
+                  maxlength="6"
+                  required
+                >
+              </div>
+              <button type="submit" class="btn primary full-width">Verify & Enable MFA</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export async function renderMFAVerifyPage() {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <div class="auth-logo">
+            <img src="assets/Delgado-logo.png" alt="Delgado Logistics">
+          </div>
+          <h1>Verify Your Identity</h1>
+        </div>
+        
+        <div class="auth-content">
+          <form id="mfa-verify-login-form" class="login-form">
+            <p class="lead">Enter the 6-digit code from your authenticator app:</p>
+            <div class="form-group">
+              <label for="mfa-verify-code">Verification Code</label>
+              <input 
+                id="mfa-verify-code" 
+                type="text"
+                placeholder="000000"
+                inputmode="numeric"
+                pattern="\\d{6}"
+                maxlength="6"
+                required
+              >
+            </div>
+            <button type="submit" class="btn primary full-width">Verify</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function isDevMode() {
+  return localStorage.getItem("__DELGADO_DEV_MODE__") === "true";
+}
+
+export function setupAuthEventHandlers(handlers) {
+  const loginForm = document.getElementById("login-form");
+  const forgotForm = document.getElementById("forgot-password-form");
+  const resetForm = document.getElementById("reset-password-form");
+  const mfaVerifyForm = document.getElementById("mfa-verify-form");
+  const mfaVerifyLoginForm = document.getElementById("mfa-verify-login-form");
+  const forgotLink = document.getElementById("forgot-password-link");
+  const backToLoginLink = document.querySelector('a[href="#login"]');
+  const mfaShowManualBtn = document.getElementById("mfa-show-manual");
+
+  if (loginForm) {
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("email").value;
+      const password = document.getElementById("password").value;
+      await handlers.onLogin?.(email, password);
+    });
+  }
+
+  if (forgotLink) {
+    forgotLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      handlers.onForgotPassword?.();
+    });
+  }
+
+  if (backToLoginLink) {
+    backToLoginLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      handlers.onBackToLogin?.();
+    });
+  }
+
+  if (forgotForm) {
+    forgotForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("forgot-email").value;
+      await handlers.onRequestPasswordReset?.(email);
+    });
+  }
+
+  if (resetForm) {
+    resetForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const token = document.getElementById("reset-token").value;
+      const newPassword = document.getElementById("new-password").value;
+      const confirmPassword = document.getElementById("confirm-password").value;
+      
+      if (newPassword !== confirmPassword) {
+        alert("Passwords do not match");
+        return;
+      }
+      
+      await handlers.onResetPassword?.(token, newPassword);
+    });
+  }
+
+  if (mfaVerifyForm) {
+    mfaVerifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = document.getElementById("mfa-code").value;
+      await handlers.onMFAVerifySetup?.(code);
+    });
+  }
+
+  if (mfaVerifyLoginForm) {
+    mfaVerifyLoginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = document.getElementById("mfa-verify-code").value;
+      await handlers.onMFAVerifyLogin?.(code);
+    });
+  }
+
+  if (mfaShowManualBtn) {
+    mfaShowManualBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      const secretCode = document.getElementById("mfa-secret");
+      secretCode.style.display = secretCode.style.display === "none" ? "block" : "none";
+    });
+  }
+}
+
+export function showForgotPasswordStep(step) {
+  const step1 = document.getElementById("forgot-step-1");
+  const step2 = document.getElementById("forgot-step-2");
+  
+  if (step1) step1.style.display = step === 1 ? "block" : "none";
+  if (step2) step2.style.display = step === 2 ? "block" : "none";
+}
+
+export function showMFASetupStep(step) {
+  const step1 = document.getElementById("mfa-setup-step-1");
+  const step2 = document.getElementById("mfa-setup-step-2");
+  
+  if (step1) step1.style.display = step === 1 ? "block" : "none";
+  if (step2) step2.style.display = step === 2 ? "block" : "none";
+}
+
+export function displayMFAQRCode(dataUrl, secret) {
+  const qrContainer = document.getElementById("mfa-qr-code");
+  if (qrContainer) {
+    qrContainer.innerHTML = `<img src="${dataUrl}" alt="Scan with your authenticator app">`;
+  }
+  
+  const secretCode = document.getElementById("mfa-secret");
+  if (secretCode) {
+    secretCode.textContent = secret;
+  }
+}

@@ -1129,6 +1129,48 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ notification: result.rows[0] });
   }));
 
+  // POST /api/audit-log - Record audit events (login, logout, inactivity)
+  app.post("/api/audit-log", validateOrigin, asyncRoute(async (req, res) => {
+    const user = await authenticatedUser(db, req);
+    const { eventType, userId, userRole, metadata } = req.body || {};
+    
+    // Map event types to audit action names
+    const actionMap = {
+      login: 'user_login',
+      logout: 'user_logout',
+      inactivity_logout: 'inactivity_timeout'
+    };
+    
+    const action = actionMap[eventType] || eventType;
+    const auditUserId = userId || (user?.id);
+    
+    if (!auditUserId || !action) {
+      return sendError(res, new Error("Invalid audit log request"), 400);
+    }
+    
+    try {
+      await db.query(
+        `INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, affected_record_type, affected_user_id, ip_address, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          randomUUID(),
+          auditUserId,
+          auditUserId,
+          action,
+          `user:${auditUserId}`,
+          'session_event',
+          auditUserId,
+          req.ip || req.headers['x-forwarded-for'] || 'unknown',
+          req.headers['user-agent'] || 'unknown'
+        ]
+      );
+      res.status(204).end();
+    } catch (error) {
+      console.error('Audit logging error:', error);
+      res.status(500).json({ error: 'Failed to log audit event' });
+    }
+  }));
+
   app.get("/api/audit-events", requireRole("admin"), asyncRoute(async (req, res) => {
     const action = String(req.query.action || "").trim();
     const search = String(req.query.search || "").trim();
