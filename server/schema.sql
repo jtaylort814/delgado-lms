@@ -6,11 +6,59 @@ CREATE TABLE IF NOT EXISTS users (
   office_employee_id TEXT,
   password_hash TEXT,
   cognito_sub TEXT UNIQUE,
+  account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'requires_password_change', 'disabled')),
+  mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  mfa_method TEXT CHECK (mfa_method IN ('totp', 'sms', NULL)),
+  last_login_at TIMESTAMPTZ,
+  password_changed_at TIMESTAMPTZ,
+  disabled_at TIMESTAMPTZ,
+  disabled_reason TEXT,
+  disabled_by TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK ((role = 'driver' AND driver_id IS NOT NULL) OR (role = 'office_employee' AND office_employee_id IS NOT NULL) OR role = 'admin')
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email));
+
+-- Password reset tokens for password reset flow
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  used_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS password_reset_tokens_user_id ON password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_at ON password_reset_tokens(expires_at);
+
+-- MFA configuration for users
+CREATE TABLE IF NOT EXISTS mfa_configurations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  secret TEXT NOT NULL,
+  backup_codes TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+  verified_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Active user sessions for session management and revocation
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  revoked_reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS user_sessions_user_id ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_expires_at ON user_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS user_sessions_revoked_at ON user_sessions(revoked_at) WHERE revoked_at IS NULL;
 
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS office_employee_id TEXT;
@@ -21,6 +69,17 @@ ALTER TABLE users ADD CONSTRAINT users_identity_check CHECK (
   (role = 'office_employee' AND office_employee_id IS NOT NULL) OR
   role = 'admin'
 );
+
+-- Add account management columns if they don't exist
+ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status TEXT NOT NULL DEFAULT 'active';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_method TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_reason TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled_by TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();
 
 CREATE TABLE IF NOT EXISTS office_employees (
   id TEXT PRIMARY KEY,
@@ -259,13 +318,29 @@ CREATE TABLE IF NOT EXISTS audit_events (
   actor_name TEXT NOT NULL DEFAULT 'System',
   action TEXT NOT NULL,
   affected_record TEXT NOT NULL,
+  affected_record_type TEXT,
+  affected_user_id TEXT,
+  status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success', 'failure', 'denied')),
+  denial_reason TEXT,
   previous_values JSONB,
-  updated_values JSONB
+  updated_values JSONB,
+  ip_address TEXT,
+  user_agent TEXT
 );
+
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS affected_record_type TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS affected_user_id TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'success';
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS denial_reason TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS user_agent TEXT;
 
 CREATE INDEX IF NOT EXISTS audit_events_occurred_at ON audit_events (occurred_at DESC);
 CREATE INDEX IF NOT EXISTS audit_events_action ON audit_events (action);
 CREATE INDEX IF NOT EXISTS audit_events_affected_record ON audit_events (affected_record);
+CREATE INDEX IF NOT EXISTS audit_events_affected_user_id ON audit_events (affected_user_id);
+CREATE INDEX IF NOT EXISTS audit_events_actor_id ON audit_events (actor_id);
+CREATE INDEX IF NOT EXISTS audit_events_status ON audit_events (status);
 
 CREATE OR REPLACE FUNCTION prevent_audit_event_changes()
 RETURNS TRIGGER AS $$

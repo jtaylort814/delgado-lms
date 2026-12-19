@@ -30,7 +30,14 @@ export const config = {
   sesConfigurationSet: process.env.SES_CONFIGURATION_SET || "",
   eventBridgeScheduleRoleArn: process.env.EVENTBRIDGE_SCHEDULE_ROLE_ARN || "",
   localStoragePath: resolve(process.env.LOCAL_STORAGE_PATH || "./data/uploads"),
-  staticPath: resolve(process.env.STATIC_PATH || "./_site")
+  staticPath: resolve(process.env.STATIC_PATH || "./_site"),
+
+  // Account management settings
+  passwordResetTokenExpiryMinutes: Number(process.env.PASSWORD_RESET_TOKEN_EXPIRY_MINUTES || 60),
+  mfaRequiredForAdmins: process.env.MFA_REQUIRED_FOR_ADMINS !== "false",
+  mfaAllowOptionalForDrivers: process.env.MFA_ALLOW_OPTIONAL_FOR_DRIVERS !== "false",
+  mfaAllowOptionalForOfficeEmployees: process.env.MFA_ALLOW_OPTIONAL_FOR_OFFICE_EMPLOYEES !== "false",
+  emailVerificationEnabled: process.env.EMAIL_VERIFICATION_ENABLED === "true",
 };
 
 export function validateConfig() {
