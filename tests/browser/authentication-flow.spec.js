@@ -1,60 +1,51 @@
 import { expect, test } from "@playwright/test";
+import { accounts, expectLoginPage, signIn } from "./helpers.js";
 
 test("frontend displays login page with demo accounts", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  const heading = page.locator("h1");
-  const headingText = await heading.textContent();
-  expect(headingText).toContain("Sign in to the Training Center");
-  
-  const demoNotice = page.locator(".demo-accounts-notice");
-  await expect(demoNotice).toBeVisible();
+  await page.goto("/");
+  await expectLoginPage(page);
+  await expect(page.locator("h1")).toContainText("Sign in to the Training Center");
+  await expect(page.locator(".demo-accounts-notice")).toBeVisible();
+  // Prototype-only controls and the Sign Out button stay hidden until a user is authenticated.
+  await expect(page.locator("#role")).toBeHidden();
+  await expect(page.locator("#reset")).toBeHidden();
+  await expect(page.locator("#backend-logout")).toBeHidden();
 });
 
 test("admin login succeeds", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  await page.fill("#email", "admin@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  // Find and click the Sign In button by role
-  const signInButton = page.locator("button:has-text('Sign In')");
-  await signInButton.click();
-  
-  // Wait for dashboard to render - check for the actual heading that appears
-  await page.waitForTimeout(1000);
-  const adminDashboard = page.locator("h1:has-text('Administrator Dashboard')");
-  await expect(adminDashboard).toBeVisible({ timeout: 10000 });
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+  await expect(page.locator("h1:has-text('Administrator Dashboard')")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Quick Actions" })).toBeVisible();
+  await expect(page.locator("#backend-logout")).toBeVisible();
 });
 
 test("driver login succeeds", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  await page.fill("#email", "driver@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  const signInButton = page.locator("button:has-text('Sign In')");
-  await signInButton.click();
-  
-  await page.waitForTimeout(1000);
-  const driverPortal = page.locator("h1:has-text('Driver Training Portal')");
-  await expect(driverPortal).toBeVisible({ timeout: 10000 });
+  await page.goto("/");
+  await signIn(page, accounts.driver);
+  await expect(page.locator("h1:has-text('Driver Training Portal')")).toBeVisible();
 });
 
 test("office employee login succeeds", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  await page.fill("#email", "office@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  const signInButton = page.locator("button:has-text('Sign In')");
-  await signInButton.click();
-  
-  await page.waitForTimeout(1000);
-  const officPortal = page.locator("h1:has-text('Office Employee Training Portal')");
-  await expect(officPortal).toBeVisible({ timeout: 10000 });
+  await page.goto("/");
+  await signIn(page, accounts.office);
+  await expect(page.locator("h1:has-text('Office Employee Training Portal')")).toBeVisible();
+});
+
+test("sign out returns to the login page and clears the session", async ({ page }) => {
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+  await page.locator("#backend-logout").click();
+  await expectLoginPage(page);
+  await expect(page.locator("#backend-logout")).toBeHidden();
+  const sessionStatus = await page.evaluate(async () => (await fetch("/api/session")).status);
+  expect(sessionStatus).toBe(401);
+  await page.reload();
+  await expectLoginPage(page);
+});
+
+test("login page shows the session timeout notice after inactivity sign-out", async ({ page }) => {
+  await page.goto("/?sessionTimeout=true");
+  await expectLoginPage(page);
+  await expect(page.getByRole("alert")).toContainText("session expired due to inactivity");
 });

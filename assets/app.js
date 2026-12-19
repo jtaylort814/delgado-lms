@@ -43,7 +43,11 @@ import {
 } from "./backend.js?v=20261217";
 import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
 import { AuditLogger } from "./audit-logger.js?v=20261217";
-import { renderAdminDashboard, renderDriverDashboard, renderOfficeDashboard, setupDashboardHandlers } from "./dashboard-ui.js?v=20261217";
+import {
+  renderDriverDashboard as renderDriverPortal,
+  renderOfficeDashboard as renderOfficePortal,
+  setupDashboardHandlers
+} from "./dashboard-ui.js?v=20261219";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
@@ -66,6 +70,8 @@ let selectedRole = "admin";
 let backendMode = false;
 let backendAuthMode = "local";
 let backendUser = null;
+// Supplied by the authentication system so sign-out returns to the branded login page
+let onAuthenticationRequired = null;
 let toastTimer;
 let activeAssignmentId = "";
 let previewCourseId = "";
@@ -200,7 +206,7 @@ function renderRoleOptions() {
       ? backendUser.email.split("@")[0].slice(0, 2).toUpperCase()
       : "DL";
     document.querySelector(".workspace").innerHTML = backendUser
-      ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : "Driver")} account`
+      ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
       : '<span class="status-dot"></span> Sign-in required';
     document.querySelector("footer").textContent = backendUser
       ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
@@ -402,6 +408,7 @@ function renderAdminDashboardUI() {
 }
 
 function renderDashboard() {
+  if (backendMode && backendUser && backendUser.role !== "admin") return renderBackendPortal();
   if (selectedRole !== "admin") {
     if (state.officeEmployees?.some((employee) => employee.id === selectedRole)) return renderOfficeEmployeeDashboard();
     return renderDriverDashboard();
@@ -409,6 +416,50 @@ function renderDashboard() {
   
   // Use new dashboard UI for admin
   renderAdminDashboardUI();
+}
+
+// Authenticated driver / office employee portal backed by server-managed tests
+async function renderBackendPortal() {
+  const user = backendUser;
+  const isOffice = user.role === "office_employee";
+  main.innerHTML = '<div class="card empty">Loading your training portal…</div>';
+  let tests = [];
+  let loadError = null;
+  try {
+    ({ tests } = await apiRequest(isOffice ? "/api/office/tests" : "/api/driver/tests"));
+  } catch (error) {
+    loadError = error;
+  }
+  if (backendUser !== user || view !== "dashboard") return;
+  const passed = tests.filter((test) => test.passed).length;
+  const stats = {
+    assignedCourses: tests.length,
+    completedCourses: passed,
+    dueThisWeek: 0,
+    overdue: 0,
+    completionPercentage: tests.length ? Math.round(passed / tests.length * 100) : 0,
+    certificates: passed,
+    department: "—"
+  };
+  main.innerHTML = isOffice ? await renderOfficePortal(user, stats) : await renderDriverPortal(user, stats);
+  const list = document.querySelector(isOffice ? "#office-courses-list" : "#driver-courses-list");
+  if (list) {
+    if (loadError) {
+      list.innerHTML = `<div class="notice error">${escapeHtml(loadError.message)}</div>`;
+    } else if (!tests.length) {
+      list.innerHTML = '<p class="text-muted">No published tests are assigned to you yet.</p>';
+    } else {
+      list.innerHTML = `<ul class="portal-test-list">${tests.map((test) => `<li class="portal-test-item">
+        <div><strong>${escapeHtml(test.title)}</strong><br><span class="muted">${test.passingScore}% to pass · ${test.attemptsRemaining} attempt${test.attemptsRemaining === 1 ? "" : "s"} remaining</span></div>
+        <span class="badge ${test.passed ? "completed" : test.hasInProgress ? "in-progress" : "open"}">${test.passed ? "Passed" : test.hasInProgress ? "In progress" : "Open"}</span>
+      </li>`).join("")}</ul>
+      <div class="actions"><button class="btn" data-view="my-tests">Open my tests</button></div>`;
+    }
+  }
+  const opportunities = document.querySelector("#office-dev-opportunities");
+  if (opportunities) opportunities.innerHTML = '<p class="text-muted">No development opportunities have been published yet.</p>';
+  setupDashboardHandlers({});
+}
 
 function renderDriverDashboard() {
   const driver = driverFor(selectedRole);
@@ -789,7 +840,13 @@ function render() {
   renderRoleOptions();
   if (backendMode && !backendUser) {
     nav.innerHTML = "";
+    if (dropdownNav) dropdownNav.innerHTML = "";
     breadcrumb.textContent = "Sign in";
+    destroySessionManager();
+    if (onAuthenticationRequired) {
+      onAuthenticationRequired();
+      return;
+    }
     const authError = new URLSearchParams(location.search).get("authError");
     const sessionTimeout = new URLSearchParams(location.search).get("sessionTimeout");
     main.innerHTML = `
@@ -808,7 +865,6 @@ function render() {
           <div class="actions field full"><button class="btn" type="submit">Sign in</button></div>
         </form>` : `<a class="btn section" href="/api/auth/cognito/login">Sign in with company account</a>`}
       </div>`;
-    destroySessionManager();
     return;
   }
   if (backendMode && backendUser) {
@@ -838,10 +894,12 @@ function render() {
   (renderers[view] || renderDashboard)();
 }
 
+// Resolves to true when the page is being served by the LMS backend (or a backend error was shown),
+// false when no backend exists and the browser-local prototype should render instead.
 async function initializeBackendMode() {
   try {
     const health = await fetch("/api/health", { cache: "no-store" });
-    if (health.status === 404) return;
+    if (health.status === 404) return false;
     if (!health.ok) throw new Error(`LMS service is unavailable (${health.status}).`);
     const configuration = await health.json();
     backendMode = true;
@@ -854,14 +912,17 @@ async function initializeBackendMode() {
       backendUser = null;
     }
     render();
+    return true;
   } catch (error) {
     if (backendMode) {
       main.innerHTML = `<div class="notice error">Unable to reach the authenticated LMS service: ${escapeHtml(error.message)}</div>`;
-      return;
+      return true;
     }
     if (!(error instanceof TypeError)) {
       main.innerHTML = `<div class="notice error">Unable to initialize the LMS service: ${escapeHtml(error.message)}</div>`;
+      return true;
     }
+    return false;
   }
 }
 
@@ -2043,7 +2104,9 @@ window.sessionTimeoutHandler = async function() {
   window.location.href = '/?sessionTimeout=true';
 };
 
-export function initializeApp() {
-  render();
-  initializeBackendMode();
+export async function initializeApp({ onAuthenticationRequired: callback = null } = {}) {
+  onAuthenticationRequired = callback;
+  const usingBackend = await initializeBackendMode();
+  if (!usingBackend) render();
+  return backendMode;
 }

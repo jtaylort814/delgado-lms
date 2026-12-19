@@ -37,14 +37,54 @@ export class AuthenticationSystem {
    * Initialize the authentication system
    */
   async initialize() {
+    this.prepareShell();
     // Check if user has an existing session
     const hasSession = await this.auth.checkSession();
     
     if (hasSession) {
-      this.renderUserDashboard();
+      await this.openWorkspace();
     } else {
       this.renderLoginPage();
     }
+  }
+
+  /**
+   * Hide prototype-only controls while the sign-in screens are shown
+   */
+  prepareShell() {
+    const roleSelect = document.querySelector("#role");
+    const resetButton = document.querySelector("#reset");
+    const logoutButton = document.querySelector("#backend-logout");
+    const navigation = document.querySelector("#nav");
+    const dropdownNavigation = document.querySelector("#dropdown-nav");
+    const breadcrumb = document.querySelector("#breadcrumb");
+    const workspace = document.querySelector(".workspace");
+    const footer = document.querySelector("footer");
+    if (roleSelect) roleSelect.hidden = true;
+    if (resetButton) resetButton.hidden = true;
+    if (logoutButton) logoutButton.hidden = true;
+    if (navigation) navigation.innerHTML = "";
+    if (dropdownNavigation) dropdownNavigation.innerHTML = "";
+    if (breadcrumb) breadcrumb.textContent = "Sign in";
+    if (workspace) workspace.innerHTML = '<span class="status-dot"></span> Sign-in required';
+    if (footer) footer.textContent = "Delgado Logistics LMS · Sign in required";
+  }
+
+  /**
+   * Load the full LMS workspace (navigation, portals, question bank, test builder, session timeout)
+   * for the authenticated user. The workspace calls back here when the user signs out.
+   */
+  async openWorkspace() {
+    this.currentView = "workspace";
+    const { initializeApp } = await import("./app.js?v=20261219");
+    await initializeApp({
+      onAuthenticationRequired: () => {
+        this.auth.stopSessionCheck();
+        this.auth.user = null;
+        this.prepareShell();
+        this.renderLoginPage();
+      }
+    });
   }
 
   /**
@@ -149,27 +189,14 @@ export class AuthenticationSystem {
   }
 
   /**
-   * Render appropriate dashboard based on user role
+   * Enter the LMS workspace for the authenticated user (role-based portal and navigation)
    */
   async renderUserDashboard() {
     if (!this.auth.isAuthenticated()) {
       this.renderLoginPage();
       return;
     }
-
-    switch (this.auth.user.role) {
-      case "admin":
-        this.renderAdminDashboard();
-        break;
-      case "driver":
-        this.renderDriverDashboard();
-        break;
-      case "office_employee":
-        this.renderOfficeDashboard();
-        break;
-      default:
-        this.renderLoginPage();
-    }
+    await this.openWorkspace();
   }
 
   /**
@@ -457,12 +484,8 @@ export async function initializeAuth() {
   const authSystem = new AuthenticationSystem(main);
   await authSystem.initialize();
 
-  // Setup logout button
-  const logoutBtn = document.querySelector("#backend-logout");
-  if (logoutBtn) {
-    logoutBtn.style.display = "block";
-    logoutBtn.addEventListener("click", () => authSystem.handleLogout());
-  }
+  // The Sign Out button is owned by the LMS workspace (app.js), which shows it only for
+  // authenticated users, records the audit event, ends the server session, and returns here.
 
   // Store for global access
   window.__authSystem = authSystem;

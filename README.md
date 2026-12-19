@@ -95,7 +95,7 @@ Three pre-configured accounts are available in development mode:
 
 ## Running Tests
 
-### All Tests (Unit + E2E)
+### All Tests (Syntax check + Unit + E2E)
 ```sh
 npm test
 ```
@@ -106,8 +106,24 @@ npm run test:unit
 ```
 
 ### End-to-End (Playwright) Tests
+
+The browser suite runs two Playwright projects:
+
+| Project | Server | Specs |
+| --- | --- | --- |
+| `authenticated` | The real Node.js backend (`server/index.js`) started by `scripts/test-backend.js` on port 8100 against an isolated PostgreSQL database named `delgado_lms_test` | `authentication-flow`, `all-roles-login`, `backend` |
+| `prototype` | The static `_site/` build served by `scripts/static-server.js` on port 8101 (GitHub Pages preview mode, no backend) | `lms` |
+
+PostgreSQL must be running (`npm run db:up`). The launcher waits for PostgreSQL, creates `delgado_lms_test`
+if it does not exist, and refuses to start unless the database name ends in `_test`, so your development
+database (`delgado_lms`) is never used or modified by tests. Playwright verifies `GET /api/health` returns
+`200` with `authMode: "local"` before any authenticated test runs. Set `TEST_DATABASE_URL` to point the
+tests at a different PostgreSQL server.
+
 ```sh
-npm run test:e2e
+npm run test:e2e            # everything
+npm run test:e2e:auth       # authenticated project only (run this first when debugging sign-in)
+npm run test:e2e:prototype  # static prototype only
 ```
 
 ---
@@ -123,9 +139,11 @@ npm install
 npm start
 ```
 
-Then open: `http://localhost:8000`
+Then open: `http://127.0.0.1:8000`
 
-This runs in prototype mode with localStorage (no server required).
+This serves the `_site/` build with a small Node static server (`scripts/static-server.js`). There is no
+`/api`, so the frontend runs in prototype mode with localStorage. The authenticated application always
+requires signing in through the backend; prototype mode never bypasses backend authentication.
 
 ### Backend Development
 

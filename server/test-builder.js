@@ -481,7 +481,8 @@ export async function listDriverTests(db, userId) {
   }
   const result = await db.query(
     `SELECT t.*, count(a.id)::int AS attempt_count,
-       count(a.id) FILTER (WHERE a.status='in-progress')::int AS in_progress_count
+       count(a.id) FILTER (WHERE a.status='in-progress')::int AS in_progress_count,
+       count(a.id) FILTER (WHERE a.passed=TRUE)::int AS passed_count
      FROM tests t LEFT JOIN test_attempts a ON a.test_id=t.id AND a.user_id=$1
      WHERE t.published=TRUE OR EXISTS (
        SELECT 1 FROM test_attempts active WHERE active.test_id=t.id
@@ -494,6 +495,7 @@ export async function listDriverTests(db, userId) {
     ...mapTest(row),
     attemptsUsed: row.attempt_count,
     hasInProgress: row.in_progress_count > 0,
+    passed: row.passed_count > 0,
     attemptsRemaining: Math.max(0, row.max_attempts - row.attempt_count)
   }));
 }

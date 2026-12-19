@@ -17,6 +17,24 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      # Isolated PostgreSQL instance for the authenticated browser tests. The database only exists
+      # for the lifetime of this job and is never shared with a development or production LMS database.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: delgado_lms_test
+          POSTGRES_USER: delgado
+          POSTGRES_PASSWORD: local-development-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U delgado -d delgado_lms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://delgado:local-development-only@127.0.0.1:5432/delgado_lms_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,10 +43,33 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm test
-      - run: node --check assets/app.js
-      - run: node --check assets/model.js
-      - run: node --check assets/storage.js
+      - name: Syntax-check frontend, scripts, and server modules
+        run: npm run check
+      - name: Wait for PostgreSQL to accept connections
+        run: |
+          command -v pg_isready >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          for attempt in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U delgado -d delgado_lms_test; then
+              echo "PostgreSQL is ready."
+              exit 0
+            fi
+            echo "Waiting for PostgreSQL (attempt $attempt)..."
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in time." >&2
+          exit 1
+      - name: Unit, server, and security tests
+        run: npm run test:unit
+      - name: Authentication browser tests (real backend + isolated PostgreSQL)
+        run: npm run test:e2e:auth
+      - name: Full browser test suite
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-test-results
+          path: test-results/
+          if-no-files-found: ignore
 
   deploy:
     needs: test

@@ -1,57 +1,38 @@
 import { expect, test } from "@playwright/test";
+import { accounts, clickNavigation, signIn } from "./helpers.js";
 
 test("admin login succeeds and shows admin dashboard", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  // Check login page
-  const loginHeading = page.locator("h1");
-  const headingText = await loginHeading.textContent();
-  expect(headingText).toContain("Sign in");
-  
-  // Login
-  await page.fill("#email", "admin@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  const submit = page.locator("button[type='submit']");
-  await submit.click();
-  
-  // Wait for dashboard to render
-  await page.waitForTimeout(3000);
-  
-  // Check if dashboard loaded
-  const dashboardHeading = page.locator("text='Administrator Dashboard'");
-  await expect(dashboardHeading).toBeVisible();
+  await page.goto("/");
+  await expect(page.locator("h1")).toContainText("Sign in");
+  await signIn(page, accounts.admin);
+  await expect(page.locator("text='Administrator Dashboard'")).toBeVisible();
+  // Statistics cards and Quick Actions are part of the admin dashboard.
+  await expect(page.locator(".stat-card")).toHaveCount(4);
+  await expect(page.locator(".action-card")).toHaveCount(6);
+  // Admin navigation exposes the full workspace, including backend-only tools, in both the sidebar
+  // and the brand dropdown (items stay collapsed until the menu is opened).
+  for (const label of ["Course library", "Reports", "Notifications", "Audit log", "Question bank", "Test builder"]) {
+    await expect(page.locator("#nav .nav-btn .nav-label", { hasText: label })).toHaveCount(1);
+    await expect(page.locator("#dropdown-nav .dropdown-menu-item .dropdown-label", { hasText: label })).toHaveCount(1);
+  }
+  await clickNavigation(page, "Question bank");
+  await expect(page.getByRole("heading", { name: "Question bank" })).toBeVisible();
 });
 
 test("driver login succeeds and shows driver dashboard", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  await page.fill("#email", "driver@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  const submit = page.locator("button[type='submit']");
-  await submit.click();
-  
-  await page.waitForTimeout(3000);
-  
-  const driverPortal = page.locator("text='Driver Training Portal'");
-  await expect(driverPortal).toBeVisible();
+  await page.goto("/");
+  await signIn(page, accounts.driver);
+  await expect(page.locator("text='Driver Training Portal'")).toBeVisible();
+  await expect(page.locator("#nav .nav-label", { hasText: "My tests" })).toHaveCount(1);
+  await expect(page.locator("#nav .nav-label", { hasText: "Question bank" })).toHaveCount(0);
+  await clickNavigation(page, "My tests");
+  await expect(page.getByRole("heading", { name: "My tests" })).toBeVisible();
 });
 
 test("office employee login succeeds and shows office dashboard", async ({ page }) => {
-  await page.goto("http://127.0.0.1:8000/");
-  await page.waitForTimeout(2500);
-  
-  await page.fill("#email", "office@delgado.local");
-  await page.fill("#password", "local-only-change-me");
-  
-  const submit = page.locator("button[type='submit']");
-  await submit.click();
-  
-  await page.waitForTimeout(3000);
-  
-  const officePortal = page.locator("text='Office Employee Training Portal'");
-  await expect(officePortal).toBeVisible();
+  await page.goto("/");
+  await signIn(page, accounts.office);
+  await expect(page.locator("text='Office Employee Training Portal'")).toBeVisible();
+  await expect(page.locator("#nav .nav-label", { hasText: "My office training" })).toHaveCount(1);
+  await expect(page.locator("#nav .nav-label", { hasText: "Question bank" })).toHaveCount(0);
 });

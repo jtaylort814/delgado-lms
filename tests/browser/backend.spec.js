@@ -3,39 +3,11 @@ import { expect, test } from "@playwright/test";
 import { PGlite } from "@electric-sql/pglite";
 import { createApp } from "../../server/app.js";
 import { initializeDatabase } from "../../server/database.js";
+import { accounts, clickNavigation, expectLoginPage, signIn } from "./helpers.js";
 
 let db;
 let server;
 let backendUrl;
-
-async function clickNavigation(page, label) {
-  const nav = page.getByRole("navigation", { name: "Main navigation" });
-  const toggle = page.locator("#nav-toggle");
-  if (await toggle.isVisible()) {
-    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  } else if (!(await nav.getByRole("button", { name: label }).isVisible())) {
-    await page.locator("#sidebar-brand-toggle").hover();
-  }
-  await nav.getByRole("button", { name: label }).click();
-}
-
-async function signIn(page, email, password) {
-  // New auth system uses #email and #password inputs directly
-  await page.fill("#email", email);
-  await page.fill("#password", password);
-  await page.getByRole("button", { name: "Sign In" }).click();
-  
-  // Wait for dashboard to render based on role
-  if (email.startsWith("driver")) {
-    await expect(page.getByRole("heading", {
-      name: "Driver Training Portal"
-    })).toBeVisible();
-  } else {
-    await expect(page.getByRole("heading", {
-      name: "Administrator Dashboard"
-    })).toBeVisible();
-  }
-}
 
 test.beforeAll(async () => {
   db = new PGlite();
@@ -56,8 +28,8 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   const healthCheck = await fetch(`${backendUrl}/api/health`);
   expect(healthCheck.ok, `backend should answer at ${backendUrl}`).toBe(true);
   await page.goto(backendUrl);
-  await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
-  await signIn(page, "admin@delgado.local", "local-only-change-me");
+  await expectLoginPage(page);
+  await signIn(page, accounts.admin);
 
   const driverApi = await page.evaluate(async () => {
     const invalid = await fetch("/api/drivers", {
@@ -182,8 +154,8 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await expect(page.getByText('"Defensive Driving Check" is published.')).toBeVisible();
 
   await page.getByRole("button", { name: "Sign out" }).click();
-  await expect(page.getByRole("heading", { name: "Sign in to the Training Center" })).toBeVisible();
-  await signIn(page, "driver@delgado.local", "local-only-change-me");
+  await expectLoginPage(page);
+  await signIn(page, accounts.driver);
   await expect(page.getByRole("button", { name: "Question bank" })).toHaveCount(0);
   const driverReadStatus = await page.evaluate(async () => (await fetch("/api/drivers")).status);
   expect(driverReadStatus).toBe(403);
@@ -225,7 +197,8 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await page.getByRole("button", { name: "Return to my tests" }).click();
   await expect(page.getByRole("button", { name: "Retake test" })).toBeDisabled();
   await page.getByRole("button", { name: "Sign out" }).click();
-  await signIn(page, "admin@delgado.local", "local-only-change-me");
+  await expectLoginPage(page);
+  await signIn(page, accounts.admin);
   await clickNavigation(page, "Test builder");
   const savedCard = page.getByRole("article").filter({ hasText: "Defensive Driving Check" });
   await savedCard.getByRole("button", { name: "Attempts" }).click();

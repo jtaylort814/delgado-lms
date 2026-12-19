@@ -4,23 +4,9 @@ import { join } from "node:path";
 import { test, expect } from "@playwright/test";
 import ffmpeg from "ffmpeg-static";
 import JSZip from "jszip";
+import { clickNavigation } from "./helpers.js";
 
 const fixturesDir = join(process.cwd(), "tests", "fixtures");
-
-async function clickNavigation(page, label) {
-  const compactToggle = page.locator("#nav-toggle");
-  if (await compactToggle.isVisible()) {
-    if (await compactToggle.getAttribute("aria-expanded") !== "true") await compactToggle.click();
-    // Compact layout - click in dropdown nav
-    await page.locator("#dropdown-nav").getByRole("button", { name: label }).click();
-  } else {
-    if (!(await page.locator("#sidebar").evaluate((element) => element.classList.contains("is-open")))) {
-      await page.locator("#sidebar-brand-toggle").hover();
-    }
-    // Desktop layout - click in sidebar nav
-    await page.locator("#nav").getByRole("button", { name: label }).click();
-  }
-}
 
 function pdfFixture() {
   const objects = [

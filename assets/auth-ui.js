@@ -5,6 +5,9 @@
 
 export async function renderLoginPage() {
   const isProduction = !isDevMode();
+  const params = new URLSearchParams(window.location.search);
+  const sessionTimeout = params.get("sessionTimeout") === "true";
+  const authError = params.get("authError");
   
   return `
     <div class="auth-container">
@@ -16,6 +19,8 @@ export async function renderLoginPage() {
         </div>
         
         <div class="auth-content">
+          ${sessionTimeout ? '<div class="notice session-timeout-notice" role="alert">Your session expired due to inactivity. Please sign in again.</div>' : ""}
+          ${authError ? `<div class="notice error" role="alert">${escapeHtml(authError)}</div>` : ""}
           <form id="login-form" class="login-form">
             <div class="form-group">
               <label for="email">Email Address</label>
@@ -227,6 +232,15 @@ export async function renderMFAVerifyPage() {
 
 function isDevMode() {
   return localStorage.getItem("__DELGADO_DEV_MODE__") === "true";
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
 }
 
 export function setupAuthEventHandlers(handlers) {

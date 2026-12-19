@@ -952,7 +952,8 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
   gap: 1rem;
 }
 
-.course-card,
+/* Dashboard list cards (scoped so the Course Library .course-card design is not overridden) */
+.courses-list .course-card,
 .opportunity-card,
 .activity-item {
   padding: 1.5rem;
@@ -963,7 +964,7 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
   transition: all 0.2s ease;
 }
 
-.course-card:hover,
+.courses-list .course-card:hover,
 .opportunity-card:hover,
 .activity-item:hover {
   border-color: var(--blue);
@@ -1418,6 +1419,11 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
   color: white;
 }
 
+/* Keep the Sign Out button out of the sign-in screens: the hidden attribute must win over display */
+.btn-logout[hidden] {
+  display: none;
+}
+
 .btn-logout:active {
   transform: scale(0.98);
 }
@@ -1431,3 +1437,10 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
 .logout-text {
   display: inline-block;
 }
+
+/* Authenticated driver / office portal: assigned test list */
+.portal-test-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
+.portal-test-item { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .75rem 1rem; border: 1px solid #d9e4ee; border-radius: 8px; background: #fff; }
+.portal-test-item .badge.in-progress { color: #704900; background: var(--amber-soft); }
+.courses-list .actions { margin-top: .9rem; }
+.auth-content .notice { margin-bottom: 1rem; }
