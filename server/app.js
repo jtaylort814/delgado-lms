@@ -33,6 +33,19 @@ import {
   testPreview,
   updateQuestion
 } from "./test-builder.js";
+import {
+  createUserAccount,
+  updateAccountStatus,
+  requestPasswordReset,
+  resetPassword,
+  changePassword,
+  setupMFA,
+  verifyMFASetup,
+  logAuditEvent,
+  validatePassword,
+  generateTemporaryPassword
+} from "./account-management.js";
+import { hasPermission, checkPermission, ROLES } from "./permissions.js";
 
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
@@ -41,7 +54,10 @@ const knownApiEndpoints = new Set([
   "/api/auth/local",
   "/api/auth/logout",
   "/api/auth/cognito/login",
-  "/api/auth/cognito/callback"
+  "/api/auth/cognito/callback",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
+  "/api/auth/change-password"
 ]);
 
 function asyncRoute(handler) {
@@ -430,6 +446,237 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     clearSessionCookie(res);
     res.status(204).end();
   });
+
+  // Account Management Endpoints
+  
+  // POST /api/auth/forgot-password - Initiate password reset
+  app.post("/api/auth/forgot-password", validateOrigin, asyncRoute(async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!email) {
+      return sendError(res, new Error("Email address is required."), 400);
+    }
+    try {
+      await requestPasswordReset(db, email);
+      res.status(202).json({ message: "If the email exists, a password reset link has been sent." });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  }));
+
+  // POST /api/auth/reset-password - Complete password reset
+  app.post("/api/auth/reset-password", validateOrigin, asyncRoute(async (req, res) => {
+    const token = String(req.body?.token || "").trim();
+    const newPassword = String(req.body?.password || "");
+    
+    if (!token || !newPassword) {
+      return sendError(res, new Error("Reset token and new password are required."), 400);
+    }
+
+    const validation = validatePassword(newPassword);
+    if (!validation.valid) {
+      return sendError(res, new Error(`Password does not meet requirements: ${validation.errors.join(", ")}`), 400);
+    }
+
+    try {
+      await resetPassword(db, token, newPassword);
+      res.json({ message: "Your password has been reset successfully. Please log in." });
+    } catch (error) {
+      return sendError(res, error, error.message.includes("expired") ? 410 : 400);
+    }
+  }));
+
+  // POST /api/auth/change-password - Change password (authenticated user)
+  app.post("/api/auth/change-password", validateOrigin, asyncRoute(async (req, res) => {
+    const user = await authenticatedUser(db, req);
+    if (!user) {
+      return sendError(res, new Error("Sign in to continue."), 401);
+    }
+
+    const currentPassword = String(req.body?.currentPassword || "");
+    const newPassword = String(req.body?.newPassword || "");
+
+    if (!currentPassword || !newPassword) {
+      return sendError(res, new Error("Current and new passwords are required."), 400);
+    }
+
+    const validation = validatePassword(newPassword);
+    if (!validation.valid) {
+      return sendError(res, new Error(`Password does not meet requirements: ${validation.errors.join(", ")}`), 400);
+    }
+
+    try {
+      await changePassword(db, user.id, currentPassword, newPassword);
+      res.json({ message: "Your password has been changed successfully." });
+    } catch (error) {
+      return sendError(res, error, 401);
+    }
+  }));
+
+  // POST /api/users/:userId/mfa/setup - Setup MFA for user (admin or self)
+  app.post("/api/users/:userId/mfa/setup", asyncRoute(async (req, res) => {
+    const user = await authenticatedUser(db, req);
+    if (!user) {
+      return sendError(res, new Error("Sign in to continue."), 401);
+    }
+
+    const userId = String(req.params.userId || "");
+    const method = String(req.body?.method || "totp");
+
+    // User can setup their own MFA or admin can setup for others
+    if (user.id !== userId && user.role !== "admin") {
+      return sendError(res, new Error("You are not authorized to perform this action."), 403);
+    }
+
+    try {
+      const mfaConfig = await setupMFA(db, userId, method);
+      res.json(mfaConfig);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  }));
+
+  // POST /api/users/:userId/mfa/verify - Verify MFA setup
+  app.post("/api/users/:userId/mfa/verify", asyncRoute(async (req, res) => {
+    const user = await authenticatedUser(db, req);
+    if (!user) {
+      return sendError(res, new Error("Sign in to continue."), 401);
+    }
+
+    const userId = String(req.params.userId || "");
+    const verified = req.body?.verified === true;
+
+    // User can verify their own MFA or admin can verify for others
+    if (user.id !== userId && user.role !== "admin") {
+      return sendError(res, new Error("You are not authorized to perform this action."), 403);
+    }
+
+    try {
+      await verifyMFASetup(db, userId, verified);
+      await logAuditEvent(db, {
+        actor_id: user.id,
+        action: verified ? "mfa_enabled" : "mfa_setup_started",
+        affected_user_id: userId,
+        status: "success"
+      });
+      res.json({ message: verified ? "MFA has been enabled." : "MFA setup verified." });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  }));
+
+  // POST /api/users/:userId/deactivate - Deactivate user account (admin only)
+  app.post("/api/users/:userId/deactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+    const admin = await authenticatedUser(db, req);
+    const userId = String(req.params.userId || "");
+    const reason = String(req.body?.reason || "").trim();
+
+    if (!reason) {
+      return sendError(res, new Error("Deactivation reason is required."), 400);
+    }
+
+    try {
+      await updateAccountStatus(db, userId, "disabled", {
+        disabledBy: admin.id,
+        disabledReason: reason
+      });
+      
+      await logAuditEvent(db, {
+        actor_id: admin.id,
+        action: "user_deactivated",
+        affected_user_id: userId,
+        status: "success",
+        previous_values: { account_status: "active" },
+        updated_values: { account_status: "disabled", disabled_reason: reason }
+      });
+
+      res.json({ message: "User account has been deactivated." });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  }));
+
+  // POST /api/users/:userId/reactivate - Reactivate user account (admin only)
+  app.post("/api/users/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+    const admin = await authenticatedUser(db, req);
+    const userId = String(req.params.userId || "");
+
+    try {
+      await updateAccountStatus(db, userId, "requires_password_change", {
+        disabledBy: null,
+        disabledReason: null
+      });
+
+      await logAuditEvent(db, {
+        actor_id: admin.id,
+        action: "user_reactivated",
+        affected_user_id: userId,
+        status: "success",
+        previous_values: { account_status: "disabled" },
+        updated_values: { account_status: "requires_password_change" }
+      });
+
+      res.json({ message: "User account has been reactivated. User must change password on next login." });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  }));
+
+  // POST /api/admin/users - Create new user (admin only)
+  app.post("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
+    const admin = await authenticatedUser(db, req);
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const userRole = String(req.body?.role || "").trim();
+    const driverId = String(req.body?.driver_id || "").trim() || null;
+    const officeEmployeeId = String(req.body?.office_employee_id || "").trim() || null;
+
+    if (!email || !userRole) {
+      return sendError(res, new Error("Email and role are required."), 400);
+    }
+
+    if (!["admin", "driver", "office_employee"].includes(userRole)) {
+      return sendError(res, new Error("Invalid user role."), 400);
+    }
+
+    try {
+      const user = await createUserAccount(db, {
+        email,
+        role: userRole,
+        driver_id: driverId,
+        office_employee_id: officeEmployeeId
+      });
+
+      await logAuditEvent(db, {
+        actor_id: admin.id,
+        action: "user_created",
+        affected_user_id: user.id,
+        status: "success",
+        updated_values: { email, role: userRole }
+      });
+
+      res.status(201).json(mapUser(user));
+    } catch (error) {
+      return sendError(res, error, error.message.includes("already exists") ? 409 : 400);
+    }
+  }));
+
+  // GET /api/admin/users - List users with filtering (admin only)
+  app.get("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
+    const status = req.query.status || "active"; // "active", "disabled", or "all"
+    let query = "SELECT id, email, role, driver_id, office_employee_id, account_status, created_at FROM users";
+    const params = [];
+
+    if (status !== "all") {
+      query += status === "disabled" 
+        ? " WHERE account_status = $1" 
+        : " WHERE account_status != $1";
+      params.push("disabled");
+    }
+
+    query += " ORDER BY created_at DESC";
+
+    const result = await db.query(query, params);
+    res.json(result.rows.map(mapUser));
+  }));
 
   app.get("/api/session", asyncRoute(async (req, res) => {
     const user = await authenticatedUser(db, req);
