@@ -99,7 +99,10 @@ nav { display: grid; gap: .25rem; }
 .breadcrumb { margin-top: .32rem; font-size: 1.12rem; font-weight: 730; }
 .header-actions { display: flex; align-items: center; gap: .7rem; }
 .header-actions select { min-width: 160px; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: white; }
-.avatar { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; color: white; background: var(--green); font-size: .75rem; font-weight: 800; }
+/* Role profile indicator: white role icon centered in a circle using the navigation menu blue */
+.avatar { width: 38px; height: 38px; flex: 0 0 38px; display: grid; place-items: center; border-radius: 50%; color: white; background: var(--navy); }
+.avatar svg { width: 22px; height: 22px; display: block; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.avatar[hidden] { display: none; }
 main {
   max-width: 1240px;
   min-height: calc(100vh - 148px);
@@ -192,6 +195,42 @@ tr:last-child td { border-bottom: 0; }
 .office-employees-table td:nth-child(8) { width: 85px; }
 .office-employees-table th:nth-child(9),
 .office-employees-table td:nth-child(9) { width: 245px; }
+/* Drivers table: one compact, non-wrapping row per driver. Columns size to their content and the
+   wrapper scrolls horizontally on narrow screens instead of wrapping or truncating values. */
+.drivers-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.drivers-table {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+  white-space: nowrap;
+}
+.drivers-table th,
+.drivers-table td {
+  padding: .5rem .7rem;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.drivers-table th { height: 36px; }
+.drivers-table tbody tr { height: 46px; }
+.drivers-table td:nth-child(7),
+.drivers-table td:nth-child(8) { text-align: center; }
+.drivers-table th:nth-child(7),
+.drivers-table th:nth-child(8) { text-align: center; }
+.drivers-table th:last-child,
+.drivers-table td:last-child { width: 1%; }
+.drivers-table-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: .35rem;
+  margin: 0;
+  white-space: nowrap;
+}
+.drivers-table-actions .btn { flex: 0 0 auto; margin: 0; }
+
 .office-table-actions {
   display: flex;
   flex-wrap: nowrap;
@@ -1401,7 +1440,8 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
 .btn-logout {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: center;
+  text-align: center;
   padding: 0.65rem 1.25rem;
   color: var(--blue);
   border: 2px solid var(--blue);
@@ -1428,15 +1468,6 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
   transform: scale(0.98);
 }
 
-.logout-icon {
-  display: inline-block;
-  font-size: 1.1rem;
-  line-height: 1;
-}
-
-.logout-text {
-  display: inline-block;
-}
 
 /* Authenticated driver / office portal: assigned test list */
 .portal-test-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
@@ -1444,3 +1475,23 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
 .portal-test-item .badge.in-progress { color: #704900; background: var(--amber-soft); }
 .courses-list .actions { margin-top: .9rem; }
 .auth-content .notice { margin-bottom: 1rem; }
+
+/* Account activation / password reset pages */
+.password-requirements { margin: 0 0 1rem; padding-left: 1.2rem; color: var(--muted); font-size: .85rem; line-height: 1.5; }
+.form-error { min-height: 1.2rem; margin-bottom: .75rem; color: var(--red); font-size: .9rem; }
+.form-error:empty { display: none; }
+.dev-mail-notice { margin-top: 1rem; }
+
+/* Administrator account management */
+.account-status-badges .badge.invited { color: #704900; background: var(--amber-soft); }
+.badge.invited { color: #704900; background: var(--amber-soft); }
+.badge.suspended { color: var(--red); background: var(--red-soft); }
+.badge.invitation_expired, .badge.invitation_revoked { color: #644b76; background: #f1eafa; }
+.badge.active { color: var(--green-dark); background: var(--green-soft); }
+.badge.password_change_required { color: #28577d; background: #e7f1f8; }
+.account-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+.account-table td { vertical-align: top; }
+.mailbox-message { border: 1px solid #d9e4ee; border-radius: 8px; padding: .85rem 1rem; background: #fff; }
+.mailbox-message pre { white-space: pre-wrap; word-break: break-word; margin: .5rem 0 0; font: inherit; font-size: .85rem; color: var(--muted); }
+.mailbox-link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; word-break: break-all; }
+.account-template-form textarea { min-height: 180px; }

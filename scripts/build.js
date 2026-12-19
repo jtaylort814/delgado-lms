@@ -16,4 +16,6 @@ await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 await cp(join(root, "assets"), join(output, "assets"), { recursive: true });
 await cp(join(root, "index.html"), join(output, "index.html"));
+// Browsers also request /favicon.ico from the site root; publish the same icon there.
+await cp(join(root, "assets", "favicon.ico"), join(output, "favicon.ico"));
 await cp(join(root, "README.md"), join(output, "README.md"));

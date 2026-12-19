@@ -106,38 +106,91 @@ export async function renderForgotPasswordPage() {
           </div>
           
           <div id="forgot-step-2" class="form-section" style="display: none;">
-            <p class="lead">Check your email for a password reset link.</p>
-            <form id="reset-password-form" class="login-form">
-              <div class="form-group">
-                <label for="reset-token">Reset Token</label>
-                <input 
-                  id="reset-token" 
-                  type="text"
-                  placeholder="Paste token from email"
-                  required
-                >
-              </div>
-              <div class="form-group">
-                <label for="new-password">New Password</label>
-                <input 
-                  id="new-password" 
-                  type="password"
-                  required
-                >
-              </div>
-              <div class="form-group">
-                <label for="confirm-password">Confirm Password</label>
-                <input 
-                  id="confirm-password" 
-                  type="password"
-                  required
-                >
-              </div>
-              <button type="submit" class="btn primary full-width">Reset Password</button>
-            </form>
+            <p class="lead">Check your email for a password reset link. The link can be used once and expires shortly.</p>
+            <div id="forgot-dev-link"></div>
           </div>
         </div>
         
+        <div class="auth-links">
+          <a href="#login" class="link">Back to sign in</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function passwordRequirementsList() {
+  return `
+    <ul class="password-requirements">
+      <li>At least 12 characters</li>
+      <li>Upper- and lowercase letters</li>
+      <li>At least one number and one special character</li>
+    </ul>`;
+}
+
+export async function renderActivationPage(invitation) {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <h1>Activate your account</h1>
+          <p class="auth-tagline">Safety • Compliance • Training</p>
+        </div>
+        <div class="auth-content">
+          ${invitation.valid ? `
+          <p class="lead">Welcome, ${escapeHtml(invitation.displayName)}. Create a password to activate your ${escapeHtml(invitation.roleName)} account.</p>
+          <form id="activation-form" class="login-form" novalidate>
+            <div class="form-group">
+              <label for="activation-email">Email Address (your username)</label>
+              <input id="activation-email" type="email" value="${escapeHtml(invitation.email)}" readonly autocomplete="username">
+            </div>
+            <div class="form-group">
+              <label for="activation-password">Create Password</label>
+              <input id="activation-password" type="password" name="password" required autocomplete="new-password" minlength="12">
+            </div>
+            <div class="form-group">
+              <label for="activation-confirm">Confirm Password</label>
+              <input id="activation-confirm" type="password" name="confirmPassword" required autocomplete="new-password" minlength="12">
+            </div>
+            ${passwordRequirementsList()}
+            <div id="activation-error" class="form-error" role="alert" aria-live="polite"></div>
+            <button type="submit" class="btn primary full-width">Activate Account</button>
+          </form>` : `
+          <div class="notice error" role="alert">${escapeHtml(invitation.reason || "This activation link is not valid.")}</div>`}
+        </div>
+        <div class="auth-links">
+          <a href="#login" class="link">Back to sign in</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export async function renderResetPasswordPage() {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <h1>Choose a new password</h1>
+          <p class="auth-tagline">Safety • Compliance • Training</p>
+        </div>
+        <div class="auth-content">
+          <form id="reset-password-form" class="login-form" novalidate>
+            <div class="form-group">
+              <label for="new-password">New Password</label>
+              <input id="new-password" type="password" name="password" required autocomplete="new-password" minlength="12">
+            </div>
+            <div class="form-group">
+              <label for="confirm-password">Confirm Password</label>
+              <input id="confirm-password" type="password" name="confirmPassword" required autocomplete="new-password" minlength="12">
+            </div>
+            ${passwordRequirementsList()}
+            <div id="reset-error" class="form-error" role="alert" aria-live="polite"></div>
+            <button type="submit" class="btn primary full-width">Reset Password</button>
+          </form>
+        </div>
         <div class="auth-links">
           <a href="#login" class="link">Back to sign in</a>
         </div>
@@ -287,16 +340,31 @@ export function setupAuthEventHandlers(handlers) {
   if (resetForm) {
     resetForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const token = document.getElementById("reset-token").value;
       const newPassword = document.getElementById("new-password").value;
       const confirmPassword = document.getElementById("confirm-password").value;
-      
+      const error = document.getElementById("reset-error");
       if (newPassword !== confirmPassword) {
-        alert("Passwords do not match");
+        if (error) error.textContent = "Passwords do not match.";
         return;
       }
-      
-      await handlers.onResetPassword?.(token, newPassword);
+      if (error) error.textContent = "";
+      await handlers.onResetPassword?.(newPassword, confirmPassword);
+    });
+  }
+
+  const activationForm = document.getElementById("activation-form");
+  if (activationForm) {
+    activationForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const password = document.getElementById("activation-password").value;
+      const confirmPassword = document.getElementById("activation-confirm").value;
+      const error = document.getElementById("activation-error");
+      if (password !== confirmPassword) {
+        if (error) error.textContent = "Passwords do not match.";
+        return;
+      }
+      if (error) error.textContent = "";
+      await handlers.onActivateAccount?.(password, confirmPassword);
     });
   }
 

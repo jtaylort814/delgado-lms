@@ -36,8 +36,6 @@ import {
 import {
   createUserAccount,
   updateAccountStatus,
-  requestPasswordReset,
-  resetPassword,
   changePassword,
   setupMFA,
   verifyMFASetup,
@@ -46,6 +44,29 @@ import {
   generateTemporaryPassword
 } from "./account-management.js";
 import { hasPermission, checkPermission, ROLES } from "./permissions.js";
+import {
+  acceptInvitation,
+  bulkInvite,
+  canExposeLinks,
+  completePasswordReset,
+  getAccount,
+  inspectInvitation,
+  inviteAccount,
+  isBlockedStatus,
+  issuePasswordReset,
+  listAccountMailbox,
+  listAccounts,
+  listEmailTemplates,
+  listInvitablePersonnel,
+  previewEmailTemplate,
+  publicBaseUrl,
+  reactivateAccount,
+  resendInvitation,
+  revokeInvitation,
+  suspendAccount,
+  updateEmailTemplate,
+  INVITATION_EXPIRY_HOURS
+} from "./accounts.js";
 
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
@@ -57,7 +78,9 @@ const knownApiEndpoints = new Set([
   "/api/auth/cognito/callback",
   "/api/auth/forgot-password",
   "/api/auth/reset-password",
-  "/api/auth/change-password"
+  "/api/auth/change-password",
+  "/api/account/activation",
+  "/api/account/activate"
 ]);
 
 function asyncRoute(handler) {
@@ -89,24 +112,32 @@ function validateOrigin(req, res, next) {
   return next();
 }
 
-function enforceLoginRateLimit(req, res, next) {
-  const key = req.ip || req.socket.remoteAddress || "unknown";
-  const now = Date.now();
-  const record = localLoginWindow.get(key);
-  if (record && record.resetAt > now && record.count >= 10) {
-    return sendError(res, new Error("Too many sign-in attempts. Try again later."), 429);
-  }
-  const nextRecord = record && record.resetAt > now ? record : { count: 0, resetAt: now + 10 * 60_000 };
-  nextRecord.count += 1;
-  localLoginWindow.set(key, nextRecord);
-  return next();
+function createRateLimit(windowMap, limit, message) {
+  return (req, res, next) => {
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const record = windowMap.get(key);
+    if (record && record.resetAt > now && record.count >= limit) {
+      return sendError(res, new Error(message), 429);
+    }
+    const nextRecord = record && record.resetAt > now ? record : { count: 0, resetAt: now + 10 * 60_000 };
+    nextRecord.count += 1;
+    windowMap.set(key, nextRecord);
+    return next();
+  };
 }
+
+const enforceLoginRateLimit = createRateLimit(localLoginWindow, Number(process.env.LOGIN_RATE_LIMIT || 10), "Too many sign-in attempts. Try again later.");
+const enforceAccountLinkRateLimit = createRateLimit(new Map(), Number(process.env.ACCOUNT_LINK_RATE_LIMIT || 20), "Too many requests. Try again later.");
 
 async function findUser(db, identity) {
   const result = identity.source === "local"
-    ? await db.query("SELECT id, email, role, driver_id, office_employee_id FROM users WHERE id=$1", [identity.userId])
-    : await db.query("SELECT id, email, role, driver_id, office_employee_id FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
-  return result.rows[0] || null;
+    ? await db.query("SELECT id, email, role, driver_id, office_employee_id, account_status FROM users WHERE id=$1", [identity.userId])
+    : await db.query("SELECT id, email, role, driver_id, office_employee_id, account_status FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+  const user = result.rows[0] || null;
+  // Suspended accounts lose access immediately, even with a valid session cookie.
+  if (user && isBlockedStatus(user.account_status)) return null;
+  return user;
 }
 
 async function authenticatedUser(db, req) {
@@ -406,13 +437,20 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const email = String(req.body?.email || "").trim();
     const password = String(req.body?.password || "");
     const result = await db.query(
-      "SELECT id, email, role, driver_id, office_employee_id, password_hash FROM users WHERE lower(email)=lower($1)",
+      "SELECT id, email, role, driver_id, office_employee_id, password_hash, account_status FROM users WHERE lower(email)=lower($1)",
       [email]
     );
     const user = result.rows[0];
-    if (!user || !await verifyPassword(password, user.password_hash)) {
+    if (!user || !user.password_hash || !await verifyPassword(password, user.password_hash)) {
       return sendError(res, new Error("Email or password is incorrect."), 401);
     }
+    if (isBlockedStatus(user.account_status)) {
+      return sendError(res, new Error("This account has been suspended. Contact an administrator."), 403);
+    }
+    if (user.account_status === "invited") {
+      return sendError(res, new Error("Activate your account using the link in your invitation email."), 403);
+    }
+    await db.query("UPDATE users SET last_login_at=now() WHERE id=$1", [user.id]);
     setSessionCookie(res, await createLocalSession(user));
     res.json({ user: mapUser(user) });
   }));
@@ -449,40 +487,47 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // Account Management Endpoints
   
-  // POST /api/auth/forgot-password - Initiate password reset
-  app.post("/api/auth/forgot-password", validateOrigin, asyncRoute(async (req, res) => {
+  // POST /api/auth/forgot-password - Email a single-use password reset link (never reveals whether the email exists)
+  app.post("/api/auth/forgot-password", validateOrigin, enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
-    if (!email) {
-      return sendError(res, new Error("Email address is required."), 400);
-    }
-    try {
-      await requestPasswordReset(db, email);
-      res.status(202).json({ message: "If the email exists, a password reset link has been sent." });
-    } catch (error) {
-      return sendError(res, error);
-    }
+    if (!email) return sendError(res, new Error("Email address is required."), 400);
+    const result = await issuePasswordReset(db, { email }, null, { baseUrl: publicBaseUrl(req) });
+    res.status(202).json({
+      message: "If an active account exists for that email, a password reset link has been sent.",
+      ...(result.found && result.resetUrl ? { developmentResetUrl: result.resetUrl } : {})
+    });
   }));
 
-  // POST /api/auth/reset-password - Complete password reset
-  app.post("/api/auth/reset-password", validateOrigin, asyncRoute(async (req, res) => {
+  // POST /api/auth/reset-password - Complete password reset with the emailed link token
+  app.post("/api/auth/reset-password", validateOrigin, enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
     const token = String(req.body?.token || "").trim();
     const newPassword = String(req.body?.password || "");
-    
-    if (!token || !newPassword) {
-      return sendError(res, new Error("Reset token and new password are required."), 400);
-    }
+    const confirmPassword = req.body?.confirmPassword === undefined ? undefined : String(req.body.confirmPassword);
+    if (!token || !newPassword) return sendError(res, new Error("Reset token and new password are required."), 400);
+    await completePasswordReset(db, token, newPassword, confirmPassword);
+    res.json({ message: "Your password has been reset successfully. Please sign in." });
+  }));
 
-    const validation = validatePassword(newPassword);
-    if (!validation.valid) {
-      return sendError(res, new Error(`Password does not meet requirements: ${validation.errors.join(", ")}`), 400);
-    }
+  // GET /api/account/activation?token= - Describe an invitation before the recipient sets a password
+  app.get("/api/account/activation", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
+    const token = String(req.query.token || "").trim();
+    const invitation = await inspectInvitation(db, token);
+    res.status(invitation.valid ? 200 : 410).json({ invitation });
+  }));
 
-    try {
-      await resetPassword(db, token, newPassword);
-      res.json({ message: "Your password has been reset successfully. Please log in." });
-    } catch (error) {
-      return sendError(res, error, error.message.includes("expired") ? 410 : 400);
+  // POST /api/account/activate - Recipient creates a password; role was fixed by the administrator
+  app.post("/api/account/activate", validateOrigin, enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
+    const token = String(req.body?.token || "").trim();
+    const password = String(req.body?.password || "");
+    const confirmPassword = String(req.body?.confirmPassword || "");
+    if (!token || !password) return sendError(res, new Error("Activation token and password are required."), 400);
+    const user = await acceptInvitation(db, token, password, confirmPassword);
+    if (config.authMode === "local") {
+      await db.query("UPDATE users SET last_login_at=now() WHERE id=$1", [user.id]);
+      setSessionCookie(res, await createLocalSession(user));
+      return res.json({ message: "Your account is active.", user: mapUser(user), signedIn: true });
     }
+    res.json({ message: "Your account is active. Sign in with your company account.", user: mapUser(user), signedIn: false });
   }));
 
   // POST /api/auth/change-password - Change password (authenticated user)
@@ -692,6 +737,76 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     req.user = await authenticatedUser(db, req);
     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
     next();
+  }));
+
+  // Administrator account management (invitation-based provisioning)
+  app.get("/api/admin/accounts", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({
+      accounts: await listAccounts(db),
+      invitationExpiryHours: INVITATION_EXPIRY_HOURS,
+      developmentMailbox: canExposeLinks()
+    });
+  }));
+
+  app.get("/api/admin/accounts/invitable", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ personnel: await listInvitablePersonnel(db) });
+  }));
+
+  app.get("/api/admin/accounts/mailbox", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ messages: await listAccountMailbox(db), developmentMailbox: canExposeLinks() });
+  }));
+
+  app.post("/api/admin/invitations", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await inviteAccount(db, req.body || {}, req.user, { baseUrl: publicBaseUrl(req) });
+    res.status(result.resent ? 200 : 201).json(result);
+  }));
+
+  app.post("/api/admin/invitations/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
+    const items = Array.isArray(req.body?.invitations) ? req.body.invitations : [];
+    if (!items.length) return sendError(res, new Error("Select at least one person to invite."), 400);
+    if (items.length > 200) return sendError(res, new Error("Invite at most 200 people at a time."), 400);
+    res.status(201).json(await bulkInvite(db, items, req.user, { baseUrl: publicBaseUrl(req) }));
+  }));
+
+  app.post("/api/admin/accounts/:userId/resend-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json(await resendInvitation(db, req.params.userId, req.user, { baseUrl: publicBaseUrl(req) }));
+  }));
+
+  app.post("/api/admin/accounts/:userId/revoke-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json(await revokeInvitation(db, req.params.userId, req.user));
+  }));
+
+  app.post("/api/admin/accounts/:userId/reset-password", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await issuePasswordReset(db, { userId: req.params.userId }, req.user, { baseUrl: publicBaseUrl(req), byAdministrator: true });
+    res.json(result);
+  }));
+
+  app.post("/api/admin/accounts/:userId/suspend", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ account: await suspendAccount(db, req.params.userId, req.user, req.body?.reason) });
+  }));
+
+  app.post("/api/admin/accounts/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ account: await reactivateAccount(db, req.params.userId, req.user) });
+  }));
+
+  app.get("/api/admin/accounts/:userId", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ account: await getAccount(db, req.params.userId) });
+  }));
+
+  app.get("/api/admin/account-email-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ templates: await listEmailTemplates(db) });
+  }));
+
+  app.put("/api/admin/account-email-templates/:templateKey", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ template: await updateEmailTemplate(db, req.params.templateKey, req.body || {}, req.user) });
+  }));
+
+  app.post("/api/admin/account-email-templates/:templateKey/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+    const templates = await listEmailTemplates(db);
+    const saved = templates.find((template) => template.templateKey === req.params.templateKey);
+    if (!saved) return sendError(res, new Error("Email template not found."), 404);
+    const draft = { ...saved, subject: req.body?.subject ?? saved.subject, body: req.body?.body ?? saved.body };
+    res.json({ preview: previewEmailTemplate(draft, publicBaseUrl(req)), placeholders: saved.placeholders });
   }));
 
   app.get("/api/drivers", requireRole("admin"), asyncRoute(async (req, res) => {

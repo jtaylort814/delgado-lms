@@ -3,7 +3,7 @@
  * Provides utilities for user account lifecycle management
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "./database.js";
 
 /**
@@ -28,7 +28,8 @@ export function generateTemporaryPassword() {
  */
 export function generatePasswordResetToken() {
   const token = randomBytes(32).toString("hex");
-  const hash = Buffer.from(token).toString("base64");
+  // Only the SHA-256 digest is stored; the raw token travels in the email link alone.
+  const hash = createHash("sha256").update(token).digest("hex");
   return { token, hash };
 }
 
@@ -270,7 +271,7 @@ export async function resetPassword(db, token, newPassword) {
     };
   }
 
-  const tokenHash = Buffer.from(token).toString("base64");
+  const tokenHash = createHash("sha256").update(String(token)).digest("hex");
 
   // Find token
   const tokenRecord = await db.query(

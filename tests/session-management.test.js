@@ -89,13 +89,14 @@ test("session warning dialog content is properly formatted", async () => {
 });
 
 test("logout button is properly styled and accessible", async () => {
-  const buttonMarkup = `<button id="backend-logout" class="btn-logout" type="button" aria-label="Sign out of your account"><span class="logout-icon">🚪</span><span class="logout-text">Sign Out</span></button>`;
+  const buttonMarkup = `<button id="backend-logout" class="btn-logout" type="button" aria-label="Sign out of your account">Sign Out</button>`;
 
   assert.ok(buttonMarkup.includes('id="backend-logout"'));
   assert.ok(buttonMarkup.includes('class="btn-logout"'));
   assert.ok(buttonMarkup.includes('aria-label'));
-  assert.ok(buttonMarkup.includes('logout-icon'));
-  assert.ok(buttonMarkup.includes('logout-text'));
+  // Text-only button: no icon markup
+  assert.ok(!buttonMarkup.includes('logout-icon'));
+  assert.ok(buttonMarkup.includes('>Sign Out<'));
 });
 
 test("cross-tab synchronization stores event in localStorage", async () => {

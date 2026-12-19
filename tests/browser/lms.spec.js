@@ -410,7 +410,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await page.reload();
   await clickNavigation(page, "Drivers");
   await expect(page.getByRole("row", { name: /Morgan Test Driver/ })).toBeVisible();
-  await page.getByRole("row", { name: /Morgan Test Driver/ }).getByRole("button", { name: "Edit Driver" }).click();
+  await page.getByRole("row", { name: /Morgan Test Driver/ }).getByRole("button", { name: /^Edit / }).click();
   await expect(page.getByLabel("Truck/Unit number")).toHaveValue("00124");
   await expect(page.locator("#driver-form").locator('a[href="mailto:morgan@example.com"]')).toBeVisible();
   await page.getByLabel("Fictional name").fill("Morgan Updated");
@@ -467,7 +467,7 @@ test("deletes drivers, courses, and assigned training and persists deletions", a
   await page.reload();
 
   await clickNavigation(page, "Drivers");
-  await page.getByRole("row", { name: /Avery Morgan/ }).getByRole("button", { name: "Delete driver" }).click();
+  await page.getByRole("row", { name: /Avery Morgan/ }).getByRole("button", { name: /^Delete / }).click();
   await expect(page.getByRole("row", { name: /Avery Morgan/ })).toHaveCount(0);
   await expect(page.getByText("Driver deleted.", { exact: true })).toBeVisible();
 
@@ -573,6 +573,76 @@ test("office employee table stays on one line with side-by-side actions", async 
   await expect(actionGroups.first().getByRole("button", { name: "Edit" })).toBeVisible();
   await expect(actionGroups.first().getByRole("button", { name: "Deactivate" })).toBeVisible();
   await expect(actionGroups.first().getByRole("button", { name: "Delete" })).toBeVisible();
+});
+
+test("drivers table keeps each driver on one compact row across desktop, tablet, and phone widths", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await clickNavigation(page, "Drivers");
+  await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
+  await page.getByLabel("Fictional name").fill("Alexandria Longname-Castellanos");
+  await page.getByLabel("Driver ID").fill("DRV-LAYOUT");
+  await page.getByLabel("Truck/Unit number").fill("00901");
+  await page.getByLabel("Email address").fill("alexandria.castellanos@delgado-logistics.example");
+  await page.getByLabel("Phone number").fill("5555550177");
+  await page.getByRole("button", { name: "Add driver" }).click();
+  await expect(page.getByRole("row", { name: /Alexandria Longname-Castellanos/ })).toBeVisible();
+
+  for (const [width, height] of [[1366, 900], [768, 1024], [375, 812]]) {
+    await page.setViewportSize({ width, height });
+    await clickNavigation(page, "Drivers");
+    const table = page.locator(".drivers-table");
+    await expect(table).toBeVisible();
+    await expect(table.locator("thead th")).toHaveCount(9);
+
+    const layout = await table.evaluate((element) => {
+      const rows = Array.from(element.querySelectorAll("tbody tr"));
+      const cellsOf = (row) => Array.from(row.querySelectorAll("td"));
+      const singleLine = (cell) => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return range.getBoundingClientRect().height <= parseFloat(getComputedStyle(cell).fontSize) * 1.9;
+      };
+      return {
+        wrapOverflowX: getComputedStyle(element.closest(".table-wrap")).overflowX,
+        headerNoWrap: Array.from(element.querySelectorAll("thead th")).every((cell) => getComputedStyle(cell).whiteSpace === "nowrap"),
+        cellNoWrap: rows.every((row) => cellsOf(row).every((cell) => getComputedStyle(cell).whiteSpace === "nowrap")),
+        verticalMiddle: rows.every((row) => cellsOf(row).every((cell) => getComputedStyle(cell).verticalAlign === "middle")),
+        rowHeights: rows.map((row) => row.getBoundingClientRect().height),
+        cellPadding: getComputedStyle(element.querySelector("tbody td")).paddingTop,
+        singleLineCells: rows.every((row) => cellsOf(row).slice(0, 8).every(singleLine)),
+        actionsOnOneLine: rows.every((row) => {
+          const buttons = Array.from(row.querySelectorAll(".drivers-table-actions .btn"));
+          const tops = buttons.map((button) => Math.round(button.getBoundingClientRect().top));
+          return getComputedStyle(row.querySelector(".drivers-table-actions")).flexWrap === "nowrap" && new Set(tops).size === 1;
+        }),
+        tableWiderThanViewport: element.getBoundingClientRect().width > element.closest(".table-wrap").getBoundingClientRect().width,
+        mailLinks: rows.flatMap((row) => Array.from(row.querySelectorAll("a")).map((link) => link.getAttribute("href") || "")),
+        phones: rows.map((row) => cellsOf(row)[4].textContent.trim())
+      };
+    });
+    expect(layout.wrapOverflowX, `${width}px`).toBe("auto");
+    expect(layout.headerNoWrap, `${width}px`).toBe(true);
+    expect(layout.cellNoWrap, `${width}px`).toBe(true);
+    expect(layout.verticalMiddle, `${width}px`).toBe(true);
+    expect(layout.singleLineCells, `${width}px`).toBe(true);
+    expect(layout.actionsOnOneLine, `${width}px`).toBe(true);
+    expect(parseFloat(layout.cellPadding)).toBeLessThanOrEqual(8);
+    // Desktop rows are compact; at touch widths the 44px accessible tap-target rule for buttons applies.
+    const maxRowHeight = width > 1100 ? 50 : 64;
+    expect(layout.rowHeights.every((rowHeight) => rowHeight <= maxRowHeight), `row heights at ${width}px: ${layout.rowHeights}`).toBe(true);
+    expect(layout.mailLinks.length).toBeGreaterThan(0);
+    expect(layout.mailLinks.every((href) => href.startsWith("mailto:"))).toBe(true);
+    expect(layout.phones.every((phone) => phone === "—" || /^\(\d{3}\) \d{3}-\d{4}$/.test(phone)), `phones: ${layout.phones}`).toBe(true);
+    // Narrow screens scroll the table horizontally instead of wrapping or widening the page.
+    if (width < 1100) expect(layout.tableWiderThanViewport, `${width}px`).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+    const firstActions = table.locator("tbody tr .drivers-table-actions").first();
+    await expect(firstActions.getByRole("button", { name: /^Edit / })).toHaveText("Edit");
+    await expect(firstActions.getByRole("button", { name: /^Delete / })).toHaveText("Delete");
+  }
 });
 
 test("responsive layouts work across desktop, tablet, and phone widths", async ({ page }) => {

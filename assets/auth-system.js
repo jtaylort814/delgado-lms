@@ -7,6 +7,8 @@ import { AuthManager, SessionManager } from "./auth-manager.js";
 import {
   renderLoginPage,
   renderForgotPasswordPage,
+  renderActivationPage,
+  renderResetPasswordPage,
   renderMFASetupPage,
   renderMFAVerifyPage,
   setupAuthEventHandlers,
@@ -38,6 +40,18 @@ export class AuthenticationSystem {
    */
   async initialize() {
     this.prepareShell();
+    // Secure links from invitation / password reset emails take precedence over any existing session.
+    const params = new URLSearchParams(window.location.search);
+    const activationToken = params.get("activate");
+    const resetToken = params.get("resetToken");
+    if (activationToken) {
+      await this.renderActivationPage(activationToken);
+      return;
+    }
+    if (resetToken) {
+      await this.renderResetPasswordPage(resetToken);
+      return;
+    }
     // Check if user has an existing session
     const hasSession = await this.auth.checkSession();
     
@@ -49,12 +63,66 @@ export class AuthenticationSystem {
   }
 
   /**
+   * Remove one-time tokens from the address bar so they are not kept in history or re-submitted.
+   */
+  clearSecureLinkFromUrl() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("activate");
+    url.searchParams.delete("resetToken");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+  }
+
+  /**
+   * Account activation page reached from an invitation email
+   */
+  async renderActivationPage(token) {
+    this.currentView = "activation";
+    const invitation = await this.auth.inspectInvitation(token);
+    this.main.innerHTML = await renderActivationPage(invitation);
+    setupAuthEventHandlers({
+      onActivateAccount: (password, confirmPassword) => this.handleActivateAccount(token, password, confirmPassword),
+      onBackToLogin: () => { this.clearSecureLinkFromUrl(); this.renderLoginPage(); }
+    });
+  }
+
+  async handleActivateAccount(token, password, confirmPassword) {
+    const error = document.getElementById("activation-error");
+    try {
+      const result = await this.auth.activateAccount(token, password, confirmPassword);
+      this.clearSecureLinkFromUrl();
+      if (result.signedIn && this.auth.isAuthenticated()) {
+        this.showToast("Your account is active. Opening your portal...", false);
+        await this.openWorkspace();
+      } else {
+        this.showToast("Your account is active. Sign in to continue.", false);
+        this.renderLoginPage();
+      }
+    } catch (err) {
+      if (error) error.textContent = err.message;
+      this.showToast(err.message, true);
+    }
+  }
+
+  /**
+   * Password reset page reached from a reset email link
+   */
+  async renderResetPasswordPage(token) {
+    this.currentView = "reset-password";
+    this.main.innerHTML = await renderResetPasswordPage();
+    setupAuthEventHandlers({
+      onResetPassword: (password, confirmPassword) => this.handleResetPassword(token, password, confirmPassword),
+      onBackToLogin: () => { this.clearSecureLinkFromUrl(); this.renderLoginPage(); }
+    });
+  }
+
+  /**
    * Hide prototype-only controls while the sign-in screens are shown
    */
   prepareShell() {
     const roleSelect = document.querySelector("#role");
     const resetButton = document.querySelector("#reset");
     const logoutButton = document.querySelector("#backend-logout");
+    const avatar = document.querySelector("#profile-avatar");
     const navigation = document.querySelector("#nav");
     const dropdownNavigation = document.querySelector("#dropdown-nav");
     const breadcrumb = document.querySelector("#breadcrumb");
@@ -63,6 +131,7 @@ export class AuthenticationSystem {
     if (roleSelect) roleSelect.hidden = true;
     if (resetButton) resetButton.hidden = true;
     if (logoutButton) logoutButton.hidden = true;
+    if (avatar) avatar.hidden = true;
     if (navigation) navigation.innerHTML = "";
     if (dropdownNavigation) dropdownNavigation.innerHTML = "";
     if (breadcrumb) breadcrumb.textContent = "Sign in";
@@ -132,7 +201,6 @@ export class AuthenticationSystem {
     
     setupAuthEventHandlers({
       onRequestPasswordReset: (email) => this.handleRequestPasswordReset(email),
-      onResetPassword: (token, password) => this.handleResetPassword(token, password),
       onBackToLogin: () => this.renderLoginPage()
     });
   }
@@ -145,21 +213,29 @@ export class AuthenticationSystem {
       const result = await this.auth.requestPasswordReset(email);
       this.showToast(result.message || "Reset link sent to your email", false);
       showForgotPasswordStep(2);
+      // Development email testing: the backend returns the link only when real delivery is not configured.
+      const devLink = document.getElementById("forgot-dev-link");
+      if (devLink && result.developmentResetUrl) {
+        devLink.innerHTML = `<div class="notice dev-mail-notice"><strong>Development mode:</strong> email delivery is simulated. <a id="forgot-dev-reset-link" href="${this.escapeHtml(result.developmentResetUrl)}">Open the password reset link</a></div>`;
+      }
     } catch (error) {
       this.showToast(error.message, true);
     }
   }
 
   /**
-   * Handle password reset with token
+   * Handle password reset with the emailed link token
    */
-  async handleResetPassword(token, password) {
+  async handleResetPassword(token, password, confirmPassword) {
+    const error = document.getElementById("reset-error");
     try {
-      await this.auth.resetPassword(token, password);
-      this.showToast("Password reset successfully. Redirecting to login...", false);
-      setTimeout(() => this.renderLoginPage(), 1500);
-    } catch (error) {
-      this.showToast(error.message, true);
+      await this.auth.resetPassword(token, password, confirmPassword);
+      this.clearSecureLinkFromUrl();
+      this.showToast("Password reset successfully. Sign in with your new password.", false);
+      this.renderLoginPage();
+    } catch (err) {
+      if (error) error.textContent = err.message;
+      this.showToast(err.message, true);
     }
   }
 

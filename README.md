@@ -73,9 +73,17 @@ Three pre-configured accounts are available in development mode:
 - Access professional development opportunities
 - Download certificates
 
+#### Account Management (administrators)
+- **Email invitations**: Invite drivers and office employees from the Add Driver / Add Office Employee forms (“Send account invitation” checkbox), from any existing personnel record, or in bulk from Account management
+- **Self-service activation**: Recipients open a single-use activation link (expires after 24 hours by default), create and confirm their own password, and are taken straight to their role's portal. The email address is the sign-in username and the role is fixed server-side by the administrator
+- **Account lifecycle**: Status, invitation date, activation date, and last login for every account, with Resend Invitation, Revoke Invitation, Reset Password, Suspend Account, and Reactivate Account actions
+- **Editable email templates**: Invitation and password reset emails can be customized with dynamic placeholders
+- **Development mailbox**: Until production email delivery is configured, account emails are recorded as “Simulated” in the notification outbox and shown (with their secure links) in Account management
+- **Audit trail**: Every invitation, activation, suspension, reactivation, template change, and password reset is recorded in the append-only audit log
+
 ### Core Features
-- **Branded Login Page**: Delgado Logistics branded authentication interface
-- **Secure Password Reset**: Email-based password recovery workflow
+- **Branded Login Page**: Delgado Logistics branded authentication interface with a Forgot Password link
+- **Secure Password Reset**: Email-based password recovery workflow using single-use, hashed reset links
 - **Multi-Factor Authentication (MFA)**: TOTP-based 2FA enrollment and verification
 - **Role-Based Dashboard Routing**: Automatic routing to appropriate dashboard based on user role
 - **Course Builder**: Create courses with text, PDF, PowerPoint, and MP4 content

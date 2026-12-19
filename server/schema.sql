@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
   office_employee_id TEXT,
   password_hash TEXT,
   cognito_sub TEXT UNIQUE,
-  account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'requires_password_change', 'disabled')),
+  account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'requires_password_change', 'disabled', 'invited', 'suspended')),
   mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE,
   mfa_method TEXT CHECK (mfa_method IN ('totp', 'sms', NULL)),
   last_login_at TIMESTAMPTZ,
@@ -61,6 +61,76 @@ CREATE INDEX IF NOT EXISTS user_sessions_expires_at ON user_sessions(expires_at)
 CREATE INDEX IF NOT EXISTS user_sessions_revoked_at ON user_sessions(revoked_at) WHERE revoked_at IS NULL;
 
 -- Note: Constraints for users table are already defined in CREATE TABLE statement above
+
+-- Invitation-based account provisioning (non-destructive migrations for existing databases)
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_by TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ;
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_account_status_check;
+ALTER TABLE users ADD CONSTRAINT users_account_status_check
+  CHECK (account_status IN ('active', 'requires_password_change', 'disabled', 'invited', 'suspended'));
+
+-- Single-use account activation links. Only a SHA-256 hash of the link token is stored.
+CREATE TABLE IF NOT EXISTS account_invitations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  sent_to TEXT NOT NULL,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  accepted_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ,
+  revoked_by TEXT,
+  outbox_id TEXT
+);
+CREATE INDEX IF NOT EXISTS account_invitations_user_id ON account_invitations(user_id);
+CREATE INDEX IF NOT EXISTS account_invitations_expires_at ON account_invitations(expires_at);
+
+-- Administrator-editable templates for account invitation and password reset emails
+CREATE TABLE IF NOT EXISTS account_email_templates (
+  template_key TEXT PRIMARY KEY CHECK (template_key IN ('invitation', 'password_reset')),
+  name TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  updated_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO account_email_templates (template_key, name, subject, body)
+VALUES (
+  'invitation',
+  'Account invitation',
+  '{{companyName}}: Activate your Training Center account',
+  'Hello {{recipientName}},
+
+You have been invited to the {{companyName}} Training Center as a {{roleName}}.
+
+Use the secure link below to create your password and activate your account. The link can be used once and expires in {{expiresInHours}} hours.
+
+{{activationLink}}
+
+Your sign-in username is your email address: {{recipientEmail}}
+
+If you were not expecting this invitation, you can ignore this message.'
+)
+ON CONFLICT (template_key) DO NOTHING;
+INSERT INTO account_email_templates (template_key, name, subject, body)
+VALUES (
+  'password_reset',
+  'Password reset',
+  '{{companyName}}: Reset your Training Center password',
+  'Hello {{recipientName}},
+
+A password reset was requested for your {{companyName}} Training Center account ({{recipientEmail}}).
+
+Use the secure link below to choose a new password. The link can be used once and expires in {{expiresInMinutes}} minutes.
+
+{{resetLink}}
+
+If you did not request a password reset, you can ignore this message and your password will stay the same.'
+)
+ON CONFLICT (template_key) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS office_employees (
   id TEXT PRIMARY KEY,

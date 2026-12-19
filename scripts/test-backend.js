@@ -79,6 +79,9 @@ process.env.LOCAL_OFFICE_EMAIL = "office@delgado.local";
 process.env.LOCAL_OFFICE_PASSWORD = "local-only-change-me";
 process.env.LOCAL_OFFICE_EMPLOYEE_ID = "OFFICE-LOCAL";
 process.env.LOCAL_STORAGE_PATH = process.env.LOCAL_STORAGE_PATH || join(tmpdir(), "delgado-lms-test-uploads");
+// Many specs sign in from the same address; keep the limiter from interfering with the suite.
+process.env.LOGIN_RATE_LIMIT = process.env.LOGIN_RATE_LIMIT || "500";
+process.env.ACCOUNT_LINK_RATE_LIMIT = process.env.ACCOUNT_LINK_RATE_LIMIT || "500";
 delete process.env.S3_BUCKET;
 
 await import("../server/index.js");

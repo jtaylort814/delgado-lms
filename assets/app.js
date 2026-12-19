@@ -137,7 +137,8 @@ const navigationIcons = {
   "my-tests": "✓",
   "certificate": "🏆",
   "question-bank": "❓",
-  "test-builder": "🔨"
+  "test-builder": "🔨",
+  "accounts": "🔐"
 };
 
 configureBackendUi({ main, dialog, toast });
@@ -202,9 +203,7 @@ function renderRoleOptions() {
   if (backendMode) {
     roleSelect.hidden = true;
     document.querySelector("#backend-logout").hidden = !backendUser;
-    document.querySelector(".avatar").textContent = backendUser
-      ? backendUser.email.split("@")[0].slice(0, 2).toUpperCase()
-      : "DL";
+    renderProfileAvatar(backendUser?.role || null);
     document.querySelector(".workspace").innerHTML = backendUser
       ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
       : '<span class="status-dot"></span> Sign-in required';
@@ -217,6 +216,7 @@ function renderRoleOptions() {
   roleSelect.hidden = false;
   document.querySelector("#backend-logout").hidden = true;
   document.querySelector("#reset").hidden = false;
+  renderProfileAvatar(selectedRole === "admin" ? "admin" : state.officeEmployees?.some((employee) => employee.id === selectedRole) ? "office_employee" : "driver");
   roleSelect.innerHTML = [
     '<option value="admin">Admin demo view</option>',
     ...state.drivers.map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (driver)</option>`),
@@ -225,10 +225,43 @@ function renderRoleOptions() {
   roleSelect.value = selectedRole;
 }
 
+// Role-specific profile icons shown in the circular indicator in the top bar
+const PROFILE_ICONS = {
+  admin: {
+    label: "Administrator",
+    svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 20v-1.2c0-3 2.6-5.3 6.5-5.3 1 0 1.9.1 2.7.4"/><path d="M17.5 11.5l4 1.6v3.2c0 2.6-1.7 4.4-4 5.2-2.3-.8-4-2.6-4-5.2v-3.2z"/><path d="M15.8 16.3l1.3 1.3 2.3-2.4"/></svg>'
+  },
+  driver: {
+    label: "Driver",
+    svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7.5h10.5v8H3z"/><path d="M13.5 10.5h3.6l3.4 3.2v1.8h-7"/><circle cx="7" cy="17" r="1.8"/><circle cx="17" cy="17" r="1.8"/></svg>'
+  },
+  office_employee: {
+    label: "Office Employee",
+    svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="7.5" width="18" height="12" rx="2"/><path d="M9 7.5V5.5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5.5v2"/><path d="M3 12.5h18"/><path d="M11 12.5v2h2v-2"/></svg>'
+  }
+};
+
+function renderProfileAvatar(role) {
+  const avatar = document.querySelector("#profile-avatar");
+  if (!avatar) return;
+  const icon = PROFILE_ICONS[role];
+  if (!icon) {
+    avatar.hidden = true;
+    avatar.innerHTML = "";
+    return;
+  }
+  const label = `${icon.label} account`;
+  avatar.hidden = false;
+  avatar.dataset.role = role;
+  avatar.setAttribute("aria-label", label);
+  avatar.setAttribute("title", label);
+  avatar.innerHTML = icon.svg;
+}
+
 function renderNav() {
   const items = backendMode
     ? backendUser?.role === "admin"
-      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"]]
+      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"]]
       : backendUser?.role === "office_employee"
         ? [["dashboard", "My office training"], ["my-tests", "My tests"]]
         : [["dashboard", "My training"], ["my-tests", "My tests"], ["certificate", "Certificate"]]
@@ -551,12 +584,12 @@ function renderDrivers() {
       <div><h1>Drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
       <button class="btn" data-open="driver-form">Add demo driver</button>
     </div>
-    <div class="table-wrap"><table>
+    <div class="table-wrap drivers-table-wrap"><table class="drivers-table">
       <thead><tr><th>Employee ID</th><th>Name</th><th>Truck/Unit</th><th>Email</th><th>Phone</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
       <tbody>${state.drivers.map((driver) => {
         const assignments = state.assignments.filter((item) => item.driverId === driver.id);
         const completed = assignments.filter((item) => item.status === "Completed").length;
-        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="toolbar"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}">Edit Driver</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}">Delete driver</button></div></td></tr>`;
+        return `<tr><td>${escapeHtml(driver.id)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button>${backendMode ? `<button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
       }).join("")}</tbody>
     </table></div>`;
 }
@@ -567,7 +600,7 @@ function renderOfficeEmployees() {
     <div class="table-wrap office-employees-table-wrap"><table class="office-employees-table"><thead><tr><th>Employee ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Job Title</th><th>Department</th><th>Hire Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.officeEmployees.map((employee) => {
       const assignments = state.assignments.filter((item) => item.officeEmployeeId === employee.id);
       const completed = assignments.filter((item) => item.status === "Completed").length;
-      return `<tr><td>${escapeHtml(employee.employeeId || employee.id)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button><button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`;
+      return `<tr><td>${escapeHtml(employee.employeeId || employee.id)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button>${backendMode ? `<button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`;
     }).join("")}</tbody></table></div>
     <section class="section"><h2>Office training summary</h2><div class="grid cards">${state.officeEmployees.map((employee) => {
       const dashboard = officeEmployeeDashboard(state, employee.id);
@@ -763,6 +796,345 @@ async function renderNotifications() {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Administrator account management (invitation-based provisioning)
+// ---------------------------------------------------------------------------------------------
+const ACCOUNT_STATUS_LABELS = {
+  active: "Active",
+  invited: "Invitation pending",
+  invitation_expired: "Invitation expired",
+  invitation_revoked: "Invitation revoked",
+  password_change_required: "Password change required",
+  suspended: "Suspended"
+};
+let accountDirectory = [];
+
+function invitationCheckbox(existingRecord) {
+  if (!backendMode || existingRecord) return "";
+  return `<div class="field full"><label class="checkbox"><input id="send-account-invitation" name="sendInvitation" type="checkbox"> Send account invitation (the person signs in with the email entered above)</label></div>`;
+}
+
+function driverInvitation(driver) {
+  return {
+    role: "driver",
+    email: driver.email,
+    driverId: driver.employeeId || driver.id,
+    displayName: driver.name,
+    personnel: { employeeId: driver.employeeId || driver.id, name: driver.name, truckNumber: driver.truckNumber || "", email: driver.email, phone: driver.phone || "" }
+  };
+}
+
+function officeInvitation(employee) {
+  return {
+    role: "office_employee",
+    email: employee.email,
+    officeEmployeeId: employee.employeeId || employee.id,
+    displayName: `${employee.firstName || ""} ${employee.lastName || ""}`.trim(),
+    personnel: {
+      employeeId: employee.employeeId || employee.id,
+      firstName: employee.firstName,
+      lastName: employee.lastName,
+      email: employee.email,
+      phone: employee.phone || "",
+      jobTitle: employee.jobTitle || "",
+      department: employee.department || "",
+      hireDate: normalizeHireDate(employee.hireDate) || null
+    }
+  };
+}
+
+function accountRequest(path, body = {}, method = "POST") {
+  return apiRequest(path, { method, body }).catch((error) => {
+    notify(error.message);
+    throw error;
+  });
+}
+
+async function sendPersonnelInvitation(invitation) {
+  if (!invitation.email) {
+    notify("Add an email address before sending an account invitation.");
+    return;
+  }
+  try {
+    const result = await apiRequest("/api/admin/invitations", { method: "POST", body: invitation });
+    showInvitationResult(result);
+    if (view === "accounts") renderAccountManagement();
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+function showInvitationResult(result) {
+  const delivery = result.email?.simulated
+    ? "Email delivery is simulated in this environment; the message is available in the development mailbox."
+    : result.email?.deliveryStatus === "Failed"
+      ? `Email delivery failed: ${result.email.lastError}`
+      : "The invitation email has been sent.";
+  openDialog(result.resent ? "Invitation re-sent" : "Invitation sent", `
+    <div class="notice">${escapeHtml(result.account.email)} has been invited as ${escapeHtml(result.account.roleName)}. The activation link can be used once and expires in ${result.invitation.expiresInHours} hours.</div>
+    <p class="section">${escapeHtml(delivery)}</p>
+    ${result.activationUrl ? `<div class="field full section"><label for="invitation-link">Development activation link</label><input id="invitation-link" class="mailbox-link" readonly value="${escapeHtml(result.activationUrl)}"><div class="actions"><button class="btn secondary small" type="button" data-account-action="copy-link" data-link="${escapeHtml(result.activationUrl)}">Copy link</button></div></div>` : ""}
+    <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`);
+}
+
+function formatDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
+}
+
+function accountStatusDetail(account) {
+  if (account.status === "invited" && account.pendingInvitation) {
+    const hours = Math.max(0, Math.round((new Date(account.pendingInvitation.expiresAt) - Date.now()) / 3_600_000));
+    return `Link expires in ${hours} hour${hours === 1 ? "" : "s"}`;
+  }
+  if (account.status === "suspended") return account.suspendedReason ? `Reason: ${account.suspendedReason}` : "";
+  if (account.status === "invitation_expired") return "Resend to issue a new link";
+  return "";
+}
+
+function accountActionButtons(account) {
+  const self = backendUser?.id === account.id;
+  const buttons = [];
+  if (account.status === "suspended") {
+    buttons.push(["reactivate", "Reactivate account", "btn small"]);
+  } else {
+    if (account.status !== "active" && account.status !== "password_change_required") buttons.push(["resend", "Resend invitation", "btn small"]);
+    if (account.status === "invited") buttons.push(["revoke", "Revoke invitation", "btn secondary small"]);
+    if (account.hasPassword) buttons.push(["reset-password", "Reset password", "btn secondary small"]);
+    if (!self) buttons.push(["suspend", "Suspend account", "btn danger small"]);
+  }
+  return `<div class="account-actions">${buttons.map(([action, label, className]) =>
+    `<button class="${className}" type="button" data-account-action="${action}" data-user-id="${escapeHtml(account.id)}" data-email="${escapeHtml(account.email)}">${label}</button>`).join("")}</div>`;
+}
+
+function renderAccountTable() {
+  const target = document.querySelector("#account-table");
+  if (!target) return;
+  const search = (document.querySelector("#account-search")?.value || "").trim().toLowerCase();
+  const statusFilter = document.querySelector("#account-status-filter")?.value || "all";
+  const rows = accountDirectory.filter((account) => {
+    if (statusFilter !== "all" && account.status !== statusFilter) return false;
+    if (!search) return true;
+    return [account.email, account.displayName, account.personnelId, account.roleName].some((value) => String(value || "").toLowerCase().includes(search));
+  });
+  target.innerHTML = rows.length ? `<div class="table-wrap"><table class="account-table">
+    <thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Invited</th><th>Activated</th><th>Last login</th><th>Actions</th></tr></thead>
+    <tbody>${rows.map((account) => `<tr data-account-row="${escapeHtml(account.email)}">
+      <td><strong>${escapeHtml(account.displayName)}</strong><br><span class="muted">${escapeHtml(account.email)}${account.personnelId ? ` · ${escapeHtml(account.personnelId)}` : ""}</span></td>
+      <td>${escapeHtml(account.roleName)}</td>
+      <td><span class="badge ${escapeHtml(account.status)}">${escapeHtml(ACCOUNT_STATUS_LABELS[account.status] || account.status)}</span>${accountStatusDetail(account) ? `<br><small class="muted">${escapeHtml(accountStatusDetail(account))}</small>` : ""}</td>
+      <td>${escapeHtml(formatDateTime(account.invitedAt))}</td>
+      <td>${escapeHtml(formatDateTime(account.activatedAt))}</td>
+      <td>${escapeHtml(formatDateTime(account.lastLoginAt))}</td>
+      <td>${accountActionButtons(account)}</td>
+    </tr>`).join("")}</tbody></table></div>` : '<div class="card empty">No accounts match these filters.</div>';
+}
+
+function renderAccountSummary() {
+  const target = document.querySelector("#account-summary");
+  if (!target) return;
+  const count = (status) => accountDirectory.filter((account) => account.status === status).length;
+  target.innerHTML = [
+    metric("Active accounts", count("active") + count("password_change_required"), "Can sign in"),
+    metric("Pending invitations", count("invited"), "Awaiting activation"),
+    metric("Expired or revoked", count("invitation_expired") + count("invitation_revoked"), "Need a new invitation"),
+    metric("Suspended", count("suspended"), "Sign-in blocked")
+  ].join("");
+}
+
+function renderInvitablePersonnel(personnel) {
+  const target = document.querySelector("#invitable-list");
+  if (!target) return;
+  target.innerHTML = personnel.length ? `<div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Type</th><th>ID</th><th>Email</th><th>Status</th><th></th></tr></thead>
+    <tbody>${personnel.map((person) => `<tr>
+      <td><strong>${escapeHtml(person.name)}</strong></td>
+      <td>${person.type === "driver" ? "Driver" : "Office Employee"}</td>
+      <td>${escapeHtml(person.employeeId || person.id)}</td>
+      <td>${person.email ? escapeHtml(person.email) : '<span class="muted">No email on record</span>'}</td>
+      <td>${escapeHtml(person.status)}</td>
+      <td><button class="btn small" type="button" data-account-action="invite-person" data-role="${escapeHtml(person.role)}" data-person-id="${escapeHtml(person.id)}" data-email="${escapeHtml(person.email)}" data-name="${escapeHtml(person.name)}" ${person.email && !person.emailInUse ? "" : "disabled"} title="${person.emailInUse ? "This email already belongs to an account" : ""}">Send invitation</button></td>
+    </tr>`).join("")}</tbody></table></div>` : '<div class="card empty">Every personnel record with an email address already has an account.</div>';
+}
+
+function renderAccountMailbox(messages) {
+  const target = document.querySelector("#account-mailbox");
+  if (!target) return;
+  target.innerHTML = messages.length ? `<div class="grid two">${messages.map((message) => `
+    <article class="mailbox-message">
+      <span class="badge ${message.deliveryStatus === "Failed" ? "failed" : message.deliveryStatus === "Sent" ? "completed" : "open"}">${escapeHtml(message.deliveryStatus)}</span>
+      <h3>${escapeHtml(message.subject)}</h3>
+      <div class="muted">To ${escapeHtml(message.recipient)} · ${escapeHtml(message.type === "account_invitation" ? "Account invitation" : "Password reset")} · ${escapeHtml(formatDateTime(message.createdAt))}</div>
+      <pre>${escapeHtml(message.body)}</pre>
+      ${message.link ? `<div class="actions"><a class="btn small" href="${escapeHtml(message.link)}" target="_blank" rel="noopener">Open link</a><button class="btn secondary small" type="button" data-account-action="copy-link" data-link="${escapeHtml(message.link)}">Copy link</button></div>` : ""}
+    </article>`).join("")}</div>` : '<div class="card empty">No account emails have been generated yet.</div>';
+}
+
+async function loadAccountTemplates() {
+  const target = document.querySelector("#account-templates");
+  if (!target) return;
+  try {
+    const { templates } = await apiRequest("/api/admin/account-email-templates");
+    target.innerHTML = `<div class="grid two">${templates.map((template) => `
+      <form class="card account-template-form form-grid" data-template-key="${escapeHtml(template.templateKey)}">
+        <h3 class="field full">${escapeHtml(template.name)}</h3>
+        <div class="field full"><label for="account-template-subject-${escapeHtml(template.templateKey)}">Email subject</label><input id="account-template-subject-${escapeHtml(template.templateKey)}" name="subject" value="${escapeHtml(template.subject)}" required></div>
+        <div class="field full"><label for="account-template-body-${escapeHtml(template.templateKey)}">Message body</label><textarea id="account-template-body-${escapeHtml(template.templateKey)}" name="body" rows="9" required>${escapeHtml(template.body)}</textarea></div>
+        <div class="field full"><label>Dynamic placeholders</label><div class="meta">${template.placeholders.map(escapeHtml).join(" · ")}</div></div>
+        <div class="actions field full"><button class="btn" type="submit">Save ${escapeHtml(template.name.toLowerCase())} template</button><button class="btn secondary" type="button" data-account-action="preview-template" data-template-key="${escapeHtml(template.templateKey)}">Preview</button></div>
+      </form>`).join("")}</div>`;
+  } catch (error) {
+    target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function renderAccountManagement() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Account management</h1><p class="lead">Invite drivers and office employees by email, track activation, and manage authentication accounts. Each recipient's email address is their sign-in username.</p></div>
+      <div class="actions"><button class="btn" type="button" data-account-action="open-bulk-invite">Invite personnel</button></div>
+    </div>
+    <div id="account-summary" class="grid cards"></div>
+    <section class="section">
+      <h2>Authentication accounts</h2>
+      <div class="toolbar section">
+        <input id="account-search" type="search" placeholder="Search by name, email, or ID" aria-label="Search accounts">
+        <select id="account-status-filter" aria-label="Filter by account status"><option value="all">All statuses</option>${Object.entries(ACCOUNT_STATUS_LABELS).map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select>
+      </div>
+      <div id="account-table">Loading accounts…</div>
+    </section>
+    <section class="section"><h2>Personnel without accounts</h2><p class="muted">Driver and office employee records that have not been invited yet. Add an email address to a record to enable its invitation.</p><div id="invitable-list">Loading…</div></section>
+    <section class="section" id="account-mailbox-section" hidden><h2>Development mailbox</h2><p class="muted">Email delivery is simulated until production email delivery is configured. Messages below show exactly what recipients would receive, including their secure links.</p><div id="account-mailbox"></div></section>
+    <section class="section"><h2>Account email templates</h2><div id="account-templates">Loading…</div></section>`;
+  if (!backendMode) return;
+  try {
+    const [accounts, invitable, mailbox] = await Promise.all([
+      apiRequest("/api/admin/accounts"),
+      apiRequest("/api/admin/accounts/invitable"),
+      apiRequest("/api/admin/accounts/mailbox")
+    ]);
+    accountDirectory = accounts.accounts;
+    renderAccountSummary();
+    renderAccountTable();
+    renderInvitablePersonnel(invitable.personnel);
+    const mailboxSection = document.querySelector("#account-mailbox-section");
+    if (mailboxSection) {
+      mailboxSection.hidden = !mailbox.developmentMailbox;
+      if (mailbox.developmentMailbox) renderAccountMailbox(mailbox.messages);
+    }
+    await loadAccountTemplates();
+  } catch (error) {
+    const target = document.querySelector("#account-table");
+    if (target) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function openBulkInvite() {
+  let personnel = [];
+  try {
+    ({ personnel } = await apiRequest("/api/admin/accounts/invitable"));
+  } catch (error) {
+    notify(error.message);
+    return;
+  }
+  const invitable = personnel.filter((person) => person.email && !person.emailInUse);
+  openDialog("Invite personnel", `
+    <form id="bulk-invite-form" class="form-grid">
+      <div class="field full"><label for="bulk-invite-search">Search personnel</label><input id="bulk-invite-search" type="search" placeholder="Name, ID, or email"></div>
+      <div class="field full"><label class="checkbox"><input id="bulk-invite-select-all" type="checkbox"> Select all</label></div>
+      <div class="field full"><label>Personnel without accounts</label>
+        <div id="bulk-invite-list" class="bulk-list">${invitable.length ? invitable.map((person) => `
+          <label class="checkbox bulk-invite-option" data-invite-search="${escapeHtml(`${person.name} ${person.employeeId || person.id} ${person.email}`.toLowerCase())}">
+            <input type="checkbox" name="people" value="${escapeHtml(`${person.role}:${person.id}:${person.email}`)}">
+            ${escapeHtml(person.name)} · ${person.type === "driver" ? "Driver" : "Office Employee"} · ${escapeHtml(person.email)}
+          </label>`).join("") : '<p class="muted">Everyone with an email address already has an account.</p>'}</div>
+      </div>
+      <p class="muted field full">Each person receives a single-use activation link that expires after 24 hours and is asked to create their own password.</p>
+      <div class="actions field full"><button class="btn" type="submit" ${invitable.length ? "" : "disabled"}>Send invitations</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+}
+
+async function submitBulkInvitations(form) {
+  const selected = new FormData(form).getAll("people").map(String);
+  if (!selected.length) {
+    notify("Select at least one person to invite.");
+    return;
+  }
+  const invitations = selected.map((value) => {
+    const [role, id, ...emailParts] = value.split(":");
+    const email = emailParts.join(":");
+    return role === "driver" ? { role, email, driverId: id } : { role, email, officeEmployeeId: id };
+  });
+  if (!window.confirm(`Send account invitations to ${invitations.length} people?`)) return;
+  try {
+    const result = await apiRequest("/api/admin/invitations/bulk", { method: "POST", body: { invitations } });
+    dialog.close();
+    openDialog("Invitation summary", `
+      <div class="grid cards">
+        ${metric("Sent", result.summary.successful, "Invitations emailed")}
+        ${metric("Skipped", result.summary.skipped, "Already have accounts")}
+        ${metric("Failed", result.summary.failed, "Could not be processed")}
+      </div>
+      ${result.skipped.length ? `<section class="section"><h2>Skipped</h2><ul>${result.skipped.map((item) => `<li>${escapeHtml(item.recipient)}: ${escapeHtml(item.reason)}</li>`).join("")}</ul></section>` : ""}
+      ${result.failed.length ? `<section class="section"><h2>Failed</h2><ul>${result.failed.map((item) => `<li>${escapeHtml(item.recipient)}: ${escapeHtml(item.reason)}</li>`).join("")}</ul></section>` : ""}
+      <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`, true);
+    renderAccountManagement();
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+function handleAccountAction(target) {
+  const action = target.dataset.accountAction;
+  const userId = target.dataset.userId;
+  const refresh = (message) => () => { notify(message); renderAccountManagement(); };
+  if (action === "open-bulk-invite") openBulkInvite();
+  if (action === "invite-person") {
+    const role = target.dataset.role;
+    sendPersonnelInvitation(role === "driver"
+      ? { role, email: target.dataset.email, driverId: target.dataset.personId, displayName: target.dataset.name }
+      : { role, email: target.dataset.email, officeEmployeeId: target.dataset.personId, displayName: target.dataset.name });
+  }
+  if (action === "resend") {
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/resend-invitation`).then((result) => { showInvitationResult({ ...result, resent: true }); renderAccountManagement(); });
+  }
+  if (action === "revoke") {
+    if (!window.confirm(`Revoke the pending invitation for ${target.dataset.email}? The activation link will stop working.`)) return;
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/revoke-invitation`).then(refresh("Invitation revoked."));
+  }
+  if (action === "reset-password") {
+    if (!window.confirm(`Email a password reset link to ${target.dataset.email}?`)) return;
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/reset-password`).then((result) => {
+      openDialog("Password reset issued", `
+        <div class="notice">A single-use password reset link was ${result.email.simulated ? "generated for" : "emailed to"} ${escapeHtml(result.email.recipient)}. It expires at ${escapeHtml(formatDateTime(result.expiresAt))}.</div>
+        ${result.resetUrl ? `<div class="field full section"><label for="reset-link">Development reset link</label><input id="reset-link" class="mailbox-link" readonly value="${escapeHtml(result.resetUrl)}"><div class="actions"><button class="btn secondary small" type="button" data-account-action="copy-link" data-link="${escapeHtml(result.resetUrl)}">Copy link</button></div></div>` : ""}
+        <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`);
+      renderAccountManagement();
+    });
+  }
+  if (action === "suspend") {
+    openDialog("Suspend account", `
+      <form id="account-suspend-form" class="form-grid" data-user-id="${escapeHtml(userId)}">
+        <p class="field full">Suspending <strong>${escapeHtml(target.dataset.email)}</strong> blocks sign-in immediately and ends any active session. Training records are preserved.</p>
+        <div class="field full"><label for="account-suspend-reason">Reason</label><input id="account-suspend-reason" name="reason" required placeholder="For example: Left the company"></div>
+        <div class="actions field full"><button class="btn danger" type="submit">Suspend account</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+      </form>`);
+  }
+  if (action === "reactivate") {
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/reactivate`).then(refresh("Account reactivated."));
+  }
+  if (action === "preview-template") {
+    const form = target.closest("form");
+    const data = form ? new FormData(form) : null;
+    accountRequest(`/api/admin/account-email-templates/${encodeURIComponent(target.dataset.templateKey)}/preview`, data ? { subject: data.get("subject"), body: data.get("body") } : {})
+      .then(({ preview }) => openDialog("Email preview", `<div class="notice"><strong>Subject:</strong> ${escapeHtml(preview.subject)}</div><div class="card section"><pre class="mailbox-message">${escapeHtml(preview.body)}</pre></div><div class="actions"><button class="btn" type="button" data-close-dialog>Close</button></div>`));
+  }
+  if (action === "copy-link") {
+    navigator.clipboard?.writeText(target.dataset.link).then(() => notify("Link copied to clipboard.")).catch(() => notify("Copy the link from the field manually."));
+  }
+}
+
 async function renderAuditLog() {
   main.innerHTML = `
     <div class="page-head"><div><h1>Administrative audit log</h1><p class="lead">Search append-only administrative events and export the audit trail.</p></div><button class="btn" id="export-audit-csv">Export CSV</button></div>
@@ -889,7 +1261,8 @@ function render() {
     certificate: renderCertificate,
     "question-bank": renderQuestionBank,
     "test-builder": renderTestBuilder,
-    "my-tests": renderDriverTests
+    "my-tests": renderDriverTests,
+    accounts: renderAccountManagement
   };
   (renderers[view] || renderDashboard)();
 }
@@ -1039,6 +1412,7 @@ function officeEmployeeForm(employee = null) {
       <div class="field"><label for="office-department">Department</label><input id="office-department" name="department" value="${escapeHtml(employee?.department || "")}"></div>
       <div class="field"><label for="office-hire-date">Hire date</label><div class="office-hire-date-control"><input id="office-hire-date" name="hireDate" type="text" inputmode="numeric" maxlength="10" placeholder="MM/DD/YYYY" value="${escapeHtml(formatHireDate(employee?.hireDate))}" pattern="(?:0[1-9]|1[0-2])/(?:0[1-9]|[12][0-9]|3[01])/\\d{4}" required><input id="office-hire-date-picker" type="date" aria-label="Choose hire date" value="${escapeHtml(normalizeHireDate(employee?.hireDate) || "")}"></div></div>
       ${employee ? `<div class="field"><label for="office-status">Employment status</label><select id="office-status" name="status"><option value="Active" ${employee.status === "Active" ? "selected" : ""}>Active</option><option value="Inactive" ${employee.status === "Inactive" ? "selected" : ""}>Inactive</option></select></div>` : ""}
+      ${invitationCheckbox(employee)}
       <div class="office-employee-form-actions actions field full"><button class="btn" type="submit">${employee ? "Save changes" : "Add office employee"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, false, "office-employee");
   if (employee) dialog.querySelector("#office-employee-form").dataset.employeeId = employee.id;
@@ -1055,6 +1429,7 @@ function driverForm(driver = null) {
       <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" inputmode="numeric" placeholder="(XXX) XXX-XXXX" value="${escapeHtml(formatPhone(driver?.phone))}"></div>
       ${driver ? '<div class="field"><label for="driver-status">Status</label><select id="driver-status" name="status"><option value="Active" ' + (driver.status === "Active" ? "selected" : "") + '>Active</option><option value="Inactive" ' + (driver.status === "Inactive" ? "selected" : "") + '>Inactive</option></select></div>' : ""}
       ${driver ? `<div class="field full"><label>Driver contact details</label><div class="toolbar"><span>Email: ${emailLink(driver.email)}</span><span>Phone: ${phoneText(driver.phone)}</span></div></div>` : ""}
+      ${invitationCheckbox(driver)}
       <div class="actions field full"><button class="btn" type="submit">${driver ? "Save Changes" : "Add driver"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
   if (driver) dialog.querySelector("#driver-form").dataset.driverId = driver.id;
@@ -1448,6 +1823,10 @@ async function handleForm(form) {
       } else {
         createDriver(state, data);
         notify("Demo driver added.");
+        if (backendMode && data.sendInvitation) {
+          const created = state.drivers.find((driver) => driver.id === String(data.id || "").trim().toUpperCase()) || state.drivers.at(-1);
+          sendPersonnelInvitation(driverInvitation(created || data));
+        }
       }
     } else if (formId === "office-employee-form") {
       if (form.dataset.employeeId) {
@@ -1456,6 +1835,10 @@ async function handleForm(form) {
       } else {
         createOfficeEmployee(state, data);
         notify("Office employee added.");
+        if (backendMode && data.sendInvitation) {
+          const created = state.officeEmployees.find((employee) => (employee.employeeId || employee.id) === String(data.employeeId || "").trim().toUpperCase()) || state.officeEmployees.at(-1);
+          sendPersonnelInvitation(officeInvitation(created || data));
+        }
       }
     } else if (formId === "assignment-form") {
       if (data.audience === "office") {
@@ -1547,7 +1930,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     setNavigationOpen(!isCompactNavigation());
@@ -1573,6 +1956,15 @@ document.addEventListener("click", (event) => {
     if (target.dataset.open === "assignment-form") assignmentForm();
   }
   if (target?.hasAttribute("data-open-bulk-assignment")) openBulkAssignment();
+  if (target?.hasAttribute("data-invite-driver")) {
+    const driver = driverFor(target.dataset.inviteDriver);
+    if (driver) sendPersonnelInvitation(driverInvitation(driver));
+  }
+  if (target?.hasAttribute("data-invite-office")) {
+    const employee = state.officeEmployees.find((item) => item.id === target.dataset.inviteOffice);
+    if (employee) sendPersonnelInvitation(officeInvitation(employee));
+  }
+  if (target?.hasAttribute("data-account-action")) handleAccountAction(target);
   if (target?.hasAttribute("data-notification-action")) {
     const action = target.dataset.notificationAction;
     const templateId = target.dataset.templateId;
@@ -1787,6 +2179,26 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.id === "account-suspend-form") {
+    event.preventDefault();
+    const form = event.target;
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(form.dataset.userId)}/suspend`, { reason: new FormData(form).get("reason") })
+      .then(() => { dialog.close(); notify("Account suspended."); renderAccountManagement(); });
+    return;
+  }
+  if (event.target.id === "bulk-invite-form") {
+    event.preventDefault();
+    submitBulkInvitations(event.target);
+    return;
+  }
+  if (event.target.matches(".account-template-form")) {
+    event.preventDefault();
+    const form = event.target;
+    const data = new FormData(form);
+    accountRequest(`/api/admin/account-email-templates/${encodeURIComponent(form.dataset.templateKey)}`, { subject: data.get("subject"), body: data.get("body") }, "PUT")
+      .then(() => { notify("Email template saved."); loadAccountTemplates(); });
+    return;
+  }
   if (event.target.id === "notification-template-form") {
     event.preventDefault();
     const form = event.target;
@@ -1890,6 +2302,12 @@ document.addEventListener("submit", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.id === "account-status-filter") renderAccountTable();
+  if (event.target.id === "bulk-invite-select-all") {
+    document.querySelectorAll("#bulk-invite-list .bulk-invite-option:not([hidden]) input[name='people']").forEach((checkbox) => {
+      checkbox.checked = event.target.checked;
+    });
+  }
   if (event.target.id === "bulk-select-all") {
     document.querySelectorAll("#bulk-driver-list input[name='driverIds']").forEach((checkbox) => {
       checkbox.checked = event.target.checked;
@@ -1912,6 +2330,13 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.id === "account-search") renderAccountTable();
+  if (event.target.id === "bulk-invite-search") {
+    const search = event.target.value.trim().toLowerCase();
+    document.querySelectorAll(".bulk-invite-option").forEach((option) => {
+      option.hidden = Boolean(search) && !option.dataset.inviteSearch.includes(search);
+    });
+  }
   if (event.target.id === "bulk-driver-search") {
     const search = event.target.value.trim().toLowerCase();
     document.querySelectorAll(".bulk-driver-option").forEach((option) => {
@@ -2062,9 +2487,11 @@ if (navToggle) {
 if (dropdownNav) {
   dropdownNav.addEventListener("pointerleave", closeDropdownMenu);
   
-  // Keep menu open while hovering over it
+  // Keep menu open while hovering over it (desktop hover mode only; at compact widths the menu is
+  // click-to-toggle and must not reopen while its close transition is still catching pointer events)
   dropdownNav.addEventListener("pointerenter", () => {
-    openDropdownMenu();
+    const hasCoarsePointer = window.matchMedia("(pointer: coarse)").matches;
+    if (!hasCoarsePointer && !isCompactNavigation()) openDropdownMenu();
   });
 }
 

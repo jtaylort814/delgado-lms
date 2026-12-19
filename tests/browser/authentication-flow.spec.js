@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { accounts, expectLoginPage, signIn } from "./helpers.js";
+import { accounts, expectLoginPage, expectShieldFavicon, signIn } from "./helpers.js";
 
 test("frontend displays login page with demo accounts", async ({ page }) => {
   await page.goto("/");
@@ -10,6 +10,8 @@ test("frontend displays login page with demo accounts", async ({ page }) => {
   await expect(page.locator("#role")).toBeHidden();
   await expect(page.locator("#reset")).toBeHidden();
   await expect(page.locator("#backend-logout")).toBeHidden();
+  await expect(page.locator("#profile-avatar")).toBeHidden();
+  await expectShieldFavicon(page);
 });
 
 test("admin login succeeds", async ({ page }) => {

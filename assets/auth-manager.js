@@ -117,7 +117,7 @@ export class AuthManager {
         throw new Error(data.error || "Password reset request failed");
       }
 
-      return { success: true, message: data.message };
+      return { success: true, message: data.message, developmentResetUrl: data.developmentResetUrl || null };
     } catch (error) {
       console.error("Password reset request error:", error);
       throw error;
@@ -127,12 +127,12 @@ export class AuthManager {
   /**
    * Reset password with token
    */
-  async resetPassword(token, password) {
+  async resetPassword(token, password, confirmPassword = password) {
     try {
       const response = await fetch("/api/auth/reset-password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify({ token, password, confirmPassword }),
         credentials: "same-origin"
       });
 
@@ -147,6 +147,35 @@ export class AuthManager {
       console.error("Password reset error:", error);
       throw error;
     }
+  }
+
+  /**
+   * Describe an account invitation from its activation link token
+   */
+  async inspectInvitation(token) {
+    const response = await fetch(`/api/account/activation?token=${encodeURIComponent(token)}`, { credentials: "same-origin" });
+    const data = await response.json().catch(() => ({}));
+    return data.invitation || { valid: false, reason: data.error || "This activation link is not valid." };
+  }
+
+  /**
+   * Activate an invited account by creating its password. The server assigns the role fixed by the
+   * administrator and, in local auth mode, signs the user in.
+   */
+  async activateAccount(token, password, confirmPassword) {
+    const response = await fetch("/api/account/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, password, confirmPassword }),
+      credentials: "same-origin"
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Account activation failed");
+    if (data.signedIn) {
+      await this.checkSession();
+      this.startSessionCheck();
+    }
+    return data;
   }
 
   /**
