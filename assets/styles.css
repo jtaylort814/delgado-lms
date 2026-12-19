@@ -30,9 +30,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .skip { position: absolute; left: 1rem; top: -5rem; z-index: 20; background: white; padding: .75rem 1rem; color: var(--blue-dark); }
 .skip:focus { top: 1rem; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-.shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .24s ease; }
-.shell.sidebar-open { grid-template-columns: 340px minmax(0, 1fr); }
-.sidebar { position: sticky; top: 0; z-index: 1; height: 100vh; min-width: 0; display: flex; flex-direction: column; overflow: hidden; padding: 1rem .7rem; color: #edf5fa; background: var(--navy); border-right: 3px solid var(--gold); font-synthesis: none; }
+/* The collapsed 76px rail is the only space the navigation ever takes in the layout. Expanding the
+   menu widens the sidebar as an overlay above the content, so the main area never shifts or resizes. */
+.shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); min-height: 100vh; }
+.shell.sidebar-open { grid-template-columns: 76px minmax(0, 1fr); }
+.sidebar { position: sticky; top: 0; z-index: 60; width: 76px; height: 100vh; min-width: 0; display: flex; flex-direction: column; overflow: hidden; padding: 1rem .7rem; color: #edf5fa; background: var(--navy); border-right: 3px solid var(--gold); font-synthesis: none; transition: width .24s ease, box-shadow .24s ease; }
+.sidebar.is-open { width: 340px; box-shadow: 16px 0 40px rgba(17, 39, 64, .2); }
 .brand { width: 100%; min-width: 0; display: flex; align-items: center; gap: .75rem; margin: .25rem 0 1.1rem; padding: .35rem; border: 0; border-radius: 8px; color: inherit; background: transparent; text-align: left; cursor: pointer; }
 .brand:hover { background: #1b3a57; }
 .brand-mark { width: 48px; height: 62px; display: grid; flex: 0 0 48px; place-items: center; }
@@ -467,7 +470,7 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
     visibility: hidden;
     transition: transform .22s ease, visibility .22s ease;
   }
-  .sidebar.is-open { transform: translateX(0); visibility: visible; }
+  .sidebar.is-open { width: min(310px, calc(100vw - 56px)); transform: translateX(0); visibility: visible; box-shadow: 16px 0 40px rgba(17, 39, 64, .2); }
   .sidebar .brand { display: none; }
   .nav-toggle { display: inline-flex; flex: 0 0 auto; }
   .nav-scrim {

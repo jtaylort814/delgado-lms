@@ -645,6 +645,66 @@ test("drivers table keeps each driver on one compact row across desktop, tablet,
   }
 });
 
+test("navigation menu overlays the content without shifting the layout", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  const mainRect = () => page.locator("#main").evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height, bodyScrollWidth: document.documentElement.scrollWidth };
+  });
+
+  // Desktop: hovering the brand expands the sidebar over the page; the content never moves.
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const closed = await mainRect();
+  await page.locator("#sidebar-brand-toggle").hover();
+  await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+  await expect(page.locator("#sidebar")).toHaveCSS("width", "340px");
+  expect(await mainRect()).toEqual(closed);
+  const overlay = await page.evaluate(() => {
+    const sidebar = document.querySelector("#sidebar").getBoundingClientRect();
+    const main = document.querySelector("#main").getBoundingClientRect();
+    const probe = document.elementFromPoint(sidebar.right - 20, main.top + 40);
+    return { coversContent: sidebar.right > main.left, topmostIsSidebar: Boolean(probe?.closest("#sidebar")), gridColumns: getComputedStyle(document.querySelector(".shell")).gridTemplateColumns };
+  });
+  expect(overlay.coversContent).toBe(true);
+  expect(overlay.topmostIsSidebar).toBe(true);
+  expect(overlay.gridColumns.startsWith("76px")).toBe(true);
+  // Hover animation and icons are intact.
+  await expect(page.locator("#nav .nav-btn").first()).toBeVisible();
+  await expect(page.locator("#nav .nav-icon").first()).toBeVisible();
+  // Selecting a destination closes the menu and leaves the layout untouched.
+  await page.locator("#nav").getByRole("button", { name: "Reports" }).click();
+  await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+  await expect(page.getByRole("heading", { name: "Reports", exact: true })).toBeVisible();
+  const afterNavigation = await mainRect();
+  // The page content changed, but the content area's position and width did not.
+  expect([afterNavigation.x, afterNavigation.y, afterNavigation.width]).toEqual([closed.x, closed.y, closed.width]);
+  const reportsClosed = afterNavigation;
+  // Keyboard-opened menu closes when clicking outside.
+  await page.locator("#sidebar-brand-toggle").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+  expect(await mainRect()).toEqual(reportsClosed);
+  await page.mouse.click(1000, 600);
+  await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+  expect(await mainRect()).toEqual(reportsClosed);
+
+  // Compact: the tap-to-open drawer and dropdown overlay the page as well.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const compactClosed = await mainRect();
+  await page.locator("#nav-toggle").click();
+  await expect(page.locator("#nav-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#dropdown-nav")).toHaveClass(/is-open/);
+  expect(await mainRect()).toEqual(compactClosed);
+  await page.locator("#dropdown-nav").getByRole("button", { name: "Course library" }).click();
+  await expect(page.locator("#nav-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+  const compactAfterNavigation = await mainRect();
+  expect([compactAfterNavigation.x, compactAfterNavigation.width, compactAfterNavigation.bodyScrollWidth]).toEqual([compactClosed.x, compactClosed.width, compactClosed.bodyScrollWidth]);
+  expect(compactClosed.bodyScrollWidth).toBeLessThanOrEqual(768);
+});
+
 test("responsive layouts work across desktop, tablet, and phone widths", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(() => localStorage.clear());
@@ -693,6 +753,12 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
       await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
       await brand.hover();
       await page.locator("#nav").getByRole("button", { name: "Reports" }).click();
+      // Choosing a destination closes the overlay; re-open it to measure the expanded brand typography.
+      await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+      await page.locator("#main").hover();
+      await brand.hover();
+      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      await expect(page.locator("#sidebar")).toHaveCSS("width", "340px");
     }
 
     const activeBrand = compact ? menu.locator(".brand-copy") : page.locator("#sidebar-brand-toggle .brand-copy");

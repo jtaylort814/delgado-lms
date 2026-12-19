@@ -1933,7 +1933,8 @@ document.addEventListener("click", (event) => {
   const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
-    setNavigationOpen(!isCompactNavigation());
+    // Selecting a destination always closes the overlay menu
+    setNavigationOpen(false);
   }
   if (target?.id === "backend-logout") {
     const user = backendUser;
@@ -2365,6 +2366,12 @@ sidebar.addEventListener("focusout", (event) => {
   if (!isCompactNavigation() && !sidebar.contains(event.relatedTarget) && !sidebar.matches(":hover")) {
     closeDesktopNavigationWhenOutside();
   }
+});
+
+// Clicking anywhere outside the expanded desktop sidebar closes it (hover-leave covers the mouse case)
+document.addEventListener("pointerdown", (event) => {
+  if (isCompactNavigation() || !sidebar.classList.contains("is-open")) return;
+  if (!sidebar.contains(event.target)) setNavigationOpen(false);
 });
 
 document.addEventListener("keydown", (event) => {
