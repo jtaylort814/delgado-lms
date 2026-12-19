@@ -52,6 +52,8 @@ Three pre-configured accounts are available in development mode:
 ### Authenticated Portals
 
 #### Admin Dashboard
+- **Active Users**: Counted from the same Drivers and Office Employees records the management pages list (one person per employee ID; deleted/retired records and inactive personnel excluded; administrator login accounts are not personnel and are never counted). The card notes how many inactive records were left out, and refreshes automatically when personnel records are added, edited, deactivated, or deleted.
+- **Recent Activity**: Audit events shown in an aligned timestamp / activity / people grid; event codes such as `user_logout` read as "User logged out" and people are shown by name or email instead of IDs (the original record reference stays available on each card).
 - **User Management**: Create accounts, assign roles, manage MFA, deactivate/reactivate users
 - **Course Management**: Create, edit, and manage training courses
 - **Assignments**: Assign courses to drivers and office employees
@@ -91,6 +93,16 @@ Three pre-configured accounts are available in development mode:
 - **Progress Tracking**: Resume courses from where you left off
 - **Certificates**: Generate and print completion certificates
 - **CSV Imports**: Import bulk employees and question banks via CSV
+
+#### Course-Specific Question Banks & Assessments (administrators)
+- **One bank per course**: creating a course automatically provisions a dedicated question bank linked by course ID; the course editor has a **Manage question bank** button and the centralized Question bank page includes a course selector for switching between course banks
+- **Assessment settings per course**: number of questions, minimum passing percentage, random selection (new draw per attempt) or a fixed administrator-defined order, question-order and answer-order shuffling, maximum attempts, optional time limit
+- **Server-side generation and grading**: assessments draw only from the course's bank, never include duplicates or questions from other courses, cannot be published without enough active questions, and are saved per attempt so refreshing/resuming never regenerates them; correct answers are never sent before submission
+- **History preserved**: editing or archiving questions never changes completed attempts; legacy banks and tests are migrated into courses non-destructively on startup
+
+#### Single source of course data
+- In authenticated mode the Dashboard statistics, Course library, assignments, and portals all read the server database. Courses that still exist only in a browser's prototype workspace (localStorage/IndexedDB) are detected on the Course library page, which offers a one-click, idempotent **Import browser courses to the server** (a JSON backup of the browser data downloads first). Original course, content, personnel, and assignment IDs, uploaded files, and completion records are preserved; nothing is deleted.
+- Back up the development database any time with `npm run db:backup` (writes `backups/delgado_lms-<timestamp>.sql`).
 
 ### Preserved Features
 - **Existing LMS Layout**: Original sidebar navigation, topbar, and styling

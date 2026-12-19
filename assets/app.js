@@ -31,16 +31,19 @@ import {
   normalizePhone,
   formatPhone,
   normalizeHireDate,
-  formatHireDate
-} from "./model.js?v=20261216";
+  formatHireDate,
+  summarizePersonnel
+} from "./model.js?v=20261219";
 import { clearFiles, deleteFile, getFile, storeFile } from "./storage.js?v=20261216";
 import {
   apiRequest,
   configureBackendUi,
+  focusQuestionBank,
   renderDriverTests,
   renderQuestionBank,
-  renderTestBuilder
-} from "./backend.js?v=20261217";
+  renderTestBuilder,
+  setParticipantRole
+} from "./backend.js?v=20261219";
 import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
 import { AuditLogger } from "./audit-logger.js?v=20261217";
 import {
@@ -294,7 +297,10 @@ function statusBadge(assignment) {
 }
 
 function calculateAdminDashboardStats() {
-  const activeDrivers = state.drivers.filter((driver) => driver.status === "Active").length;
+  // Prototype mode mirrors the server rules: counts come from the same records as the Drivers and Office
+  // Employees pages, one person per employee ID, with inactive personnel excluded from Active Users.
+  const drivers = summarizePersonnel(state.drivers);
+  const officeEmployees = summarizePersonnel(state.officeEmployees || []);
   const activeCourses = state.courses.filter((course) => !course.archived).length;
   const archivedCourses = state.courses.filter((course) => course.archived).length;
   
@@ -304,12 +310,14 @@ function calculateAdminDashboardStats() {
   const completed = state.assignments.filter((item) => item.status === "Completed").length;
   const completionRate = state.assignments.length ? Math.round(completed / state.assignments.length * 100) : 0;
   
-  const officeEmployees = state.officeEmployees?.length || 0;
-  
   return {
-    activeUsers: activeDrivers + officeEmployees,
-    drivers: activeDrivers,
-    officeEmployees: officeEmployees,
+    activeUsers: drivers.active + officeEmployees.active,
+    drivers: drivers.active,
+    officeEmployees: officeEmployees.active,
+    inactiveDrivers: drivers.inactive,
+    inactiveOfficeEmployees: officeEmployees.inactive,
+    totalDrivers: drivers.total,
+    totalOfficeEmployees: officeEmployees.total,
     totalCourses: state.courses.length,
     activeCourses: activeCourses,
     archivedCourses: archivedCourses,
@@ -319,8 +327,92 @@ function calculateAdminDashboardStats() {
   };
 }
 
-function renderAdminDashboardUI() {
-  const stats = calculateAdminDashboardStats();
+// The dashboard re-reads its numbers whenever a personnel record changes (any page, any tab) or the admin
+// returns to the tab, so the Active Users card never lags behind the Drivers / Office Employees pages.
+const PERSONNEL_CHANGED_EVENT = "delgado:personnel-changed";
+const PERSONNEL_SYNC_KEY = "delgado-lms-personnel-changed";
+let dashboardRefreshPending = false;
+
+function notifyPersonnelChanged() {
+  document.dispatchEvent(new CustomEvent(PERSONNEL_CHANGED_EVENT));
+  try { localStorage.setItem(PERSONNEL_SYNC_KEY, String(Date.now())); } catch { /* storage unavailable */ }
+}
+
+function refreshDashboardIfVisible() {
+  const isAdminDashboard = view === "dashboard" && (backendMode ? backendUser?.role === "admin" : selectedRole === "admin");
+  if (!isAdminDashboard || dashboardRefreshPending) return;
+  dashboardRefreshPending = true;
+  queueMicrotask(() => {
+    dashboardRefreshPending = false;
+    if (backendMode) refreshBackendAdminDashboard();
+    else renderAdminDashboardUI();
+  });
+}
+
+document.addEventListener(PERSONNEL_CHANGED_EVENT, refreshDashboardIfVisible);
+window.addEventListener("storage", (event) => { if (event.key === PERSONNEL_SYNC_KEY) refreshDashboardIfVisible(); });
+window.addEventListener("focus", () => { if (backendMode) refreshDashboardIfVisible(); });
+document.addEventListener("visibilitychange", () => { if (backendMode && document.visibilityState === "visible") refreshDashboardIfVisible(); });
+
+// Authenticated mode: statistics and activity come from the server, the same records as the Course library.
+async function renderBackendAdminDashboard() {
+  main.innerHTML = '<div class="card empty">Loading dashboard…</div>';
+  try {
+    const { stats } = await apiRequest("/api/admin/dashboard");
+    if (view !== "dashboard" || !backendMode) return;
+    renderAdminDashboardUI(stats, stats.recentActivity);
+  } catch (error) {
+    main.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+// Re-fetch without blanking the page so the counts update in place.
+async function refreshBackendAdminDashboard() {
+  try {
+    const { stats } = await apiRequest("/api/admin/dashboard");
+    if (view !== "dashboard" || !backendMode) return;
+    renderAdminDashboardUI(stats, stats.recentActivity);
+  } catch {
+    /* keep the current dashboard; the next navigation reloads it */
+  }
+}
+
+function activeUsersDetail(stats) {
+  const inactive = (stats.inactiveDrivers || 0) + (stats.inactiveOfficeEmployees || 0);
+  const summary = `${stats.drivers} driver${stats.drivers === 1 ? "" : "s"}, ${stats.officeEmployees} office staff`;
+  return inactive ? `${summary} · ${inactive} inactive not counted` : summary;
+}
+
+function renderActivityList(activity) {
+  if (!activity.length) return '<p class="text-muted">No activity recorded yet.</p>';
+  return activity.slice(0, 10).map((item) => {
+    const when = new Date(item.at);
+    // Server items arrive with a resolved detail (people, not ids); prototype items carry a plain detail string.
+    const who = item.detail || (item.subject ? `${item.actor || ""} · ${item.subject}` : item.actor || "");
+    const rawRecord = item.affectedRecord || "";
+    return `
+      <article class="activity-item" ${item.action ? `data-action="${escapeHtml(item.action)}"` : ""} ${item.id ? `data-activity-id="${escapeHtml(item.id)}"` : ""}>
+        <time class="activity-time" datetime="${escapeHtml(Number.isNaN(when.getTime()) ? "" : when.toISOString())}">${escapeHtml(Number.isNaN(when.getTime()) ? String(item.at || "") : when.toLocaleString())}</time>
+        <div class="activity-action">${escapeHtml(item.description || describeActivityLabel(item.action))}</div>
+        <div class="activity-detail" ${rawRecord ? `title="${escapeHtml(`Record: ${rawRecord}`)}" data-record="${escapeHtml(rawRecord)}"` : ""}>${escapeHtml(who || "—")}</div>
+      </article>`;
+  }).join("");
+}
+
+// Client-side fallback for prototype activity items that carry only an event code.
+function describeActivityLabel(action) {
+  const raw = String(action || "").trim();
+  if (!raw) return "Activity recorded";
+  const known = { user_login: "User logged in", user_logout: "User logged out", inactivity_timeout: "User logged out after inactivity", inactivity_logout: "User logged out after inactivity" };
+  if (known[raw]) return known[raw];
+  if (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(raw)) {
+    const words = raw.replaceAll("_", " ");
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return raw;
+}
+
+function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity = state.activity) {
   
   // Build HTML directly without awaiting async function
   const html = `
@@ -341,7 +433,7 @@ function renderAdminDashboardUI() {
         <div class="stat-content">
           <h3>Active Users</h3>
           <div class="stat-value">${stats.activeUsers}</div>
-          <p class="stat-detail">${stats.drivers} drivers, ${stats.officeEmployees} office staff</p>
+          <p class="stat-detail">${escapeHtml(activeUsersDetail(stats))}</p>
         </div>
       </div>
 
@@ -419,7 +511,7 @@ function renderAdminDashboardUI() {
   setupDashboardHandlers({
     onAdminUsers: () => setView("drivers"),
     onAdminReports: () => setView("reports"),
-    onCreateCourse: () => courseForm(),
+    onCreateCourse: () => (backendMode ? backendCourseForm() : courseForm()),
     onAssignTraining: () => setView("assignments"),
     onViewReports: () => setView("reports"),
     onManageUsers: () => setView("drivers"),
@@ -429,15 +521,7 @@ function renderAdminDashboardUI() {
   
   // Populate recent activity
   const activityList = document.getElementById("admin-recent-activity");
-  if (activityList && state.activity.length) {
-    activityList.innerHTML = state.activity.slice(0, 10).map((item) => `
-      <div class="activity-item">
-        <div class="activity-time">${new Date(item.at).toLocaleString()}</div>
-        <div class="activity-action">${escapeHtml(item.action)}</div>
-        <div class="activity-detail">${escapeHtml(item.detail)}</div>
-      </div>
-    `).join("");
-  }
+  if (activityList) activityList.innerHTML = renderActivityList(activity || []);
 }
 
 function renderDashboard() {
@@ -448,6 +532,7 @@ function renderDashboard() {
   }
   
   // Use new dashboard UI for admin
+  if (backendMode) return renderBackendAdminDashboard();
   renderAdminDashboardUI();
 }
 
@@ -562,6 +647,7 @@ function renderOfficeEmployeeDashboard() {
 }
 
 function renderCourses() {
+  if (backendMode) return renderBackendCourses();
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Course library</h1><p class="lead">Upload content, organize lessons, configure assessments, and preview before assignment.</p></div>
@@ -578,7 +664,316 @@ function renderCourses() {
       </article>`).join("")}</div>`;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Authenticated Course library: server-managed courses, each with a dedicated question bank and
+// an assessment generated exclusively from that bank.
+// ---------------------------------------------------------------------------------------------
+let backendCourses = [];
+
+function assessmentSummary(course) {
+  const settings = course.assessment;
+  return [
+    `${settings.questionCount} question${settings.questionCount === 1 ? "" : "s"} per assessment`,
+    `${settings.passingScore}% to pass`,
+    `${settings.maxAttempts} attempt${settings.maxAttempts === 1 ? "" : "s"}`,
+    settings.randomSelection ? "random selection" : "fixed question set",
+    settings.randomizeQuestions ? "shuffled order" : "fixed order",
+    settings.timeLimitMinutes ? `${settings.timeLimitMinutes} min limit` : "no time limit"
+  ].join(" · ");
+}
+
+async function renderBackendCourses() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Course library</h1><p class="lead">Each course has its own question bank and assessment settings. Assessments are generated on the server from the course's bank only.</p></div>
+      <div class="actions"><label class="checkbox"><input id="course-show-archived" type="checkbox"> Show archived</label><button class="btn" data-open="course-form">Create course</button></div>
+    </div>
+    <div id="course-import-notice"></div>
+    <div id="backend-course-list" class="grid two"><div class="card empty">Loading courses…</div></div>`;
+  await loadBackendCourses();
+}
+
+// Courses that only exist in this browser's prototype workspace (localStorage / IndexedDB)
+function localCoursesMissingFromServer() {
+  const serverIds = new Set(backendCourses.map((course) => course.id));
+  return state.courses.filter((course) => !serverIds.has(course.id));
+}
+
+function renderImportNotice() {
+  const target = document.querySelector("#course-import-notice");
+  if (!target) return;
+  const pending = localCoursesMissingFromServer();
+  target.innerHTML = pending.length ? `<div class="notice warning section" id="course-import-pending">
+      <strong>${pending.length} course${pending.length === 1 ? "" : "s"} exist only in this browser's prototype workspace</strong> (${pending.map((course) => escapeHtml(course.title)).join(", ")}).
+      Import them so the server becomes the single source for the Course library, dashboard statistics, assignments, and training records. Original IDs, uploaded files, assignments, and completions are kept; nothing is deleted. A JSON backup of the browser data downloads first.
+      <div class="actions"><button class="btn" type="button" data-course-action="import-local">Import browser courses to the server</button></div>
+    </div>` : "";
+}
+
+function downloadJson(fileName, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
+async function importLocalWorkspace() {
+  const payload = {
+    courses: state.courses,
+    drivers: state.drivers,
+    officeEmployees: state.officeEmployees,
+    assignments: state.assignments,
+    attempts: state.attempts
+  };
+  downloadJson(`delgado-lms-browser-backup-${new Date().toISOString().slice(0, 19).replaceAll(":", "-")}.json`, payload);
+  const result = await apiRequest("/api/courses/import", { method: "POST", body: payload });
+  const summary = result.summary;
+  const uploaded = [];
+  const failedUploads = [];
+  for (const pending of summary.content.filesPending) {
+    try {
+      const file = await getFile(pending.fileId);
+      if (!file) { failedUploads.push(`${pending.fileName}: file is no longer in this browser's storage`); continue; }
+      const response = await fetch(`/api/courses/${encodeURIComponent(pending.courseId)}/content/${encodeURIComponent(pending.contentId)}/file`, {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "content-type": file.type || "application/octet-stream", "x-file-name": encodeURIComponent(file.name || pending.fileName || "file") },
+        body: file
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Upload failed (${response.status}).`);
+      uploaded.push(pending.fileName);
+    } catch (error) {
+      failedUploads.push(`${pending.fileName}: ${error.message}`);
+    }
+  }
+  openDialog("Import complete", `
+    <div class="grid cards">
+      ${metric("Courses", summary.courses.imported, `${summary.courses.existing} already on the server`)}
+      ${metric("Questions", summary.questions.imported, `${summary.questions.skipped} already present`)}
+      ${metric("Files", uploaded.length, `${failedUploads.length} could not be uploaded`)}
+      ${metric("Assignments", summary.assignments.imported, `${summary.assignments.existing} already on the server`)}
+    </div>
+    <p class="section muted">Drivers imported: ${summary.drivers.imported} · Office employees imported: ${summary.officeEmployees.imported} · Published: ${summary.published.length}</p>
+    ${summary.warnings.length ? `<section class="section"><h2>Needs attention</h2><ul>${summary.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join("")}</ul></section>` : ""}
+    ${failedUploads.length ? `<section class="section"><h2>Files not uploaded</h2><ul>${failedUploads.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section>` : ""}
+    ${summary.assignments.skipped.length ? `<section class="section"><h2>Assignments skipped</h2><ul>${summary.assignments.skipped.map((item) => `<li>${escapeHtml(item.id)}: ${escapeHtml(item.reason)}</li>`).join("")}</ul></section>` : ""}
+    <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`, true);
+  notifyPersonnelChanged();
+  await loadBackendCourses();
+}
+
+async function loadBackendCourses() {
+  const target = document.querySelector("#backend-course-list");
+  if (!target) return;
+  const includeArchived = document.querySelector("#course-show-archived")?.checked;
+  try {
+    ({ courses: backendCourses } = await apiRequest(`/api/courses${includeArchived ? "?includeArchived=true" : ""}`));
+  } catch (error) {
+    target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+    return;
+  }
+  renderImportNotice();
+  target.innerHTML = backendCourses.length ? backendCourses.map((course) => `
+    <article class="card course-card" data-course-card="${escapeHtml(course.id)}">
+      <span class="tag">${escapeHtml(course.category)}</span>
+      <h2>${escapeHtml(course.title)}</h2>
+      <p>${escapeHtml(course.description || "No description yet.")}</p>
+      ${course.content.length ? `<ul class="course-files">${course.content.map((item) => `<li>${item.hasFile ? `<a href="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file" target="_blank" rel="noopener">${escapeHtml(item.fileName || item.title)}</a>` : escapeHtml(item.title)} <span>${contentLabel(item.type)}</span></li>`).join("")}</ul>` : ""}
+      <div class="course-status-row">
+        <span class="badge ${course.archived ? "expired" : course.published ? "completed" : "open"}">${course.archived ? "Archived" : course.published ? "Published" : "Draft"}</span>
+        <span class="badge ${course.readyToPublish ? "completed" : "overdue"}">${course.activeQuestionCount} active question${course.activeQuestionCount === 1 ? "" : "s"}${course.readyToPublish ? "" : ` · need ${course.assessment.questionCount}`}</span>
+        <span class="muted">${escapeHtml(course.audience)}</span>
+      </div>
+      <div class="meta">${course.durationMinutes} minutes · ${course.content.length} content item${course.content.length === 1 ? "" : "s"} · ${escapeHtml(assessmentSummary(course))}</div>
+      <div class="meta">${course.assignmentCount} assignment${course.assignmentCount === 1 ? "" : "s"} · ${course.completedAssignmentCount} completed · ${course.attemptCount} graded attempt${course.attemptCount === 1 ? "" : "s"}</div>
+      <div class="actions">
+        <button class="btn secondary small" data-course-action="edit" data-course-id="${escapeHtml(course.id)}">Edit course</button>
+        <button class="btn secondary small" data-course-action="manage-bank" data-course-id="${escapeHtml(course.id)}">Manage question bank</button>
+        <button class="btn secondary small" data-course-action="preview" data-course-id="${escapeHtml(course.id)}">Preview assessment</button>
+        ${course.archived
+          ? `<button class="btn small" data-course-action="restore" data-course-id="${escapeHtml(course.id)}">Restore</button>`
+          : course.published
+            ? `<button class="btn secondary small" data-course-action="unpublish" data-course-id="${escapeHtml(course.id)}">Unpublish</button><button class="btn danger small" data-course-action="archive" data-course-id="${escapeHtml(course.id)}">Archive</button>`
+            : `<button class="btn small" data-course-action="publish" data-course-id="${escapeHtml(course.id)}" ${course.readyToPublish ? "" : `disabled title="Add at least ${course.assessment.questionCount} active questions first"`}>Publish</button><button class="btn danger small" data-course-action="archive" data-course-id="${escapeHtml(course.id)}">Archive</button>`}
+      </div>
+    </article>`).join("") : '<div class="card empty">No courses yet. Create a course to provision its question bank and assessment.</div>';
+}
+
+function backendCourseForm(course = null) {
+  const settings = course?.assessment || { questionCount: 10, passingScore: 80, randomSelection: true, randomizeQuestions: true, randomizeAnswers: true, maxAttempts: 3, timeLimitMinutes: null };
+  openDialog(course ? "Edit course" : "Create course", `
+    <form id="backend-course-form" class="form-grid" data-course-id="${escapeHtml(course?.id || "")}">
+      <div class="field full"><label for="course-title">Course title</label><input id="course-title" name="title" value="${escapeHtml(course?.title || "")}" required></div>
+      <div class="field"><label for="course-category">Category</label><input id="course-category" name="category" value="${escapeHtml(course?.category || "General")}"></div>
+      <div class="field"><label for="course-audience">Training audience</label><select id="course-audience" name="audience"><option value="Drivers" ${course?.audience === "Drivers" ? "selected" : ""}>Drivers</option><option value="Office Employees" ${course?.audience === "Office Employees" ? "selected" : ""}>Office Employees</option><option value="Both" ${(course?.audience || "Both") === "Both" ? "selected" : ""}>Both</option></select></div>
+      <div class="field full"><label for="course-description">Description</label><textarea id="course-description" name="description">${escapeHtml(course?.description || "")}</textarea></div>
+      <div class="field full"><label for="course-lesson">Optional introductory text</label><textarea id="course-lesson" name="lesson">${escapeHtml(course?.lesson || "")}</textarea></div>
+      <div class="field"><label for="course-duration">Duration (minutes)</label><input id="course-duration" name="durationMinutes" type="number" min="1" max="10000" value="${course?.durationMinutes ?? 10}" required></div>
+      <div class="field"><label for="course-expiration">Default expiration (days)</label><input id="course-expiration" name="expirationDays" type="number" min="1" max="3650" value="${course?.expirationDays ?? 365}" required></div>
+      <div class="field full"><label class="checkbox"><input name="acknowledgmentRequired" type="checkbox" ${course?.acknowledgmentRequired ? "checked" : ""}> Require acknowledgment</label><label class="checkbox"><input name="requireUploads" type="checkbox" ${course?.requireUploads !== false ? "checked" : ""}> Require uploaded content before assessment</label></div>
+      ${course ? `<div class="field full"><strong>Training content</strong>
+        <ol class="course-edit-list" id="backend-course-content">${course.content.length ? course.content.map((item) => `<li class="course-content-row"><div class="course-content-name"><strong>${escapeHtml(item.fileName || item.title)}</strong><small>${contentLabel(item.type)}${item.size ? ` · ${Math.round(item.size / 1024)} KB` : ""}${item.hasFile ? "" : item.type === "text" ? "" : " · no file uploaded"}</small></div><div class="course-content-actions">${item.hasFile ? `<a class="btn secondary small" href="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn danger small" type="button" data-course-action="remove-content" data-course-id="${escapeHtml(course.id)}" data-content-id="${escapeHtml(item.id)}">Remove</button></div></li>`).join("") : '<li class="muted">No training content yet.</li>'}</ol>
+        <label for="backend-course-files" class="btn secondary small csv-picker">Add training files</label><input id="backend-course-files" class="sr-only" type="file" accept=".ppt,.pptx,.pdf,.mp4" multiple data-course-id="${escapeHtml(course.id)}"><small class="muted">PPTX, PDF, and MP4 files are stored on the server.</small></div>` : ""}
+      <fieldset class="field full assessment-settings">
+        <legend>Assessment settings</legend>
+        <div class="form-grid">
+          <div class="field"><label for="course-question-count">Number of questions to include</label><input id="course-question-count" name="questionCount" type="number" min="1" max="200" value="${settings.questionCount}" required></div>
+          <div class="field"><label for="course-pass">Minimum passing percentage</label><input id="course-pass" name="passingScore" type="number" min="1" max="100" value="${settings.passingScore}" required></div>
+          <div class="field"><label for="course-attempts">Maximum allowed attempts</label><input id="course-attempts" name="maxAttempts" type="number" min="1" max="20" value="${settings.maxAttempts}" required></div>
+          <div class="field"><label for="course-time-limit">Time limit in minutes (optional)</label><input id="course-time-limit" name="timeLimitMinutes" type="number" min="1" max="600" value="${settings.timeLimitMinutes ?? ""}"></div>
+          <div class="field full">
+            <label class="checkbox"><input name="randomSelection" type="checkbox" ${settings.randomSelection ? "checked" : ""}> Randomly select questions from the course question bank for each new attempt</label>
+            <label class="checkbox"><input name="randomizeQuestions" type="checkbox" ${settings.randomizeQuestions ? "checked" : ""}> Randomize question order</label>
+            <label class="checkbox"><input name="randomizeAnswers" type="checkbox" ${settings.randomizeAnswers ? "checked" : ""}> Randomize multiple-choice answer order</label>
+            <small class="muted">When random selection is off, the assessment uses the first questions in the administrator-defined order of the course question bank.</small>
+          </div>
+        </div>
+      </fieldset>
+      ${course ? `<div class="field full"><div class="notice">${course.activeQuestionCount} active question${course.activeQuestionCount === 1 ? "" : "s"} in <strong>${escapeHtml(course.questionBankName || "the course question bank")}</strong>. <button class="btn secondary small" type="button" data-course-action="manage-bank" data-course-id="${escapeHtml(course.id)}">Manage question bank</button></div></div>` : '<div class="field full"><p class="muted">A dedicated question bank and an assessment draft are created automatically for this course.</p></div>'}
+      <div class="actions field full"><button class="btn" type="submit">${course ? "Save course" : "Create course"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`, true);
+}
+
+async function submitBackendCourseForm(form) {
+  const data = new FormData(form);
+  const body = {
+    title: data.get("title"),
+    category: data.get("category"),
+    audience: data.get("audience"),
+    description: data.get("description"),
+    lesson: data.get("lesson"),
+    questionCount: data.get("questionCount"),
+    passingScore: data.get("passingScore"),
+    maxAttempts: data.get("maxAttempts"),
+    timeLimitMinutes: data.get("timeLimitMinutes") || null,
+    durationMinutes: data.get("durationMinutes"),
+    expirationDays: data.get("expirationDays"),
+    acknowledgmentRequired: form.elements.acknowledgmentRequired.checked,
+    requireUploads: form.elements.requireUploads.checked,
+    randomSelection: form.elements.randomSelection.checked,
+    randomizeQuestions: form.elements.randomizeQuestions.checked,
+    randomizeAnswers: form.elements.randomizeAnswers.checked
+  };
+  const courseId = form.dataset.courseId;
+  try {
+    const result = await apiRequest(courseId ? `/api/courses/${encodeURIComponent(courseId)}` : "/api/courses", { method: courseId ? "PATCH" : "POST", body });
+    dialog.close();
+    notify(result.warning ? result.warning : courseId ? "Course saved." : `Course created with its own question bank. Add at least ${result.course.assessment.questionCount} questions, then publish.`);
+    if (view === "courses") await loadBackendCourses();
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+async function handleCourseAction(target) {
+  const action = target.dataset.courseAction;
+  const courseId = target.dataset.courseId;
+  const course = backendCourses.find((item) => item.id === courseId);
+  try {
+    if (action === "import-local") {
+      if (!window.confirm("Import this browser's prototype courses, personnel, assignments, and completions to the server? Nothing is deleted and a JSON backup downloads first.")) return;
+      target.disabled = true;
+      await importLocalWorkspace();
+    }
+    if (action === "remove-content") {
+      if (!window.confirm("Remove this training content item from the course?")) return;
+      const { course: updated } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/content/${encodeURIComponent(target.dataset.contentId)}`, { method: "DELETE" });
+      notify("Training content removed.");
+      backendCourseForm(updated);
+      backendCourses = backendCourses.map((item) => (item.id === updated.id ? updated : item));
+    }
+    if (action === "edit") {
+      const { course: fresh } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
+      backendCourseForm(fresh);
+    }
+    if (action === "manage-bank") {
+      const { course: fresh } = course ? { course } : await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
+      if (dialog.open) dialog.close();
+      focusQuestionBank(fresh.questionBankId);
+      setView("question-bank");
+    }
+    if (action === "preview") {
+      const { test, questions } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/preview`, { method: "POST" });
+      openDialog(`Preview: ${test.title}`, `<div class="notice">Admin-only preview of one generated assessment · Correct answers are never shown to participants.</div>
+        ${questions.map((question, index) => `<fieldset class="quiz-question admin-preview-question"><legend>${index + 1}. ${escapeHtml(question.prompt)}</legend>
+          ${question.options.map((option, optionIndex) => `<div class="option ${optionIndex === question.correctAnswer ? "correct-preview-answer" : ""}">${escapeHtml(option)}${optionIndex === question.correctAnswer ? " · Correct answer" : ""}</div>`).join("")}
+        </fieldset>`).join("")}
+        <div class="actions"><button class="btn secondary" type="button" data-close-dialog>Close preview</button></div>`, true);
+    }
+    if (action === "publish") {
+      const { course: published } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/publish`, { method: "POST" });
+      notify(`"${published.title}" assessment is published.`);
+      await loadBackendCourses();
+    }
+    if (action === "unpublish") {
+      await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/unpublish`, { method: "POST" });
+      notify("Assessment unpublished.");
+      await loadBackendCourses();
+    }
+    if (action === "archive" || action === "restore") {
+      if (action === "archive" && !window.confirm("Archive this course? Its assessment is unpublished; training records and attempts are kept.")) return;
+      await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/archive`, { method: "POST", body: { archived: action === "archive" } });
+      notify(action === "archive" ? "Course archived." : "Course restored.");
+      await loadBackendCourses();
+    }
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+// Authenticated mode: personnel pages use the server records (the same source as the dashboard counts).
+let backendDrivers = [];
+let backendOfficeEmployees = [];
+
+async function renderBackendDrivers() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Drivers</h1><p class="lead">Driver records are managed on the server and shared with assignments, invitations, and dashboard statistics.</p></div>
+      <button class="btn" data-open="driver-form">Add demo driver</button>
+    </div>
+    <div class="table-wrap drivers-table-wrap"><table class="drivers-table">
+      <thead><tr><th>Employee ID</th><th>Name</th><th>Truck/Unit</th><th>Email</th><th>Phone</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
+      <tbody id="backend-driver-rows"><tr><td colspan="9" class="muted">Loading drivers…</td></tr></tbody>
+    </table></div>`;
+  try {
+    const [driverResponse, assignmentResponse] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/training-assignments")]);
+    backendDrivers = driverResponse.drivers;
+    const rows = document.querySelector("#backend-driver-rows");
+    if (!rows) return;
+    rows.innerHTML = backendDrivers.length ? backendDrivers.map((driver) => {
+      const assignments = assignmentResponse.assignments.filter((item) => item.driver_id === driver.id);
+      const completed = assignments.filter((item) => item.status === "Completed").length;
+      return `<tr data-driver-row="${escapeHtml(driver.employeeId)}"><td>${escapeHtml(driver.employeeId)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button><button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
+    }).join("") : '<tr><td colspan="9" class="muted">No drivers on record. Add a driver to get started.</td></tr>';
+  } catch (error) {
+    const rows = document.querySelector("#backend-driver-rows");
+    if (rows) rows.innerHTML = `<tr><td colspan="9"><div class="notice error">${escapeHtml(error.message)}</div></td></tr>`;
+  }
+}
+
+async function renderBackendOfficeEmployees() {
+  main.innerHTML = `
+    <div class="page-head"><div><h1>Office Employees</h1><p class="lead">Office employee records are managed on the server and shared with assignments, invitations, and dashboard statistics.</p></div><button class="btn" data-open="office-employee-form">Add office employee</button></div>
+    <div class="table-wrap office-employees-table-wrap"><table class="office-employees-table"><thead><tr><th>Employee ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Job Title</th><th>Department</th><th>Hire Date</th><th>Status</th><th>Actions</th></tr></thead><tbody id="backend-office-rows"><tr><td colspan="9" class="muted">Loading office employees…</td></tr></tbody></table></div>`;
+  try {
+    ({ employees: backendOfficeEmployees } = await apiRequest("/api/office-employees"));
+    const rows = document.querySelector("#backend-office-rows");
+    if (!rows) return;
+    rows.innerHTML = backendOfficeEmployees.length ? backendOfficeEmployees.map((employee) => `<tr data-office-row="${escapeHtml(employee.employeeId)}"><td>${escapeHtml(employee.employeeId)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button><button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`).join("")
+      : '<tr><td colspan="9" class="muted">No office employees on record.</td></tr>';
+  } catch (error) {
+    const rows = document.querySelector("#backend-office-rows");
+    if (rows) rows.innerHTML = `<tr><td colspan="9"><div class="notice error">${escapeHtml(error.message)}</div></td></tr>`;
+  }
+}
+
 function renderDrivers() {
+  if (backendMode) return renderBackendDrivers();
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
@@ -595,6 +990,7 @@ function renderDrivers() {
 }
 
 function renderOfficeEmployees() {
+  if (backendMode) return renderBackendOfficeEmployees();
   main.innerHTML = `
     <div class="page-head"><div><h1>Office Employees</h1><p class="lead">Manage office employee records and training eligibility.</p></div><button class="btn" data-open="office-employee-form">Add office employee</button></div>
     <div class="table-wrap office-employees-table-wrap"><table class="office-employees-table"><thead><tr><th>Employee ID</th><th>Name</th><th>Email</th><th>Phone</th><th>Job Title</th><th>Department</th><th>Hire Date</th><th>Status</th><th>Actions</th></tr></thead><tbody>${state.officeEmployees.map((employee) => {
@@ -1214,6 +1610,9 @@ function render() {
     nav.innerHTML = "";
     if (dropdownNav) dropdownNav.innerHTML = "";
     breadcrumb.textContent = "Sign in";
+    // Drop any dialog content (e.g. an administrator's assessment preview) once the session ends.
+    if (dialog.open) dialog.close();
+    dialog.innerHTML = "";
     destroySessionManager();
     if (onAuthenticationRequired) {
       onAuthenticationRequired();
@@ -1240,6 +1639,7 @@ function render() {
     return;
   }
   if (backendMode && backendUser) {
+    setParticipantRole(backendUser.role);
     selectedRole = backendUser.role === "admin" ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
     // Initialize session manager for authenticated users
     if (!getSessionManager()) {
@@ -1816,7 +2216,30 @@ async function handleForm(form) {
         });
       }
       return;
+    } else if (formId === "driver-form" && backendMode) {
+      const payload = { name: data.name, employeeId: data.id, truckNumber: data.truckNumber, email: data.email, phone: data.phone, ...(data.status ? { status: data.status } : {}) };
+      const saved = form.dataset.driverId
+        ? await apiRequest(`/api/drivers/${encodeURIComponent(form.dataset.driverId)}`, { method: "PATCH", body: payload })
+        : await apiRequest("/api/drivers", { method: "POST", body: payload });
+      notify(form.dataset.driverId ? "Driver changes saved." : "Driver added.");
+      if (!form.dataset.driverId && data.sendInvitation) sendPersonnelInvitation(driverInvitation(saved.driver));
+      dialog.close();
+      render();
+      notifyPersonnelChanged();
+      return;
+    } else if (formId === "office-employee-form" && backendMode) {
+      const payload = { employeeId: data.employeeId, firstName: data.firstName, lastName: data.lastName, email: data.email, phone: data.phone, jobTitle: data.jobTitle, department: data.department, hireDate: data.hireDate, ...(data.status ? { status: data.status } : {}) };
+      const saved = form.dataset.employeeId
+        ? await apiRequest(`/api/office-employees/${encodeURIComponent(form.dataset.employeeId)}`, { method: "PATCH", body: payload })
+        : await apiRequest("/api/office-employees", { method: "POST", body: payload });
+      notify(form.dataset.employeeId ? "Office employee changes saved." : "Office employee added.");
+      if (!form.dataset.employeeId && data.sendInvitation) sendPersonnelInvitation(officeInvitation(saved.employee));
+      dialog.close();
+      render();
+      notifyPersonnelChanged();
+      return;
     } else if (formId === "driver-form") {
+      notifyPersonnelChanged();
       if (form.dataset.driverId) {
         updateDriver(state, form.dataset.driverId, data);
         notify("Driver changes saved.");
@@ -1829,6 +2252,7 @@ async function handleForm(form) {
         }
       }
     } else if (formId === "office-employee-form") {
+      notifyPersonnelChanged();
       if (form.dataset.employeeId) {
         updateOfficeEmployee(state, form.dataset.employeeId, data);
         notify("Office employee changes saved.");
@@ -1930,7 +2354,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(false);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     // Selecting a destination always closes the overlay menu
@@ -1939,33 +2363,34 @@ document.addEventListener("click", (event) => {
   if (target?.id === "backend-logout") {
     const user = backendUser;
     destroySessionManager();
-    apiRequest("/api/auth/logout", { method: "POST" }).then(() => {
-      if (user) {
-        AuditLogger.logLogout(user.id, user.role);
-      }
-      backendUser = null;
-      view = "dashboard";
-      render();
-    }).catch((error) => {
-      notify(`Could not sign out: ${error.message}`);
-    });
+    // Record the audit event while the session is still valid, then end the session.
+    (user ? AuditLogger.logLogout(user.id, user.role) : Promise.resolve())
+      .then(() => apiRequest("/api/auth/logout", { method: "POST" }))
+      .then(() => {
+        backendUser = null;
+        view = "dashboard";
+        render();
+      }).catch((error) => {
+        notify(`Could not sign out: ${error.message}`);
+      });
   }
   if (target?.hasAttribute("data-open")) {
-    if (target.dataset.open === "course-form") courseForm();
+    if (target.dataset.open === "course-form") (backendMode ? backendCourseForm() : courseForm());
     if (target.dataset.open === "driver-form") driverForm();
     if (target.dataset.open === "office-employee-form") officeEmployeeForm();
     if (target.dataset.open === "assignment-form") assignmentForm();
   }
   if (target?.hasAttribute("data-open-bulk-assignment")) openBulkAssignment();
   if (target?.hasAttribute("data-invite-driver")) {
-    const driver = driverFor(target.dataset.inviteDriver);
+    const driver = backendDrivers.find((item) => item.id === target.dataset.inviteDriver) || driverFor(target.dataset.inviteDriver);
     if (driver) sendPersonnelInvitation(driverInvitation(driver));
   }
   if (target?.hasAttribute("data-invite-office")) {
-    const employee = state.officeEmployees.find((item) => item.id === target.dataset.inviteOffice);
+    const employee = backendOfficeEmployees.find((item) => item.id === target.dataset.inviteOffice) || state.officeEmployees.find((item) => item.id === target.dataset.inviteOffice);
     if (employee) sendPersonnelInvitation(officeInvitation(employee));
   }
   if (target?.hasAttribute("data-account-action")) handleAccountAction(target);
+  if (target?.hasAttribute("data-course-action")) handleCourseAction(target);
   if (target?.hasAttribute("data-notification-action")) {
     const action = target.dataset.notificationAction;
     const templateId = target.dataset.templateId;
@@ -2023,14 +2448,22 @@ document.addEventListener("click", (event) => {
   if (target?.hasAttribute("data-preview")) previewCourse(target.dataset.preview);
   if (target?.hasAttribute("data-edit-course")) courseForm(courseFor(target.dataset.editCourse));
   if (target?.hasAttribute("data-edit-driver")) {
-    const driver = state.drivers.find((item) => item.id === target.dataset.editDriver);
+    const driver = (backendMode ? backendDrivers : state.drivers).find((item) => item.id === target.dataset.editDriver);
     if (driver) driverForm(driver);
   }
   if (target?.hasAttribute("data-edit-office")) {
-    const employee = state.officeEmployees.find((item) => item.id === target.dataset.editOffice);
+    const employee = (backendMode ? backendOfficeEmployees : state.officeEmployees).find((item) => item.id === target.dataset.editOffice);
     if (employee) officeEmployeeForm(employee);
   }
-  if (target?.hasAttribute("data-toggle-office")) {
+  if (target?.hasAttribute("data-toggle-office") && backendMode) {
+    const employee = backendOfficeEmployees.find((item) => item.id === target.dataset.toggleOffice);
+    if (employee) {
+      const status = employee.status === "Active" ? "Inactive" : "Active";
+      apiRequest(`/api/office-employees/${encodeURIComponent(employee.id)}`, { method: "PATCH", body: { status } })
+        .then(() => { notify(status === "Active" ? "Office employee activated." : "Office employee deactivated."); renderBackendOfficeEmployees(); notifyPersonnelChanged(); })
+        .catch((error) => notify(error.message));
+    }
+  } else if (target?.hasAttribute("data-toggle-office")) {
     const employee = state.officeEmployees.find((item) => item.id === target.dataset.toggleOffice);
     if (employee) {
       if (employee.status === "Active") deactivateOfficeEmployee(state, employee.id);
@@ -2038,9 +2471,18 @@ document.addEventListener("click", (event) => {
       persist();
       notify(employee.status === "Active" ? "Office employee activated." : "Office employee deactivated.");
       render();
+      notifyPersonnelChanged();
     }
   }
-  if (target?.hasAttribute("data-delete-office")) {
+  if (target?.hasAttribute("data-delete-office") && backendMode) {
+    const employee = backendOfficeEmployees.find((item) => item.id === target.dataset.deleteOffice);
+    if (employee && window.confirm(`Delete ${employee.firstName} ${employee.lastName}? Training history will be preserved and the employee will be deactivated if required.`)) {
+      apiRequest(`/api/office-employees/${encodeURIComponent(employee.id)}`, { method: "DELETE" })
+        .then(() => notify("Office employee deleted."))
+        .catch((error) => notify(error.message))
+        .finally(() => { renderBackendOfficeEmployees(); notifyPersonnelChanged(); });
+    }
+  } else if (target?.hasAttribute("data-delete-office")) {
     const employee = state.officeEmployees.find((item) => item.id === target.dataset.deleteOffice);
     if (employee && window.confirm(`Delete ${employee.firstName} ${employee.lastName}? Training history will be preserved and the employee will be deactivated if required.`)) {
       try {
@@ -2051,6 +2493,7 @@ document.addEventListener("click", (event) => {
       }
       persist();
       render();
+      notifyPersonnelChanged();
     }
   }
   if (target?.hasAttribute("data-start")) openTraining(target.dataset.start);
@@ -2076,13 +2519,22 @@ document.addEventListener("click", (event) => {
     render();
   }
   if (target?.hasAttribute("data-complete-content")) markContentComplete(target.dataset.completeContent);
-  if (target?.hasAttribute("data-delete-driver")) {
+  if (target?.hasAttribute("data-delete-driver") && backendMode) {
+    const driver = backendDrivers.find((item) => item.id === target.dataset.deleteDriver);
+    if (driver && window.confirm(`Delete ${driver.name} (${driver.employeeId})? Training history and accounts are preserved; the record is deactivated instead when they exist.`)) {
+      apiRequest(`/api/drivers/${encodeURIComponent(driver.id)}`, { method: "DELETE" })
+        .then(() => notify("Driver deleted."))
+        .catch((error) => notify(error.message))
+        .finally(() => { renderBackendDrivers(); notifyPersonnelChanged(); });
+    }
+  } else if (target?.hasAttribute("data-delete-driver")) {
     const driver = state.drivers.find((item) => item.id === target.dataset.deleteDriver);
     if (driver && window.confirm(`Delete ${driver.name} (${driver.id}) and all of their assigned training history?`)) {
       deleteDriver(state, driver.id);
       persist();
       render();
       notify("Driver deleted.");
+      notifyPersonnelChanged();
     }
   }
   if (target?.hasAttribute("data-delete-course")) {
@@ -2180,6 +2632,11 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.id === "backend-course-form") {
+    event.preventDefault();
+    submitBackendCourseForm(event.target);
+    return;
+  }
   if (event.target.id === "account-suspend-form") {
     event.preventDefault();
     const form = event.target;
@@ -2302,8 +2759,34 @@ document.addEventListener("submit", (event) => {
   }
 });
 
+async function uploadBackendCourseFiles(input) {
+  const courseId = input.dataset.courseId;
+  const files = [...input.files];
+  input.value = "";
+  let course = null;
+  for (const file of files) {
+    try {
+      const { contentId } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/content`, { method: "POST", body: { title: file.name, fileName: file.name, mimeType: file.type, size: file.size } });
+      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/content/${encodeURIComponent(contentId)}/file`, {
+        method: "PUT", credentials: "same-origin", headers: { "content-type": file.type || "application/octet-stream", "x-file-name": encodeURIComponent(file.name) }, body: file
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Upload failed (${response.status}).`);
+      ({ course } = await response.json());
+    } catch (error) {
+      notify(`${file.name}: ${error.message}`);
+    }
+  }
+  if (course) {
+    notify(`${files.length} file${files.length === 1 ? "" : "s"} uploaded.`);
+    backendCourses = backendCourses.map((item) => (item.id === course.id ? course : item));
+    backendCourseForm(course);
+  }
+}
+
 document.addEventListener("change", (event) => {
+  if (event.target.id === "backend-course-files" && event.target.files?.length) uploadBackendCourseFiles(event.target);
   if (event.target.id === "account-status-filter") renderAccountTable();
+  if (event.target.id === "course-show-archived") loadBackendCourses();
   if (event.target.id === "bulk-invite-select-all") {
     document.querySelectorAll("#bulk-invite-list .bulk-invite-option:not([hidden]) input[name='people']").forEach((checkbox) => {
       checkbox.checked = event.target.checked;

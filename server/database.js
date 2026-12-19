@@ -3,6 +3,7 @@ import { randomUUID, scrypt as callbackScrypt, timingSafeEqual } from "node:cryp
 import { promisify } from "node:util";
 import pg from "pg";
 import { config } from "./config.js";
+import { migrateLegacyCourses } from "./courses.js";
 
 const { Pool } = pg;
 const scrypt = promisify(callbackScrypt);
@@ -35,6 +36,7 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
   const schema = await readFile(new URL("./schema.sql", import.meta.url), "utf8");
   if (typeof db.exec === "function") await db.exec(schema);
   else await db.query(schema);
+  await migrateLegacyCourses(db);
   if (authMode !== "local") return;
   const users = [
     { email: config.localAdminEmail, role: "admin", driverId: null, password: config.localAdminPassword },

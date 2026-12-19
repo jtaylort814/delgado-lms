@@ -37,6 +37,23 @@ export function formatHireDate(value) {
   return `${month}/${day}/${year}`;
 }
 
+// Personnel counting shared by the prototype dashboard and the server dashboard so both agree with the
+// Drivers and Office Employees directories: one person per employee ID (case-insensitive), deleted and
+// retired records excluded, and only "Active" personnel counted as active. Administrator accounts are
+// not personnel records and are never passed in.
+export function summarizePersonnel(records = []) {
+  const seen = new Set();
+  let active = 0;
+  for (const record of records) {
+    if (!record || record.deletedAt) continue;
+    const key = String(record.employeeId || record.id || "").trim().toUpperCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (record.status === "Active") active += 1;
+  }
+  return { total: seen.size, active, inactive: seen.size - active };
+}
+
 const DAY = 86_400_000;
 
 function isoDate(date) {

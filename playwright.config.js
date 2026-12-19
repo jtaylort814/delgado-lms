@@ -19,7 +19,7 @@ export default defineConfig({
   projects: [
     {
       name: "authenticated",
-      testMatch: ["authentication-flow.spec.js", "all-roles-login.spec.js", "backend.spec.js", "account-invitations.spec.js"],
+      testMatch: ["authentication-flow.spec.js", "all-roles-login.spec.js", "backend.spec.js", "account-invitations.spec.js", "course-assessments.spec.js", "course-sync.spec.js", "dashboard.spec.js"],
       use: { baseURL: BACKEND_URL }
     },
     {

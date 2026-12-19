@@ -27,6 +27,7 @@ import {
   listTestAttempts,
   listTests,
   publishTest,
+  reorderQuestions,
   saveTest,
   startTestAttempt,
   submitTestAttempt,
@@ -44,6 +45,23 @@ import {
   generateTemporaryPassword
 } from "./account-management.js";
 import { hasPermission, checkPermission, ROLES } from "./permissions.js";
+import { listDrivers, listOfficeEmployees, mapDriver, mapOfficeEmployee, normalizePhone } from "./personnel.js";
+import {
+  addCourseContent,
+  archiveCourse,
+  createCourse,
+  dashboardStatistics,
+  getCourse,
+  importPrototypeWorkspace,
+  listCourses,
+  previewCourseAssessment,
+  publishCourse,
+  readCourseContentFile,
+  removeCourseContent,
+  storeCourseContentFile,
+  unpublishCourse,
+  updateCourse
+} from "./courses.js";
 import {
   acceptInvitation,
   bulkInvite,
@@ -68,6 +86,8 @@ import {
   INVITATION_EXPIRY_HOURS
 } from "./accounts.js";
 
+// Bump when routes change so a stale backend process is easy to spot from /api/health.
+export const API_VERSION = "2026-12-19.4";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -156,10 +176,6 @@ function mapUser(user) {
   return { id: user.id, email: user.email, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id };
 }
 
-function normalizePhone(value) {
-  return String(value || "").replace(/\D/g, "");
-}
-
 function formatPhone(value) {
   const digits = normalizePhone(value).slice(0, 10);
   if (digits.length !== 10) return String(value || "");
@@ -201,18 +217,6 @@ function validateDriver(input) {
   return { name, employeeId, truckNumber, email, phone, status };
 }
 
-function mapDriver(driver) {
-  return {
-    id: driver.id,
-    employeeId: driver.employee_id,
-    name: driver.name,
-    truckNumber: driver.truck_number,
-    email: driver.email,
-    phone: normalizePhone(driver.phone),
-    status: driver.status
-  };
-}
-
 function validateOfficeEmployee(input) {
   const employeeId = String(input.employeeId ?? input.id ?? "").trim().toUpperCase();
   const firstName = String(input.firstName ?? "").trim();
@@ -231,25 +235,6 @@ function validateOfficeEmployee(input) {
   const normalizedHireDate = normalizeHireDate(hireDate);
   if (hireDate && !normalizedHireDate) throw Object.assign(new Error("Enter a valid hire date."), { status: 400 });
   return { employeeId, firstName, lastName, email, phone, jobTitle, department, hireDate: normalizedHireDate || null, status };
-}
-
-function mapOfficeEmployee(employee) {
-  return {
-    id: employee.id,
-    employeeId: employee.employee_id,
-    firstName: employee.first_name,
-    lastName: employee.last_name,
-    email: employee.email,
-    phone: normalizePhone(employee.phone),
-    jobTitle: employee.job_title,
-    department: employee.department,
-    hireDate: employee.hire_date
-      ? (typeof employee.hire_date?.toISOString === "function"
-        ? employee.hire_date.toISOString().slice(0, 10)
-        : String(employee.hire_date).slice(0, 10))
-      : "",
-    status: employee.employment_status
-  };
 }
 
 async function recordAudit(db, user, action, affectedRecord, previousValues = null, updatedValues = null) {
@@ -368,11 +353,6 @@ async function queueNotification(db, user, input) {
   return key;
 }
 
-async function listDrivers(db) {
-  const result = await db.query("SELECT * FROM drivers ORDER BY name, employee_id");
-  return result.rows.map(mapDriver);
-}
-
 async function createDriverRecord(db, input, user = null) {
   const driver = validateDriver(input);
   const id = randomUUID();
@@ -421,9 +401,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   });
   app.use(express.json({ limit: "4mb" }));
 
+  const startedAt = new Date().toISOString();
   app.get("/api/health", (req, res) => {
     res.json({
       ok: true,
+      startedAt,
+      apiVersion: API_VERSION,
       authMode: config.authMode,
       objectStorage: objectStore?.provider || "local",
       emailProvider: config.emailDeliveryEnabled && config.sesFromEmail ? "ses" : "simulated",
@@ -817,15 +800,33 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.status(201).json({ driver: await createDriverRecord(db, req.body || {}, req.user) });
   }));
 
+  app.delete("/api/drivers/:driverId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const existing = await db.query("SELECT * FROM drivers WHERE (id=$1 OR employee_id=$1) AND deleted_at IS NULL", [req.params.driverId]);
+    if (!existing.rows[0]) throw Object.assign(new Error("Driver not found."), { status: 404 });
+    const driver = existing.rows[0];
+    const history = await db.query(
+      `SELECT (SELECT count(*)::int FROM training_assignments WHERE driver_id=$1) AS assignments,
+              (SELECT count(*)::int FROM users WHERE driver_id=$1) AS accounts`,
+      [driver.id]
+    );
+    if (history.rows[0].assignments > 0 || history.rows[0].accounts > 0) {
+      // Preserve training history and the authentication account: retire the record instead of deleting it.
+      await db.query("UPDATE drivers SET status='Inactive', deleted_at=now(), updated_at=now() WHERE id=$1", [driver.id]);
+      await recordAudit(db, req.user, "Driver removal prevented; record preserved", driver.id, mapDriver(driver), { status: "Inactive", deletedAt: "Preserved for historical records" });
+      return res.status(409).json({ error: "Training history or an account exists for this driver. The record was deactivated and retained.", driver: mapDriver({ ...driver, status: "Inactive" }) });
+    }
+    await db.query("DELETE FROM drivers WHERE id=$1", [driver.id]);
+    await recordAudit(db, req.user, "Driver deleted", driver.id, mapDriver(driver), null);
+    res.status(204).end();
+  }));
+
   app.patch("/api/drivers/:driverId", requireRole("admin"), asyncRoute(async (req, res) => {
     res.json({ driver: await updateDriverRecord(db, req.params.driverId, req.body || {}, req.user) });
   }));
 
   app.get("/api/office-employees", requireRole("admin"), asyncRoute(async (req, res) => {
-    const result = await db.query(
-      "SELECT * FROM office_employees WHERE deleted_at IS NULL ORDER BY last_name, first_name, employee_id"
-    );
-    res.json({ employees: result.rows.map(mapOfficeEmployee), officeEmployees: result.rows.map(mapOfficeEmployee) });
+    const employees = await listOfficeEmployees(db);
+    res.json({ employees, officeEmployees: employees });
   }));
 
   app.post("/api/office-employees", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -1318,6 +1319,106 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ events: result.rows });
   }));
 
+  // Courses: each owns a dedicated question bank and an assessment generated only from that bank.
+  app.get("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ courses: await listCourses(db, { includeArchived: req.query.includeArchived === "true" }) });
+  }));
+
+  app.get("/api/admin/dashboard", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ stats: await dashboardStatistics(db) });
+  }));
+
+  // One-time, idempotent import of browser-local prototype records (courses, questions, content metadata,
+  // personnel, assignments, completions). Binary files follow through the content upload endpoint.
+  app.post("/api/courses/import", requireRole("admin"), asyncRoute(async (req, res) => {
+    const summary = await importPrototypeWorkspace(db, req.body || {}, req.user.id);
+    await recordAudit(db, req.user, "Prototype workspace imported", "courses", null, {
+      courses: summary.courses, questions: summary.questions, content: { imported: summary.content.imported, existing: summary.content.existing },
+      drivers: summary.drivers, officeEmployees: summary.officeEmployees, assignments: { imported: summary.assignments.imported, existing: summary.assignments.existing }
+    });
+    res.status(201).json({ summary });
+  }));
+
+  app.post("/api/courses/:courseId/content", requireRole("admin"), asyncRoute(async (req, res) => {
+    const contentId = await addCourseContent(db, req.params.courseId, req.body || {});
+    await recordAudit(db, req.user, "Course content added", req.params.courseId, null, { contentId, title: req.body?.title, fileName: req.body?.fileName });
+    res.status(201).json({ contentId, course: await getCourse(db, req.params.courseId) });
+  }));
+
+  app.put("/api/courses/:courseId/content/:contentId/file", requireRole("admin"), express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "300mb" }), asyncRoute(async (req, res) => {
+    if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
+    const fileName = decodeURIComponent(String(req.get("x-file-name") || ""));
+    const course = await storeCourseContentFile(db, objectStore, req.params.courseId, req.params.contentId, {
+      fileName, mimeType: req.get("content-type") || "", body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0)
+    });
+    await recordAudit(db, req.user, "Course content file uploaded", req.params.courseId, null, { contentId: req.params.contentId, fileName, size: req.body?.length || 0 });
+    res.json({ course });
+  }));
+
+  app.get("/api/courses/:courseId/content/:contentId/file", asyncRoute(async (req, res) => {
+    if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
+    const course = await getCourse(db, req.params.courseId);
+    if (req.user.role !== "admin" && (!course.published || course.archived)) return sendError(res, new Error("This training content is not available."), 403);
+    const file = await readCourseContentFile(db, objectStore, req.params.courseId, req.params.contentId);
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Disposition", `inline; filename="${file.fileName.replace(/"/g, "")}"`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(file.body);
+  }));
+
+  app.delete("/api/courses/:courseId/content/:contentId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const course = await removeCourseContent(db, objectStore || { delete: async () => {} }, req.params.courseId, req.params.contentId);
+    await recordAudit(db, req.user, "Course content removed", req.params.courseId, null, { contentId: req.params.contentId });
+    res.json({ course });
+  }));
+
+  app.post("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await createCourse(db, req.body || {}, req.user.id);
+    await recordAudit(db, req.user, "Course created", result.course.id, null, { title: result.course.title, questionBankId: result.course.questionBankId, assessment: result.course.assessment });
+    res.status(201).json(result);
+  }));
+
+  app.get("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ course: await getCourse(db, req.params.courseId) });
+  }));
+
+  app.patch("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const previous = await getCourse(db, req.params.courseId);
+    const result = await updateCourse(db, req.params.courseId, req.body || {}, req.user.id);
+    await recordAudit(db, req.user, "Course modified", req.params.courseId, { title: previous.title, assessment: previous.assessment }, { title: result.course.title, assessment: result.course.assessment });
+    res.json(result);
+  }));
+
+  app.post("/api/courses/:courseId/publish", requireRole("admin"), asyncRoute(async (req, res) => {
+    const course = await publishCourse(db, req.params.courseId, req.user.id);
+    await recordAudit(db, req.user, "Course assessment published", course.id, null, { title: course.title, activeQuestions: course.activeQuestionCount });
+    res.json({ course });
+  }));
+
+  app.post("/api/courses/:courseId/unpublish", requireRole("admin"), asyncRoute(async (req, res) => {
+    const course = await unpublishCourse(db, req.params.courseId);
+    await recordAudit(db, req.user, "Course assessment unpublished", course.id, null, { title: course.title });
+    res.json({ course });
+  }));
+
+  app.post("/api/courses/:courseId/archive", requireRole("admin"), asyncRoute(async (req, res) => {
+    const archived = req.body?.archived !== false;
+    const course = await archiveCourse(db, req.params.courseId, archived);
+    await recordAudit(db, req.user, archived ? "Course archived" : "Course restored", course.id, null, { title: course.title });
+    res.json({ course });
+  }));
+
+  app.post("/api/courses/:courseId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+    const test = await previewCourseAssessment(db, req.params.courseId);
+    res.json({ test, questions: await testPreview(db, test) });
+  }));
+
+  app.patch("/api/question-banks/:bankId/order", requireRole("admin"), asyncRoute(async (req, res) => {
+    const questions = await reorderQuestions(db, req.params.bankId, req.body?.questionIds);
+    await recordAudit(db, req.user, "Question order modified", req.params.bankId, null, { questionIds: req.body?.questionIds });
+    res.json({ questions });
+  }));
+
   app.get("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
     res.json({ banks: await listBanks(db) });
   }));
@@ -1374,6 +1475,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.patch("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const current = await getTest(db, req.params.testId);
+    if (current.courseId) return sendError(res, new Error("This assessment is managed from its course. Edit the course's Assessment Settings instead."), 409);
     res.json({ test: await saveTest(db, req.body || {}, req.user.id, req.params.testId) });
   }));
 
@@ -1382,6 +1485,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.delete("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const current = await getTest(db, req.params.testId);
+    if (current.courseId) return sendError(res, new Error("Course assessments cannot be deleted; archive the course instead to preserve training records."), 409);
     await deleteTest(db, req.params.testId);
     res.status(204).end();
   }));

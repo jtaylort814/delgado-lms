@@ -168,6 +168,7 @@ ALTER TABLE drivers ADD COLUMN IF NOT EXISTS truck_number TEXT NOT NULL DEFAULT 
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT '';
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
 ALTER TABLE drivers ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'Active';
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 UPDATE drivers SET phone=regexp_replace(COALESCE(phone,''), '[^0-9]', '', 'g') WHERE COALESCE(phone,'') <> '';
 
 INSERT INTO drivers (id, employee_id, name, email, status)
@@ -221,6 +222,60 @@ CREATE TABLE IF NOT EXISTS tests (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Courses own one dedicated question bank (question_banks.course_id) and one assessment (tests.course_id).
+CREATE TABLE IF NOT EXISTS courses (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'General',
+  description TEXT NOT NULL DEFAULT '',
+  lesson TEXT NOT NULL DEFAULT '',
+  audience TEXT NOT NULL DEFAULT 'Both' CHECK (audience IN ('Drivers', 'Office Employees', 'Both')),
+  question_count INTEGER NOT NULL DEFAULT 10 CHECK (question_count >= 1),
+  passing_score INTEGER NOT NULL DEFAULT 80 CHECK (passing_score BETWEEN 1 AND 100),
+  random_selection BOOLEAN NOT NULL DEFAULT TRUE,
+  randomize_questions BOOLEAN NOT NULL DEFAULT TRUE,
+  randomize_answers BOOLEAN NOT NULL DEFAULT TRUE,
+  max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 20),
+  time_limit_minutes INTEGER CHECK (time_limit_minutes IS NULL OR time_limit_minutes > 0),
+  created_by TEXT REFERENCES users(id),
+  archived_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Course metadata carried over from the browser-local prototype (non-destructive additions)
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS duration_minutes INTEGER NOT NULL DEFAULT 10;
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS expiration_days INTEGER NOT NULL DEFAULT 365;
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS acknowledgment_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS require_uploads BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS resource_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE courses ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'server';
+
+-- Training content (lessons, PDFs, presentations, videos) attached to a course. Files live in the object store.
+CREATE TABLE IF NOT EXISTS course_content (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'text',
+  file_name TEXT NOT NULL DEFAULT '',
+  mime_type TEXT NOT NULL DEFAULT '',
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  object_key TEXT,
+  required BOOLEAN NOT NULL DEFAULT TRUE,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS course_content_course ON course_content (course_id, position);
+
+ALTER TABLE question_banks ADD COLUMN IF NOT EXISTS course_id TEXT REFERENCES courses(id);
+CREATE UNIQUE INDEX IF NOT EXISTS question_banks_course_unique ON question_banks (course_id) WHERE course_id IS NOT NULL;
+ALTER TABLE questions ADD COLUMN IF NOT EXISTS sort_order INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS course_id TEXT REFERENCES courses(id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS tests_course_unique ON tests (course_id) WHERE course_id IS NOT NULL;
+-- Total question count for course assessments (0 keeps the legacy multiple-choice / true-false split).
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS question_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tests ADD COLUMN IF NOT EXISTS random_selection BOOLEAN NOT NULL DEFAULT TRUE;
+
 CREATE TABLE IF NOT EXISTS test_attempts (
   id TEXT PRIMARY KEY,
   test_id TEXT REFERENCES tests(id) ON DELETE SET NULL,
@@ -257,6 +312,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS training_assignments_active_unique
   ON training_assignments (driver_id, test_id)
   WHERE status = 'Open';
 ALTER TABLE training_assignments ALTER COLUMN driver_id DROP NOT NULL;
+-- Imported completion records keep the score achieved in the browser-local prototype.
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS score INTEGER;
 ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS office_employee_id TEXT REFERENCES office_employees(id);
 
 CREATE TABLE IF NOT EXISTS notification_settings (

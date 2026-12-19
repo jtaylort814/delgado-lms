@@ -14,6 +14,14 @@ const server = app.listen(config.port, config.host, () => {
   console.log(`Authentication: ${config.authMode}; object storage: ${objectStore.provider}`);
 });
 
+server.on("error", (error) => {
+  if (error.code === "EADDRINUSE") {
+    console.error(`Port ${config.port} is already in use. Another Delgado LMS backend (possibly an older build) is still running; stop it before starting this one.`);
+    process.exit(1);
+  }
+  throw error;
+});
+
 async function shutdown(signal) {
   console.log(`Received ${signal}; shutting down.`);
   server.close(async () => {

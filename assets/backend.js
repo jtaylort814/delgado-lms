@@ -1,6 +1,14 @@
 const questionFilters = { search: "", bankId: "", course: "", category: "", type: "", includeArchived: false };
 let backendUi;
 let banks = [];
+let courses = [];
+
+/** Pre-selects a course's dedicated bank before the Question bank page is shown. */
+export function focusQuestionBank(bankId) {
+  questionFilters.bankId = bankId || "";
+  questionFilters.course = "";
+  questionFilters.category = "";
+}
 let driverTimer;
 let activeAttempt;
 
@@ -16,6 +24,11 @@ export async function apiRequest(path, options = {}) {
     return null;
   }
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 404 && payload.error === "API route not found.") {
+    // The route exists in the current code base, so the running backend process predates it.
+    const method = (options.method || "GET").toUpperCase();
+    throw new Error(`API route not found (${method} ${path.split("?")[0]}). The Node.js backend is running an older version — restart it with "npm run start:backend" so it loads the current routes and applies pending database migrations.`);
+  }
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status}).`);
   return payload;
 }
@@ -42,6 +55,15 @@ function showDialog(title, body, wide = false) {
   dialog.showModal();
 }
 
+// Drivers and office employees share the participant UI but use their own API namespace.
+let participantRole = "driver";
+export function setParticipantRole(role) {
+  participantRole = role === "office_employee" ? "office_employee" : "driver";
+}
+function participantApi() {
+  return participantRole === "office_employee" ? "/api/office" : "/api/driver";
+}
+
 export function configureBackendUi(elements) {
   backendUi = elements;
   document.addEventListener("click", handleClick);
@@ -57,9 +79,11 @@ export function renderQuestionBank() {
       <div><h1>Question bank</h1><p class="lead">Build reusable question collections organized by course and category.</p></div>
       <div class="actions page-actions"><button class="btn secondary" data-backend-action="new-bank">Create question bank</button><button class="btn" data-backend-action="new-question">Add question</button></div>
     </div>
-    <div class="notice section">CSV columns: <code>question,type,option_a,option_b,option_c,option_d,correct_answer,explanation</code>. Use <code>multiple-choice</code> or <code>true-false</code>; correct answer is A–F, 1–6, True, or False.</div>
+    <div class="notice section">CSV columns: <code>question,type,option_a,option_b,option_c,option_d,correct_answer,explanation</code>. Use <code>multiple-choice</code> or <code>true-false</code>; correct answer is A–F, 1–6, True, or False. Imports go to the selected question bank.</div>
+    <div id="question-bank-context"></div>
     <div class="toolbar section question-filters">
       <label class="sr-only" for="question-search">Search questions</label><input id="question-search" type="search" placeholder="Search question text">
+      <label class="sr-only" for="question-course-bank">Course question bank</label><select id="question-course-bank"><option value="">Select a course…</option></select>
       <label class="sr-only" for="question-bank-filter">Question bank</label><select id="question-bank-filter"><option value="">All banks</option></select>
       <label class="sr-only" for="question-course-filter">Training course</label><select id="question-course-filter"><option value="">All courses</option></select>
       <label class="sr-only" for="question-category-filter">Category</label><select id="question-category-filter"><option value="">All categories</option></select>
@@ -73,13 +97,34 @@ export function renderQuestionBank() {
 }
 
 async function loadQuestionBank() {
-  const [bankResponse, questionResponse] = await Promise.all([
+  const [bankResponse, courseResponse, questionResponse] = await Promise.all([
     apiRequest("/api/question-banks"),
+    apiRequest("/api/courses?includeArchived=true"),
     apiRequest(`/api/questions${questionQuery()}`)
   ]);
   banks = bankResponse.banks;
+  courses = courseResponse.courses;
   updateFilterOptions();
+  renderQuestionBankContext();
   renderQuestions(questionResponse.questions);
+}
+
+function selectedBank() {
+  return banks.find((bank) => bank.id === questionFilters.bankId) || null;
+}
+
+function renderQuestionBankContext() {
+  const target = document.querySelector("#question-bank-context");
+  if (!target) return;
+  const bank = selectedBank();
+  const course = bank?.courseId ? courses.find((item) => item.id === bank.courseId) : null;
+  if (!bank) {
+    target.innerHTML = "";
+    return;
+  }
+  target.innerHTML = course
+    ? `<div class="notice section question-bank-banner"><strong>Managing the question bank for “${escapeHtml(course.title)}”</strong> · ${bank.activeQuestionCount} active of ${bank.questionCount} question${bank.questionCount === 1 ? "" : "s"} · assessment uses ${course.assessment.questionCount} ${course.assessment.randomSelection ? "randomly selected" : "fixed, in the order below"} · ${course.published ? "Published" : "Draft"}${course.readyToPublish ? "" : ` · <span class="text-warning">needs ${course.assessment.questionCount - bank.activeQuestionCount} more active question${course.assessment.questionCount - bank.activeQuestionCount === 1 ? "" : "s"} to publish</span>`} <button class="btn secondary small" type="button" data-view="courses">Back to course library</button></div>`
+    : `<div class="notice section question-bank-banner"><strong>Managing “${escapeHtml(bank.name)}”</strong> · ${bank.activeQuestionCount} active of ${bank.questionCount} question${bank.questionCount === 1 ? "" : "s"} · standalone bank (not linked to a course)</div>`;
 }
 
 function questionQuery() {
@@ -96,10 +141,11 @@ function updateFilterOptions() {
     course: questionFilters.course,
     category: questionFilters.category
   };
-  const courses = [...new Set(banks.map((bank) => bank.courseName))].sort();
+  const courseNames = [...new Set(banks.map((bank) => bank.courseName))].sort();
   const categories = [...new Set(banks.map((bank) => bank.category))].sort();
+  setOptions("question-course-bank", courses.filter((course) => course.questionBankId).map((course) => [course.questionBankId, `${course.title}${course.archived ? " (archived)" : ""}`]), "Select a course…", current.bank);
   setOptions("question-bank-filter", banks.map((bank) => [bank.id, `${bank.name} · ${bank.courseName}`]), "All banks", current.bank);
-  setOptions("question-course-filter", courses.map((course) => [course, course]), "All courses", current.course);
+  setOptions("question-course-filter", courseNames.map((course) => [course, course]), "All courses", current.course);
   setOptions("question-category-filter", categories.map((category) => [category, category]), "All categories", current.category);
 }
 
@@ -113,9 +159,11 @@ function setOptions(id, items, allLabel, selected = "") {
 function renderQuestions(questions) {
   const target = document.querySelector("#question-bank-content");
   if (!target) return;
+  const ordering = Boolean(selectedBank()) && !questionFilters.search && !questionFilters.type;
   target.innerHTML = questions.length ? `<div class="table-wrap"><table class="data-table">
-    <thead><tr><th>Question</th><th>Course / category</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead>
-    <tbody>${questions.map((question) => `<tr>
+    <thead><tr>${ordering ? "<th>Order</th>" : ""}<th>Question</th><th>Course / category</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${questions.map((question, index) => `<tr data-question-row="${question.id}">
+      ${ordering ? `<td><div class="compact-actions order-controls"><span class="muted">${index + 1}</span><button class="btn secondary small" type="button" data-backend-action="move-question" data-id="${question.id}" data-direction="-1" aria-label="Move question ${index + 1} up" ${index === 0 ? "disabled" : ""}>↑</button><button class="btn secondary small" type="button" data-backend-action="move-question" data-id="${question.id}" data-direction="1" aria-label="Move question ${index + 1} down" ${index === questions.length - 1 ? "disabled" : ""}>↓</button></div></td>` : ""}
       <td><strong>${escapeHtml(question.prompt)}</strong><br><span class="muted">${question.options.map(escapeHtml).join(" · ")}</span></td>
       <td>${escapeHtml(question.courseName)}<br><span class="muted">${escapeHtml(question.category)} · ${escapeHtml(question.bankName)}</span></td>
       <td>${question.type === "multiple-choice" ? "Multiple choice" : "True / false"}</td>
@@ -153,11 +201,11 @@ function questionForm(question = null) {
   const bankId = question?.bankId || questionFilters.bankId || banks[0].id;
   const options = question?.options || ["", "", "", ""];
   showDialog(question ? "Edit question" : "Add question", `<form id="question-form" class="form-grid" data-id="${question?.id || ""}">
-    <div class="field full"><label for="question-bank">Question bank</label><select id="question-bank" name="bankId" required>${banks.map((bank) => `<option value="${bank.id}" ${bank.id === bankId ? "selected" : ""}>${escapeHtml(bank.name)} · ${escapeHtml(bank.courseName)} · ${escapeHtml(bank.category)}</option>`).join("")}</select></div>
+    <div class="field full"><label for="question-bank">Question bank</label><select id="question-bank" name="bankId" required>${banks.map((bank) => `<option value="${bank.id}" ${bank.id === bankId ? "selected" : ""}>${escapeHtml(bank.name)} · ${escapeHtml(bank.courseName)} · ${escapeHtml(bank.category)}${bank.courseId ? " · course bank" : ""}</option>`).join("")}</select></div>
     <div class="field full"><label for="question-prompt">Question</label><textarea id="question-prompt" name="prompt" required>${escapeHtml(question?.prompt || "")}</textarea></div>
     <div class="field"><label for="question-kind">Question type</label><select id="question-kind" name="type"><option value="multiple-choice" ${question?.type !== "true-false" ? "selected" : ""}>Multiple choice</option><option value="true-false" ${question?.type === "true-false" ? "selected" : ""}>True / false</option></select></div>
     <div class="field"><label for="question-correct">Correct answer number</label><input id="question-correct" name="correctAnswer" type="number" min="1" max="6" value="${Number(question?.correctAnswer ?? 0) + 1}" required><small id="question-correct-help" class="muted">Choose the option number (1–6).</small></div>
-    <div class="field full"><label for="question-options">Answer options (one per line; 2–6)</label><textarea id="question-options" name="options" rows="5">${escapeHtml(question?.type === "true-false" ? "True\\nFalse" : options.join("\\n"))}</textarea></div>
+    <div class="field full"><label for="question-options">Answer options (one per line; 2–6)</label><textarea id="question-options" name="options" rows="5">${escapeHtml(question?.type === "true-false" ? "True\nFalse" : options.join("\n"))}</textarea></div>
     <div class="field full"><label for="question-explanation">Answer explanation (optional)</label><textarea id="question-explanation" name="explanation">${escapeHtml(question?.explanation || "")}</textarea></div>
     <div class="actions field full"><button class="btn" type="submit">${question ? "Save question" : "Add question"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
   </form>`);
@@ -183,17 +231,22 @@ function syncQuestionType() {
 }
 
 function testCard(test) {
+  const composition = test.questionCount > 0
+    ? `${test.questionCount} question${test.questionCount === 1 ? "" : "s"} · ${test.randomSelection ? "random selection" : "fixed selection"}`
+    : `${test.multipleChoiceCount} multiple choice · ${test.trueFalseCount} true/false`;
   return `<article class="card test-card">
-    <div class="test-card-head"><span class="badge ${test.published ? "completed" : "open"}">${test.published ? "Published" : "Draft"}</span><h2>${escapeHtml(test.title)}</h2></div>
+    <div class="test-card-head"><span class="badge ${test.published ? "completed" : "open"}">${test.published ? "Published" : "Draft"}</span>${test.courseId ? `<span class="badge course-badge">Course: ${escapeHtml(test.courseTitle || "")}</span>` : ""}<h2>${escapeHtml(test.title)}</h2></div>
     <p>${escapeHtml(test.description || "No description")}</p>
-    <div class="meta">${test.multipleChoiceCount} multiple choice · ${test.trueFalseCount} true/false · ${test.passingScore}% pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} min` : "No time limit"} · ${test.maxAttempts} attempts</div>
+    <div class="meta">${composition} · ${test.passingScore}% pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} min` : "No time limit"} · ${test.maxAttempts} attempts</div>
     <div class="actions">
       <button class="btn secondary small" data-backend-action="preview-test" data-id="${test.id}">Preview</button>
-      <button class="btn secondary small" data-backend-action="edit-test" data-id="${test.id}">Edit</button>
-      <button class="btn secondary small" data-backend-action="duplicate-test" data-id="${test.id}">Duplicate</button>
+      ${test.courseId
+        ? `<button class="btn secondary small" type="button" data-view="courses">Course settings</button>`
+        : `<button class="btn secondary small" data-backend-action="edit-test" data-id="${test.id}">Edit</button>
+      <button class="btn secondary small" data-backend-action="duplicate-test" data-id="${test.id}">Duplicate</button>`}
       <button class="btn secondary small" data-backend-action="attempts" data-id="${test.id}">Attempts</button>
       ${test.published ? "" : `<button class="btn small" data-backend-action="publish-test" data-id="${test.id}">Publish</button>`}
-      <button class="btn danger small" data-backend-action="delete-test" data-id="${test.id}">Delete</button>
+      ${test.courseId ? "" : `<button class="btn danger small" data-backend-action="delete-test" data-id="${test.id}">Delete</button>`}
     </div>
   </article>`;
 }
@@ -201,7 +254,7 @@ function testCard(test) {
 export function renderTestBuilder() {
   backendUi.main.innerHTML = `
     <div class="page-head"><div><h1>Test builder</h1><p class="lead">Select question banks, set test rules, preview a random draw, and publish.</p></div><button class="btn" data-backend-action="new-test">Create test</button></div>
-    <div class="notice warning">Publishing checks the live, unarchived question counts. Each driver attempt gets a fresh server-selected set; completed attempts retain their exact questions and scoring rules.</div>
+    <div class="notice warning">Publishing checks the live, unarchived question counts. Each attempt gets a server-selected set saved with the attempt; completed attempts retain their exact questions and scoring rules. Assessments marked “Course” are configured from the course's Assessment settings.</div>
     <div id="test-builder-content" class="grid two section"><div class="card empty">Loading tests…</div></div>`;
   loadTestBuilder().catch((error) => showLoadError("test-builder-content", error));
 }
@@ -262,20 +315,20 @@ async function showTestAttempts(testId) {
 export function renderDriverTests() {
   clearInterval(driverTimer);
   backendUi.main.innerHTML = `<div class="page-head"><div><h1>My tests</h1><p class="lead">Published tests are selected and graded by the Delgado LMS server.</p></div></div><div id="driver-test-content"><div class="card empty">Loading available tests…</div></div>`;
-  apiRequest("/api/driver/tests").then(({ tests }) => {
+  apiRequest(`${participantApi()}/tests`).then(({ tests }) => {
     const target = document.querySelector("#driver-test-content");
     if (!target) return;
     target.innerHTML = tests.length ? `<div class="grid two">${tests.map((test) => `<article class="card test-card">
       <span class="badge ${test.attemptsRemaining ? "open" : "expired"}">${test.attemptsRemaining} attempt${test.attemptsRemaining === 1 ? "" : "s"} remaining</span>
       <h2>${escapeHtml(test.title)}</h2><p>${escapeHtml(test.description || "Training assessment")}</p>
-      <div class="meta">${test.multipleChoiceCount + test.trueFalseCount} questions · ${test.passingScore}% to pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} minute limit` : "No time limit"}</div>
+      <div class="meta">${test.courseTitle ? `${escapeHtml(test.courseTitle)} · ` : ""}${test.questionCount > 0 ? test.questionCount : test.multipleChoiceCount + test.trueFalseCount} questions · ${test.passingScore}% to pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} minute limit` : "No time limit"}</div>
       <div class="actions"><button class="btn" data-backend-action="start-test" data-id="${test.id}" ${test.attemptsRemaining <= 0 && !test.hasInProgress ? "disabled" : ""}>${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button></div>
     </article>`).join("")}</div>` : '<div class="card empty">There are no published tests available.</div>';
   }).catch((error) => showLoadError("driver-test-content", error));
 }
 
 async function startDriverTest(testId) {
-  const { attempt } = await apiRequest(`/api/driver/tests/${testId}/attempts`, { method: "POST" });
+  const { attempt } = await apiRequest(`${participantApi()}/tests/${testId}/attempts`, { method: "POST" });
   activeAttempt = attempt;
   showDriverAttempt();
 }
@@ -331,7 +384,7 @@ async function submitDriverTest(form, expired = false) {
   const submit = form.querySelector('[type="submit"]');
   if (submit) submit.disabled = true;
   try {
-    const { result } = await apiRequest(`/api/driver/attempts/${activeAttempt.id}/submit`, {
+    const { result } = await apiRequest(`${participantApi()}/attempts/${activeAttempt.id}/submit`, {
       method: "POST",
       body: { answers }
     });
@@ -365,6 +418,15 @@ async function handleClick(event) {
     if (action === "archive-question") {
       await apiRequest(`/api/questions/${id}/archive`, { method: "POST", body: { archived: button.dataset.archived !== "true" } });
       announce(button.dataset.archived === "true" ? "Question restored." : "Question archived.");
+      await loadQuestionBank();
+    }
+    if (action === "move-question") {
+      const rows = [...document.querySelectorAll("#question-bank-content tr[data-question-row]")].map((row) => row.dataset.questionRow);
+      const from = rows.indexOf(id);
+      const to = from + Number(button.dataset.direction);
+      if (from < 0 || to < 0 || to >= rows.length) return;
+      [rows[from], rows[to]] = [rows[to], rows[from]];
+      await apiRequest(`/api/question-banks/${questionFilters.bankId}/order`, { method: "PATCH", body: { questionIds: rows } });
       await loadQuestionBank();
     }
     if (action === "delete-question" && window.confirm("Permanently delete this question? Completed test attempts keep their saved snapshot.")) {
@@ -476,6 +538,11 @@ async function handleSubmit(event) {
 
 function handleChange(event) {
   if (event.target.id === "question-kind") syncQuestionType();
+  if (event.target.id === "question-course-bank") {
+    focusQuestionBank(event.target.value);
+    loadQuestionBank().catch((error) => showLoadError("question-bank-content", error));
+    return;
+  }
   const filterIds = {
     "question-bank-filter": "bankId",
     "question-course-filter": "course",

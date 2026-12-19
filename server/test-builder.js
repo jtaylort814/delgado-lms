@@ -54,6 +54,8 @@ function mapQuestion(row) {
     correctAnswer: row.correct_answer,
     explanation: row.explanation,
     archived: Boolean(row.archived_at),
+    sortOrder: Number(row.sort_order || 0),
+    courseId: row.course_id || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -65,7 +67,9 @@ function mapBank(row) {
     name: row.name,
     courseName: row.course_name,
     category: row.category,
+    courseId: row.course_id || null,
     questionCount: Number(row.question_count || 0),
+    activeQuestionCount: Number(row.active_question_count ?? row.question_count ?? 0),
     createdAt: row.created_at
   };
 }
@@ -85,6 +89,10 @@ function mapTest(row) {
     timeLimitMinutes: row.time_limit_minutes,
     maxAttempts: row.max_attempts,
     published: row.published,
+    courseId: row.course_id || null,
+    courseTitle: row.course_title || null,
+    questionCount: Number(row.question_count || 0),
+    randomSelection: row.random_selection !== false,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -107,7 +115,8 @@ async function transaction(db, work) {
 
 export async function listBanks(db) {
   const result = await db.query(
-    `SELECT b.*, count(q.id)::int AS question_count
+    `SELECT b.*, count(q.id)::int AS question_count,
+       count(q.id) FILTER (WHERE q.archived_at IS NULL)::int AS active_question_count
      FROM question_banks b LEFT JOIN questions q ON q.bank_id = b.id
      GROUP BY b.id ORDER BY b.course_name, b.category, b.name`
   );
@@ -130,7 +139,7 @@ export async function createBank(db, input, userId) {
   return mapBank({ ...result.rows[0], question_count: 0 });
 }
 
-const questionSelect = `SELECT q.*, b.name AS bank_name, b.course_name, b.category
+const questionSelect = `SELECT q.*, b.name AS bank_name, b.course_name, b.category, b.course_id
   FROM questions q JOIN question_banks b ON b.id = q.bank_id`;
 
 export async function listQuestions(db, filters = {}) {
@@ -159,10 +168,24 @@ export async function listQuestions(db, filters = {}) {
   }
   const result = await db.query(
     `${questionSelect} ${clauses.length ? `WHERE ${clauses.join(" AND ")}` : ""}
-     ORDER BY b.course_name, b.category, q.created_at DESC`,
+     ORDER BY b.course_name, b.category, q.sort_order, q.created_at`,
     values
   );
   return result.rows.map(mapQuestion);
+}
+
+/** Administrator-defined order used when random selection is disabled. */
+export async function reorderQuestions(db, bankId, questionIds) {
+  const ids = [...new Set((Array.isArray(questionIds) ? questionIds : []).map(String))];
+  if (!ids.length) throw new ClientError("Provide the ordered question ids.");
+  const existing = await db.query("SELECT id FROM questions WHERE bank_id=$1 AND id = ANY($2::text[])", [bankId, ids]);
+  if (existing.rows.length !== ids.length) throw new ClientError("Every question must belong to this question bank.");
+  return transaction(db, async (client) => {
+    for (const [index, id] of ids.entries()) {
+      await client.query("UPDATE questions SET sort_order=$2, updated_at=now() WHERE id=$1", [id, index + 1]);
+    }
+    return listQuestions(client, { bankId, includeArchived: true });
+  });
 }
 
 export async function createQuestion(db, bankId, input) {
@@ -171,8 +194,8 @@ export async function createQuestion(db, bankId, input) {
   if (!bank.rows.length) throw new NotFoundError("Question bank not found.");
   const id = randomUUID();
   const result = await db.query(
-    `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation)
-     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
+    `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation, sort_order)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, (SELECT COALESCE(max(sort_order), 0) + 1 FROM questions WHERE bank_id=$2))
      RETURNING id`,
     [id, bankId, question.prompt, question.type, JSON.stringify(question.options), question.correctAnswer, question.explanation]
   );
@@ -197,8 +220,9 @@ export async function updateQuestion(db, questionId, input) {
 export async function duplicateQuestion(db, questionId) {
   const id = randomUUID();
   const result = await db.query(
-    `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation)
-     SELECT $2, bank_id, prompt || ' (copy)', question_type, options, correct_answer, explanation
+    `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation, sort_order)
+     SELECT $2, bank_id, prompt || ' (copy)', question_type, options, correct_answer, explanation,
+       (SELECT COALESCE(max(sort_order), 0) + 1 FROM questions siblings WHERE siblings.bank_id = questions.bank_id)
      FROM questions WHERE id = $1 RETURNING id`,
     [questionId, id]
   );
@@ -268,8 +292,8 @@ export async function importQuestionsCsv(db, bankId, text) {
     if (!bank.rows.length) throw new NotFoundError("Question bank not found.");
     for (const question of parsed) {
       await client.query(
-        `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+        `INSERT INTO questions (id, bank_id, prompt, question_type, options, correct_answer, explanation, sort_order)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, (SELECT COALESCE(max(sort_order), 0) + 1 FROM questions WHERE bank_id=$2))`,
         [randomUUID(), bankId, question.prompt, question.type, JSON.stringify(question.options), question.correctAnswer, question.explanation]
       );
     }
@@ -287,9 +311,13 @@ export function normalizeTest(input) {
   const trueFalseCount = input.trueFalseCount == null || input.trueFalseCount === ""
     ? 0
     : Number(input.trueFalseCount);
+  const questionCount = input.questionCount == null || input.questionCount === "" ? 0 : Number(input.questionCount);
+  if (!Number.isInteger(questionCount) || questionCount < 0 || questionCount > 200) {
+    throw new ClientError("Number of questions must be a whole number up to 200.");
+  }
   if (!Number.isInteger(multipleChoiceCount) || multipleChoiceCount < 0 ||
       !Number.isInteger(trueFalseCount) || trueFalseCount < 0 ||
-      multipleChoiceCount + trueFalseCount < 1) {
+      (questionCount < 1 && multipleChoiceCount + trueFalseCount < 1)) {
     throw new ClientError("Set a positive number of questions to include.");
   }
   const passingScore = Number(input.passingScore);
@@ -308,7 +336,8 @@ export function normalizeTest(input) {
   }
   for (const [name, value] of [
     ["Randomize question order", input.randomizeQuestions],
-    ["Randomize answer order", input.randomizeAnswers]
+    ["Randomize answer order", input.randomizeAnswers],
+    ["Random question selection", input.randomSelection]
   ]) {
     if (value !== undefined && typeof value !== "boolean") {
       throw new ClientError(`${name} must be a boolean value.`);
@@ -323,6 +352,9 @@ export function normalizeTest(input) {
     trueFalseCount,
     randomizeQuestions: input.randomizeQuestions ?? true,
     randomizeAnswers: input.randomizeAnswers ?? true,
+    randomSelection: input.randomSelection ?? true,
+    questionCount,
+    courseId: input.courseId ? String(input.courseId) : null,
     passingScore,
     timeLimitMinutes: timeLimit,
     maxAttempts
@@ -331,14 +363,15 @@ export function normalizeTest(input) {
 
 const testColumns = `id, title, description, audience, bank_ids, multiple_choice_count,
   true_false_count, randomize_questions, randomize_answers, passing_score,
-  time_limit_minutes, max_attempts, published, created_at, updated_at`;
+  time_limit_minutes, max_attempts, published, course_id, question_count, random_selection, created_at, updated_at`;
+const testSelect = `SELECT t.*, c.title AS course_title FROM tests t LEFT JOIN courses c ON c.id = t.course_id`;
 
 export async function listTests(db) {
-  const result = await db.query(`SELECT ${testColumns} FROM tests ORDER BY created_at DESC`);
+  const result = await db.query(`${testSelect} ORDER BY t.created_at DESC`);
   return result.rows.map(mapTest);
 }
 
-export async function saveTest(db, input, userId, testId = "") {
+export async function saveTest(db, input, userId, testId = "", options = {}) {
   const test = normalizeTest(input);
   const existingBanks = await db.query(
     "SELECT id FROM question_banks WHERE id = ANY($1::text[])",
@@ -347,40 +380,45 @@ export async function saveTest(db, input, userId, testId = "") {
   if (existingBanks.rows.length !== test.bankIds.length) {
     throw new ClientError("One or more selected question banks no longer exist.");
   }
+  // Course assessments are managed through their course; keep the published flag unless asked otherwise.
+  const unpublish = options.keepPublished ? "" : ", published=FALSE";
   if (testId) {
     const result = await db.query(
       `UPDATE tests SET title=$2, description=$3, audience=$4, bank_ids=$5::jsonb,
        multiple_choice_count=$6, true_false_count=$7, randomize_questions=$8,
        randomize_answers=$9, passing_score=$10, time_limit_minutes=$11,
-       max_attempts=$12, published=FALSE, updated_at=now()
-       WHERE id=$1 RETURNING ${testColumns}`,
+       max_attempts=$12, question_count=$13, random_selection=$14, course_id=$15${unpublish}, updated_at=now()
+       WHERE id=$1 RETURNING id`,
       [testId, test.title, test.description, test.audience, JSON.stringify(test.bankIds),
         test.multipleChoiceCount, test.trueFalseCount, test.randomizeQuestions,
-        test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts]
+        test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts,
+        test.questionCount, test.randomSelection, test.courseId]
     );
     if (!result.rows.length) throw new NotFoundError("Test not found.");
-    return mapTest(result.rows[0]);
+    return getTest(db, testId);
   }
-  const result = await db.query(
+  const id = randomUUID();
+  await db.query(
     `INSERT INTO tests (id, title, description, audience, bank_ids, multiple_choice_count,
       true_false_count, randomize_questions, randomize_answers, passing_score,
-      time_limit_minutes, max_attempts, created_by)
-     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13)
-     RETURNING ${testColumns}`,
-    [randomUUID(), test.title, test.description, test.audience, JSON.stringify(test.bankIds),
+      time_limit_minutes, max_attempts, created_by, question_count, random_selection, course_id)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+    [id, test.title, test.description, test.audience, JSON.stringify(test.bankIds),
       test.multipleChoiceCount, test.trueFalseCount, test.randomizeQuestions,
-      test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts, userId]
+      test.randomizeAnswers, test.passingScore, test.timeLimitMinutes, test.maxAttempts, userId,
+      test.questionCount, test.randomSelection, test.courseId]
   );
-  return mapTest(result.rows[0]);
+  return getTest(db, id);
 }
 
 export async function duplicateTest(db, testId, userId) {
   const current = await getTest(db, testId);
-  return saveTest(db, { ...current, title: `${current.title} (copy)`, published: false }, userId);
+  // A copy is a standalone draft: a course can only have one assessment.
+  return saveTest(db, { ...current, title: `${current.title} (copy)`, published: false, courseId: null }, userId);
 }
 
 export async function getTest(db, testId) {
-  const result = await db.query(`SELECT ${testColumns} FROM tests WHERE id=$1`, [testId]);
+  const result = await db.query(`${testSelect} WHERE t.id=$1`, [testId]);
   if (!result.rows.length) throw new NotFoundError("Test not found.");
   return mapTest(result.rows[0]);
 }
@@ -390,20 +428,41 @@ export async function deleteTest(db, testId) {
   if (!result.rows.length) throw new NotFoundError("Test not found.");
 }
 
-async function eligibleQuestions(db, test) {
+/**
+ * Active questions an assessment may draw from. Course assessments use only the course's dedicated
+ * question bank, so questions from unrelated courses can never appear.
+ */
+export async function eligibleQuestions(db, test) {
+  if (test.courseId) {
+    const result = await db.query(
+      `SELECT q.id, q.bank_id, q.prompt, q.question_type, q.options, q.correct_answer, q.explanation
+       FROM questions q JOIN question_banks b ON b.id = q.bank_id
+       WHERE b.course_id = $1 AND q.archived_at IS NULL
+       ORDER BY q.sort_order, q.created_at`,
+      [test.courseId]
+    );
+    return result.rows;
+  }
+  const types = test.questionCount > 0
+    ? ["multiple-choice", "true-false"]
+    : [...(test.multipleChoiceCount ? ["multiple-choice"] : []), ...(test.trueFalseCount ? ["true-false"] : [])];
   const result = await db.query(
     `SELECT id, bank_id, prompt, question_type, options, correct_answer, explanation
      FROM questions WHERE bank_id = ANY($1::text[]) AND archived_at IS NULL
-     AND question_type = ANY($2::text[])`,
-    [test.bankIds, [
-      ...(test.multipleChoiceCount ? ["multiple-choice"] : []),
-      ...(test.trueFalseCount ? ["true-false"] : [])
-    ]]
+     AND question_type = ANY($2::text[]) ORDER BY sort_order, created_at`,
+    [test.bankIds, types]
   );
   return result.rows;
 }
 
-function ensureQuestionCounts(test, questions) {
+export function ensureQuestionCounts(test, questions) {
+  if (test.questionCount > 0) {
+    const unique = new Set(questions.map((question) => question.id)).size;
+    if (unique < test.questionCount) {
+      throw new ClientError(`Insufficient active questions: ${test.questionCount} requested, ${unique} available in the course question bank.`, 409);
+    }
+    return;
+  }
   const available = questions.reduce((counts, question) => {
     counts[question.question_type] = (counts[question.question_type] || 0) + 1;
     return counts;
@@ -425,10 +484,16 @@ export async function testPreview(db, test) {
 }
 
 function chooseQuestions(test, pool) {
-  const selected = [
-    ...shuffled(pool.filter((item) => item.question_type === "multiple-choice")).slice(0, test.multipleChoiceCount),
-    ...shuffled(pool.filter((item) => item.question_type === "true-false")).slice(0, test.trueFalseCount)
-  ].map((question) => {
+  // Never include the same question twice, even if a pool somehow contains duplicates.
+  const seen = new Set();
+  const uniquePool = pool.filter((question) => !seen.has(question.id) && seen.add(question.id));
+  const picked = test.questionCount > 0
+    ? (test.randomSelection ? shuffled(uniquePool) : uniquePool).slice(0, test.questionCount)
+    : [
+      ...shuffled(uniquePool.filter((item) => item.question_type === "multiple-choice")).slice(0, test.multipleChoiceCount),
+      ...shuffled(uniquePool.filter((item) => item.question_type === "true-false")).slice(0, test.trueFalseCount)
+    ];
+  const selected = picked.map((question) => {
     let options = question.options;
     let correctAnswer = question.correct_answer;
     if (test.randomizeAnswers && question.question_type === "multiple-choice") {
@@ -480,15 +545,16 @@ export async function listDriverTests(db, userId) {
     }
   }
   const result = await db.query(
-    `SELECT t.*, count(a.id)::int AS attempt_count,
+    `SELECT t.*, c.title AS course_title, count(a.id)::int AS attempt_count,
        count(a.id) FILTER (WHERE a.status='in-progress')::int AS in_progress_count,
        count(a.id) FILTER (WHERE a.passed=TRUE)::int AS passed_count
-     FROM tests t LEFT JOIN test_attempts a ON a.test_id=t.id AND a.user_id=$1
+     FROM tests t LEFT JOIN courses c ON c.id = t.course_id
+     LEFT JOIN test_attempts a ON a.test_id=t.id AND a.user_id=$1
      WHERE t.published=TRUE OR EXISTS (
        SELECT 1 FROM test_attempts active WHERE active.test_id=t.id
        AND active.user_id=$1 AND active.status='in-progress'
      )
-     GROUP BY t.id ORDER BY t.title`,
+     GROUP BY t.id, c.title ORDER BY t.title`,
     [userId]
   );
   return result.rows.map((row) => ({
@@ -547,6 +613,8 @@ export async function startTestAttempt(db, userId, testId) {
       trueFalseCount: test.trueFalseCount,
       randomizeQuestions: test.randomizeQuestions,
       randomizeAnswers: test.randomizeAnswers,
+      randomSelection: test.randomSelection,
+      courseId: test.courseId,
       passingScore: test.passingScore,
       timeLimitMinutes: test.timeLimitMinutes,
       maxAttempts: test.maxAttempts,

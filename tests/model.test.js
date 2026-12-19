@@ -32,7 +32,8 @@ import {
   normalizePhone,
   formatPhone,
   normalizeHireDate,
-  formatHireDate
+  formatHireDate,
+  summarizePersonnel
 } from "../assets/model.js";
 
 const now = new Date("2026-01-15T12:00:00Z");
@@ -409,4 +410,23 @@ test("assignment status distinguishes overdue records", () => {
   const state = createInitialState(now);
   assert.equal(assignmentStatus(state.assignments[0], now), "Overdue");
   assert.equal(assignmentStatus(state.assignments[1], now), "Open");
+});
+
+test("dashboard personnel counts match the directories: inactive, deleted, and duplicate records are excluded", () => {
+  const state = createInitialState(now);
+  // Seeded data: 4 drivers (1 inactive) and 3 office employees (1 inactive).
+  assert.deepEqual(summarizePersonnel(state.drivers), { total: 4, active: 3, inactive: 1 });
+  assert.deepEqual(summarizePersonnel(state.officeEmployees), { total: 3, active: 2, inactive: 1 });
+
+  const records = [
+    { id: "EMP-1", employeeId: "EMP-1", status: "Active" },
+    { id: "dup", employeeId: "emp-1", status: "Active" }, // same person, different casing
+    { id: "EMP-2", employeeId: "EMP-2", status: "Inactive" },
+    { id: "EMP-3", employeeId: "EMP-3", status: "Active", deletedAt: "2026-01-01T00:00:00Z" },
+    { id: "LEGACY-4", status: "Active" }, // older records fall back to id
+    null
+  ];
+  assert.deepEqual(summarizePersonnel(records), { total: 3, active: 2, inactive: 1 });
+  assert.deepEqual(summarizePersonnel([]), { total: 0, active: 0, inactive: 0 });
+  assert.deepEqual(summarizePersonnel(undefined), { total: 0, active: 0, inactive: 0 });
 });
