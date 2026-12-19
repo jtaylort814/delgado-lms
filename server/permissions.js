@@ -107,6 +107,11 @@ const rolePermissions = {
     "reports:certificates": true,
     "reports:export": true,
 
+    // Certificates
+    "certificates:list": true,
+    "certificates:read": true,
+    "certificates:download": true,
+
     // Audit and logging
     "audit:read": true,
     "audit:export": true,
@@ -237,8 +242,8 @@ export function checkPermission(user, action, resource = {}) {
     targetUserId: resource.userId || resource.user_id,
     targetRole: resource.role,
     isOwnAssignment:
-      (resource.driver_id === user.driver_id && user.role === "driver") ||
-      (resource.office_employee_id === user.office_employee_id && user.role === "office_employee"),
+      (user.driver_id && resource.driver_id && resource.driver_id === user.driver_id && user.role === "driver") ||
+      (user.office_employee_id && resource.office_employee_id && resource.office_employee_id === user.office_employee_id && user.role === "office_employee"),
     resourceId: resource.id,
     resourceType: resource.type,
     ...resource,
