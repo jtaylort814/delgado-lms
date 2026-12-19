@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",
-    "test": "npm run build && node --test tests/*.test.js tests/server/*.test.js && playwright test",
-    "test:unit": "npm run build && node --test tests/*.test.js tests/server/*.test.js",
+    "test": "npm run build && node --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js && playwright test",
+    "test:unit": "npm run build && node --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js",
     "test:e2e": "playwright test",
     "start": "npm run build && python -m http.server 8000",
     "start:backend": "npm run build && node server/index.js",
