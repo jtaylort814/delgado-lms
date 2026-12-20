@@ -177,7 +177,7 @@ test("uploads, previews, resumes, enforces, completes, and downloads", async ({ 
   await page.getByRole("button", { name: "Submit assessment" }).click();
   await expect(page.getByText("Passed with 100%.")).toBeVisible();
 
-  await clickNavigation(page, "Certificate");
+  await clickNavigation(page, "My certificates");
   await expect(page.getByText("Certificate of Completion")).toBeVisible();
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download HTML" }).click();
@@ -656,6 +656,10 @@ test("navigation menu overlays the content without shifting the layout", async (
 
   // Desktop: hovering the brand expands the sidebar over the page; the content never moves.
   await page.setViewportSize({ width: 1366, height: 900 });
+  // Let fonts and the freshly rendered dashboard settle so the baseline is not taken mid-layout.
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(async () => JSON.stringify(await mainRect()), { timeout: 10_000, intervals: [150, 250, 400] })
+    .toBe(await (async () => { await page.waitForTimeout(300); return JSON.stringify(await mainRect()); })());
   const closed = await mainRect();
   await page.locator("#sidebar-brand-toggle").hover();
   await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
@@ -690,7 +694,7 @@ test("navigation menu overlays the content without shifting the layout", async (
   await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
   expect(await mainRect()).toEqual(reportsClosed);
 
-  // Compact: the tap-to-open drawer and dropdown overlay the page as well.
+  // Compact: the tap-to-open dropdown overlays the page as well (the sidebar is removed at this width).
   await page.setViewportSize({ width: 768, height: 1024 });
   const compactClosed = await mainRect();
   await page.locator("#nav-toggle").click();
@@ -723,7 +727,10 @@ test("responsive layouts work across desktop, tablet, and phone widths", async (
       await expect(brand).toContainText("Safety • Compliance • Training");
       await menu.click();
       await expect(menu).toHaveAttribute("aria-expanded", "true");
-      await expect(page.locator("#sidebar")).toHaveClass(/is-open/);
+      // Only the white dropdown opens at compact widths; the blue sidebar is not part of the layout here.
+      await expect(page.locator("#dropdown-nav")).toHaveClass(/is-open/);
+      await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+      await expect(page.locator("#sidebar")).toBeHidden();
       const menuHeight = await menu.evaluate((element) => element.getBoundingClientRect().height);
       expect(menuHeight).toBeGreaterThanOrEqual(44);
       await menu.click();

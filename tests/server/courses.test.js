@@ -40,6 +40,12 @@ async function addQuestion(bankId, prompt, type = "multiple-choice", correctAnsw
   return body.question;
 }
 
+async function assign(body) {
+  const { response, body: payload } = await request("/api/training-assignments", { method: "POST", body: JSON.stringify(body) });
+  assert.equal(response.status, 201, JSON.stringify(payload));
+  return payload.assignment;
+}
+
 async function createCourse(input) {
   const { response, body } = await request("/api/courses", { method: "POST", body: JSON.stringify(input) });
   assert.equal(response.status, 201, JSON.stringify(body));
@@ -123,14 +129,19 @@ test("assessments draw only from the course bank, never expose answers, persist 
   await request(`/api/courses/${safety.id}/publish`, { method: "POST" });
   await request(`/api/courses/${other.id}/publish`, { method: "POST" });
 
-  // Assign the course assessment to the local driver (training record).
-  const assignment = await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-LOCAL", testId: safety.testId, dueDate: "2030-01-31" }) });
-  assert.equal(assignment.response.status, 201, JSON.stringify(assignment.body));
+  // Publishing alone exposes nothing: the driver sees an assessment only once the course is assigned.
+  const before = await request("/api/driver/tests", { cookie: driverCookie });
+  assert.ok(!before.body.tests.some((item) => item.id === safety.testId), "unassigned published assessment is hidden");
+  const unassignedStart = await request(`/api/driver/tests/${safety.testId}/attempts`, { cookie: driverCookie, method: "POST" });
+  assert.equal(unassignedStart.response.status, 403);
+  const assignment = { body: { assignment: await assign({ driverId: "DRV-LOCAL", testId: safety.testId, dueDate: "2030-01-31" }) } };
 
   const list = await request("/api/driver/tests", { cookie: driverCookie });
   const available = list.body.tests.find((item) => item.id === safety.testId);
   assert.equal(available.courseTitle, "Defensive Driving");
   assert.equal(available.questionCount, 4);
+  assert.equal(available.assignmentId, assignment.body.assignment.id);
+  assert.equal(available.canStartAssessment, true, "no training material means nothing blocks the assessment");
 
   const start = await request(`/api/driver/tests/${safety.testId}/attempts`, { cookie: driverCookie, method: "POST" });
   assert.equal(start.response.status, 201, JSON.stringify(start.body));
@@ -146,34 +157,43 @@ test("assessments draw only from the course bank, never expose answers, persist 
   assert.equal(resume.body.attempt.id, attempt.id);
   assert.deepEqual(resume.body.attempt.questions.map((question) => question.id), attempt.questions.map((question) => question.id));
 
-  // Grading happens on the server: 3 of 4 correct = 75% -> pass at the 75% threshold, and the training record completes.
+  // Grading happens on the server: 2 of 4 correct = 50% -> fails the 75% threshold; the record stays open.
   const answers = await correctAnswersFor(attempt.id);
-  const firstId = attempt.questions[0].id;
-  answers[firstId] = (answers[firstId] + 1) % attempt.questions[0].options.length;
+  for (const question of attempt.questions.slice(0, 2)) answers[question.id] = (answers[question.id] + 1) % question.options.length;
   const submit = await request(`/api/driver/attempts/${attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers }) });
   assert.equal(submit.response.status, 200, JSON.stringify(submit.body));
-  assert.equal(submit.body.result.score, 75);
-  assert.equal(submit.body.result.passed, true);
-  const record = await db.query("SELECT status FROM training_assignments WHERE id=$1", [assignment.body.assignment.id]);
-  assert.equal(record.rows[0].status, "Completed");
+  assert.equal(submit.body.result.score, 50);
+  assert.equal(submit.body.result.passed, false);
+  assert.equal((await db.query("SELECT status FROM training_assignments WHERE id=$1", [assignment.body.assignment.id])).rows[0].status, "Open");
 
   // Random selection: a new attempt gets a fresh draw (12 choose 4; identical twice in a row is ~1 in 495 per retry).
+  // The second retry passes (3 of 4 = 75%) and completes the training record; no further attempts are allowed.
   let differed = false;
   const seen = [attempt.questions.map((question) => question.id).join(",")];
   for (let retry = 0; retry < 2; retry += 1) {
     const next = await request(`/api/driver/tests/${safety.testId}/attempts`, { cookie: driverCookie, method: "POST" });
-    assert.equal(next.response.status, 201);
+    assert.equal(next.response.status, 201, JSON.stringify(next.body));
     const ids = next.body.attempt.questions.map((question) => question.id);
     assert.equal(new Set(ids).size, 4);
     if (!seen.includes(ids.join(","))) differed = true;
     seen.push(ids.join(","));
-    await request(`/api/driver/attempts/${next.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await correctAnswersFor(next.body.attempt.id) }) });
+    const retryAnswers = await correctAnswersFor(next.body.attempt.id);
+    if (retry === 0) for (const question of next.body.attempt.questions.slice(0, 2)) retryAnswers[question.id] = (retryAnswers[question.id] + 1) % question.options.length;
+    else { const first = next.body.attempt.questions[0]; retryAnswers[first.id] = (retryAnswers[first.id] + 1) % first.options.length; }
+    const graded = await request(`/api/driver/attempts/${next.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: retryAnswers }) });
+    assert.equal(graded.body.result.passed, retry === 1, JSON.stringify(graded.body));
   }
   assert.ok(differed, `random selection should vary between attempts: ${seen.join(" | ")}`);
+  const record = await db.query("SELECT status, score, completed_at FROM training_assignments WHERE id=$1", [assignment.body.assignment.id]);
+  assert.equal(record.rows[0].status, "Completed");
+  assert.equal(record.rows[0].score, 75);
+  assert.ok(record.rows[0].completed_at);
   const exhausted = await request(`/api/driver/tests/${safety.testId}/attempts`, { cookie: driverCookie, method: "POST" });
-  assert.equal(exhausted.response.status, 400, "max attempts enforced");
+  assert.equal(exhausted.response.status, 409, "a completed assignment cannot be re-taken");
 
-  // Office employee portal uses the same engine with its own attempt records.
+  // Office employee portal uses the same engine with its own attempt records, and the same assignment rule.
+  assert.ok(!(await request("/api/office/tests", { cookie: officeCookie })).body.tests.some((item) => item.id === other.testId));
+  await assign({ officeEmployeeId: "OFFICE-LOCAL", testId: other.testId, dueDate: "2030-01-31" });
   const officeList = await request("/api/office/tests", { cookie: officeCookie });
   assert.ok(officeList.body.tests.some((item) => item.id === other.testId));
   const officeStart = await request(`/api/office/tests/${other.testId}/attempts`, { cookie: officeCookie, method: "POST" });
@@ -190,7 +210,7 @@ test("assessments draw only from the course bank, never expose answers, persist 
   await request(`/api/questions/${safetyIds[0]}`, { method: "PATCH", body: JSON.stringify({ prompt: "Safety 1 (revised)", type: "multiple-choice", options: ["A", "B", "C", "D"], correctAnswer: 3 }) });
   await request(`/api/questions/${safetyIds[1]}/archive`, { method: "POST", body: JSON.stringify({ archived: true }) });
   const snapshot = (await db.query("SELECT question_snapshot, score FROM test_attempts WHERE id=$1", [attempt.id])).rows[0];
-  assert.equal(snapshot.score, 75);
+  assert.equal(snapshot.score, 50);
   assert.deepEqual(snapshot.question_snapshot.map((question) => question.id), attempt.questions.map((question) => question.id));
   assert.ok(!snapshot.question_snapshot.some((question) => question.prompt === "Safety 1 (revised)"));
   const attempts = await request(`/api/tests/${safety.testId}/attempts`);
@@ -206,26 +226,39 @@ test("fixed selection uses the administrator-defined order consistently; shuffli
   assert.equal(reorder.response.status, 200, JSON.stringify(reorder.body));
   assert.deepEqual(reorder.body.questions.map((question) => question.id), [ids[4], ids[2], ids[0], ids[1], ids[3]]);
   await request(`/api/courses/${course.id}/publish`, { method: "POST" });
+  await assign({ driverId: "DRV-LOCAL", testId: course.testId, dueDate: "2030-01-31" });
 
+  // Every answer deliberately wrong keeps the assignment open across rounds (passing would complete it).
+  const wrongAnswersFor = async (attemptId, questions) => {
+    const correct = await correctAnswersFor(attemptId);
+    return Object.fromEntries(questions.map((question) => [question.id, (correct[question.id] + 1) % question.options.length]));
+  };
   for (let round = 0; round < 3; round += 1) {
     const start = await request(`/api/driver/tests/${course.testId}/attempts`, { cookie: driverCookie, method: "POST" });
-    assert.equal(start.response.status, 201);
+    assert.equal(start.response.status, 201, JSON.stringify(start.body));
     assert.deepEqual(start.body.attempt.questions.map((question) => question.id), [ids[4], ids[2], ids[0]]);
     assert.deepEqual(start.body.attempt.questions[0].options, ["Alpha", "Bravo", "Charlie", "Delta"], "answer order preserved when shuffling is off");
-    await request(`/api/driver/attempts/${start.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await correctAnswersFor(start.body.attempt.id) }) });
+    const submit = await request(`/api/driver/attempts/${start.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await wrongAnswersFor(start.body.attempt.id, start.body.attempt.questions) }) });
+    assert.equal(submit.body.result.score, 0);
   }
 
-  // Turning on answer shuffling re-orders choices but keeps grading correct.
+  // Turning on answer shuffling re-orders choices but keeps grading correct (shuffled wrong answers still score 0).
   await request(`/api/courses/${course.id}`, { method: "PATCH", body: JSON.stringify({ randomizeAnswers: true }) });
   let shuffledSeen = false;
   for (let round = 0; round < 6 && !shuffledSeen; round += 1) {
     const start = await request(`/api/driver/tests/${course.testId}/attempts`, { cookie: driverCookie, method: "POST" });
     assert.equal(start.response.status, 201, JSON.stringify(start.body));
     if (start.body.attempt.questions.some((question) => question.options.join() !== "Alpha,Bravo,Charlie,Delta")) shuffledSeen = true;
-    const submit = await request(`/api/driver/attempts/${start.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await correctAnswersFor(start.body.attempt.id) }) });
-    assert.equal(submit.body.result.score, 100);
+    const submit = await request(`/api/driver/attempts/${start.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await wrongAnswersFor(start.body.attempt.id, start.body.attempt.questions) }) });
+    assert.equal(submit.body.result.score, 0);
   }
   assert.ok(shuffledSeen);
+  // Finally a correct submission passes and completes the record.
+  const last = await request(`/api/driver/tests/${course.testId}/attempts`, { cookie: driverCookie, method: "POST" });
+  assert.equal(last.response.status, 201, JSON.stringify(last.body));
+  const passed = await request(`/api/driver/attempts/${last.body.attempt.id}/submit`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ answers: await correctAnswersFor(last.body.attempt.id) }) });
+  assert.equal(passed.body.result.score, 100);
+  assert.equal(passed.body.course.status, "Completed");
 });
 
 test("legacy question banks and tests are migrated non-destructively into courses", async () => {
@@ -251,7 +284,8 @@ test("legacy question banks and tests are migrated non-destructively into course
   const banks = (await request("/api/question-banks")).body.banks;
   assert.equal(banks.find((item) => item.id === bank.body.bank.id).courseId, migrated.id);
 
-  // The migrated legacy test still generates with its original rules (1 MC + 1 TF) from the course bank.
+  // The migrated legacy test still generates with its original rules (1 MC + 1 TF) from the course bank once assigned.
+  await assign({ driverId: "DRV-LOCAL", testId: legacyTest.body.test.id, dueDate: "2030-01-31" });
   const start = await request(`/api/driver/tests/${legacyTest.body.test.id}/attempts`, { cookie: driverCookie, method: "POST" });
   assert.equal(start.response.status, 201, JSON.stringify(start.body));
   assert.deepEqual(start.body.attempt.questions.map((question) => question.type).sort(), ["multiple-choice", "true-false"]);

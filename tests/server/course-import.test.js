@@ -158,8 +158,12 @@ test("uploaded presentations and documents are stored on the server and served b
   assert.equal(download.response.headers.get("content-type"), "application/vnd.openxmlformats-officedocument.presentationml.presentation");
   assert.ok(Buffer.isBuffer(download.body) && download.body.equals(bytes));
 
-  // Participants can read content of published courses but cannot manage it.
+  // Participants can read content only for courses assigned to them, and can never manage it.
   const driverCookie = await signIn({ email: "driver@delgado.local", password: "local-only-change-me" });
+  assert.equal((await request("/api/courses/COURSE-CUSTOM-7/content/CONTENT-CUSTOM-7A/file", { cookie: driverCookie })).response.status, 403);
+  const custom = (await request("/api/courses/COURSE-CUSTOM-7")).body.course;
+  const assigned = await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-LOCAL", testId: custom.testId, dueDate: "2030-01-31" }) });
+  assert.equal(assigned.response.status, 201, JSON.stringify(assigned.body));
   assert.equal((await request("/api/courses/COURSE-CUSTOM-7/content/CONTENT-CUSTOM-7A/file", { cookie: driverCookie })).response.status, 200);
   assert.equal((await request("/api/courses/COURSE-CUSTOM-7/content/CONTENT-CUSTOM-7A", { cookie: driverCookie, method: "DELETE" })).response.status, 403);
 

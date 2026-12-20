@@ -42,6 +42,7 @@ import {
   renderDriverTests,
   renderQuestionBank,
   renderTestBuilder,
+  setBackendApiVersion,
   setParticipantRole
 } from "./backend.js?v=20261219";
 import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
@@ -51,6 +52,14 @@ import {
   renderOfficeDashboard as renderOfficePortal,
   setupDashboardHandlers
 } from "./dashboard-ui.js?v=20261219";
+import {
+  activeCourse,
+  configureLearningUi,
+  courseListMarkup,
+  courseStats,
+  loadMyCourses,
+  openCourse
+} from "./learning.js?v=20261220";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
@@ -63,7 +72,6 @@ const dialog = document.querySelector("#dialog");
 const toast = document.querySelector("#toast");
 const navToggle = document.querySelector("#nav-toggle");
 const sidebarBrandToggle = document.querySelector("#sidebar-brand-toggle");
-const navScrim = document.querySelector("#nav-scrim");
 const sidebar = document.querySelector("#sidebar");
 const shell = document.querySelector(".shell");
 
@@ -88,21 +96,40 @@ let courseDraftContent = [];
 let courseDraftFiles = new Map();
 let reportFilters = { driverId: "all", courseId: "all", status: "all" };
 
-function setNavigationOpen(open) {
-  if (!navToggle || !sidebarBrandToggle) return;  // Guard check
-  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-  const expanded = isCompact && open;
-  const isExpanded = isCompact ? expanded : open;
-  sidebar.classList.toggle("is-open", isExpanded);
-  shell.classList.toggle("sidebar-open", isExpanded && !isCompact);
-  document.body.classList.toggle("nav-open", expanded);
-  navToggle.setAttribute("aria-expanded", String(isExpanded));
-  sidebarBrandToggle.setAttribute("aria-expanded", String(isExpanded));
-  navScrim.classList.toggle("is-visible", expanded);
-}
-
+// Two navigation surfaces share one role-based item list and are never open at the same time:
+//  - desktop (> 1100px): the blue sidebar expands as an overlay (hover / click / keyboard);
+//  - compact (<= 1100px, tablets and phones): the white dropdown under the brand button in the top bar.
+// At compact widths the sidebar is removed from the layout entirely (display: none), so it can never open.
 function isCompactNavigation() {
   return window.matchMedia("(max-width: 1100px)").matches;
+}
+
+function setNavigationOpen(open) {
+  if (!sidebarBrandToggle) return;
+  const expanded = Boolean(open) && !isCompactNavigation();
+  sidebar.classList.toggle("is-open", expanded);
+  shell.classList.toggle("sidebar-open", expanded);
+  sidebarBrandToggle.setAttribute("aria-expanded", String(expanded));
+  if (expanded) setDropdownOpen(false);
+}
+
+function setDropdownOpen(open) {
+  if (!dropdownNav || !navToggle) return;
+  const expanded = Boolean(open) && isCompactNavigation();
+  dropdownNav.classList.toggle("is-open", expanded);
+  navToggle.setAttribute("aria-expanded", String(expanded));
+  if (expanded) {
+    fitDropdownToViewport();
+    setNavigationOpen(false);
+  } else {
+    dropdownNav.style.maxHeight = "";
+    dropdownNav.style.maxWidth = "";
+  }
+}
+
+function closeAllNavigation() {
+  setNavigationOpen(false);
+  setDropdownOpen(false);
 }
 
 function closeDesktopNavigationWhenOutside() {
@@ -137,14 +164,28 @@ const navigationIcons = {
   "audit-log": "🔍",
   "integrations": "⚙️",
   "my-training": "📚",
-  "my-tests": "✓",
+  "my-tests": "📝",
   "certificate": "🏆",
   "question-bank": "❓",
   "test-builder": "🔨",
   "accounts": "🔐"
 };
 
+// The copyright year is taken from the clock at load time, so the notice never goes stale.
+const copyrightYear = document.querySelector("#copyright-year");
+if (copyrightYear) copyrightYear.textContent = String(new Date().getFullYear());
+
 configureBackendUi({ main, dialog, toast });
+configureLearningUi({
+  main,
+  toast,
+  onOpen: () => {
+    view = "my-course";
+    renderNav();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  },
+  onReturn: () => setView("dashboard")
+});
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -210,7 +251,7 @@ function renderRoleOptions() {
     document.querySelector(".workspace").innerHTML = backendUser
       ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
       : '<span class="status-dot"></span> Sign-in required';
-    document.querySelector("footer").textContent = backendUser
+    document.querySelector(".footer-note").textContent = backendUser
       ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
       : "Delgado Logistics LMS · Sign in required";
     document.querySelector("#reset").hidden = true;
@@ -261,18 +302,29 @@ function renderProfileAvatar(role) {
   avatar.innerHTML = icon.svg;
 }
 
+// Driver and office employee portals share one menu: My training, My tests, My certificates.
+const participantViews = (trainingLabel) => [["dashboard", trainingLabel], ["my-tests", "My tests"], ["certificate", "My certificates"]];
+
+function isParticipantNavigation() {
+  return backendMode ? backendUser?.role !== "admin" : selectedRole !== "admin";
+}
+
+// The participant dashboard is "My training", so it uses the training icon rather than the admin chart.
+function navigationIcon(id) {
+  if (id === "dashboard" && isParticipantNavigation()) return navigationIcons["my-training"];
+  return navigationIcons[id] || "•";
+}
+
 function renderNav() {
   const items = backendMode
     ? backendUser?.role === "admin"
       ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"]]
-      : backendUser?.role === "office_employee"
-        ? [["dashboard", "My office training"], ["my-tests", "My tests"]]
-        : [["dashboard", "My training"], ["my-tests", "My tests"], ["certificate", "Certificate"]]
+      : participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training")
     : selectedRole === "admin"
       ? adminViews
-      : [["dashboard", "My training"], ["certificate", "Certificate"]];
+      : [["dashboard", "My training"], ["certificate", "My certificates"]];
   nav.innerHTML = items.map(([id, label]) =>
-    `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon" aria-hidden="true">${navigationIcons[id] || "•"}</span> <span class="nav-label">${label}</span></button>`
+    `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon" aria-hidden="true">${navigationIcon(id)}</span><span class="nav-label">${label}</span></button>`
   ).join("");
   breadcrumb.textContent = items.find(([id]) => id === view)?.[1] || "Training";
   
@@ -283,7 +335,7 @@ function renderNav() {
 function renderDropdownNav(items) {
   if (!dropdownNav) return;
   dropdownNav.innerHTML = items.map(([id, label]) =>
-    `<button class="dropdown-menu-item ${view === id ? "active" : ""}" data-view="${id}"><span class="dropdown-icon" aria-hidden="true">${navigationIcons[id] || "•"}</span> <span class="dropdown-label">${label}</span></button>`
+    `<button class="dropdown-menu-item ${view === id ? "active" : ""}" data-view="${id}"><span class="dropdown-icon" aria-hidden="true">${navigationIcon(id)}</span><span class="dropdown-label">${label}</span></button>`
   ).join("");
 }
 
@@ -536,43 +588,39 @@ function renderDashboard() {
   renderAdminDashboardUI();
 }
 
-// Authenticated driver / office employee portal backed by server-managed tests
+// Authenticated driver / office employee portal: every course assigned to the signed-in employee, read
+// from the server with saved progress, scores, and completion status.
 async function renderBackendPortal() {
   const user = backendUser;
   const isOffice = user.role === "office_employee";
   main.innerHTML = '<div class="card empty">Loading your training portal…</div>';
-  let tests = [];
+  let courses = [];
   let loadError = null;
   try {
-    ({ tests } = await apiRequest(isOffice ? "/api/office/tests" : "/api/driver/tests"));
+    courses = await loadMyCourses();
   } catch (error) {
     loadError = error;
   }
   if (backendUser !== user || view !== "dashboard") return;
-  const passed = tests.filter((test) => test.passed).length;
-  const stats = {
-    assignedCourses: tests.length,
-    completedCourses: passed,
-    dueThisWeek: 0,
-    overdue: 0,
-    completionPercentage: tests.length ? Math.round(passed / tests.length * 100) : 0,
-    certificates: passed,
-    department: "—"
-  };
+  const stats = { ...courseStats(courses), department: user.department || "—" };
   main.innerHTML = isOffice ? await renderOfficePortal(user, stats) : await renderDriverPortal(user, stats);
   const list = document.querySelector(isOffice ? "#office-courses-list" : "#driver-courses-list");
   if (list) {
     if (loadError) {
       list.innerHTML = `<div class="notice error">${escapeHtml(loadError.message)}</div>`;
-    } else if (!tests.length) {
-      list.innerHTML = '<p class="text-muted">No published tests are assigned to you yet.</p>';
     } else {
-      list.innerHTML = `<ul class="portal-test-list">${tests.map((test) => `<li class="portal-test-item">
-        <div><strong>${escapeHtml(test.title)}</strong><br><span class="muted">${test.passingScore}% to pass · ${test.attemptsRemaining} attempt${test.attemptsRemaining === 1 ? "" : "s"} remaining</span></div>
-        <span class="badge ${test.passed ? "completed" : test.hasInProgress ? "in-progress" : "open"}">${test.passed ? "Passed" : test.hasInProgress ? "In progress" : "Open"}</span>
-      </li>`).join("")}</ul>
-      <div class="actions"><button class="btn" data-view="my-tests">Open my tests</button></div>`;
+      list.innerHTML = courseListMarkup(courses, { emptyMessage: "No courses have been assigned to you yet. Assigned training appears here automatically." });
     }
+  }
+  const notifications = document.querySelector("#driver-notifications");
+  if (notifications) {
+    const overdue = courses.filter((course) => course.overdue);
+    const dueSoon = courses.filter((course) => !course.overdue && course.status === "Open" && course.dueDate && (new Date(`${course.dueDate}T23:59:59`) - Date.now()) <= 7 * 24 * 60 * 60 * 1000);
+    const items = [
+      ...overdue.map((course) => `<li class="notice error">“${escapeHtml(course.title)}” was due ${formatDate(course.dueDate)}.</li>`),
+      ...dueSoon.map((course) => `<li class="notice warning">“${escapeHtml(course.title)}” is due ${formatDate(course.dueDate)}.</li>`)
+    ];
+    notifications.innerHTML = items.length ? `<ul class="portal-notifications">${items.join("")}</ul>` : '<p class="text-muted">No new notifications</p>';
   }
   const opportunities = document.querySelector("#office-dev-opportunities");
   if (opportunities) opportunities.innerHTML = '<p class="text-muted">No development opportunities have been published yet.</p>';
@@ -818,7 +866,7 @@ function backendCourseForm(course = null) {
       <div class="field full"><label class="checkbox"><input name="acknowledgmentRequired" type="checkbox" ${course?.acknowledgmentRequired ? "checked" : ""}> Require acknowledgment</label><label class="checkbox"><input name="requireUploads" type="checkbox" ${course?.requireUploads !== false ? "checked" : ""}> Require uploaded content before assessment</label></div>
       ${course ? `<div class="field full"><strong>Training content</strong>
         <ol class="course-edit-list" id="backend-course-content">${course.content.length ? course.content.map((item) => `<li class="course-content-row"><div class="course-content-name"><strong>${escapeHtml(item.fileName || item.title)}</strong><small>${contentLabel(item.type)}${item.size ? ` · ${Math.round(item.size / 1024)} KB` : ""}${item.hasFile ? "" : item.type === "text" ? "" : " · no file uploaded"}</small></div><div class="course-content-actions">${item.hasFile ? `<a class="btn secondary small" href="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn danger small" type="button" data-course-action="remove-content" data-course-id="${escapeHtml(course.id)}" data-content-id="${escapeHtml(item.id)}">Remove</button></div></li>`).join("") : '<li class="muted">No training content yet.</li>'}</ol>
-        <label for="backend-course-files" class="btn secondary small csv-picker">Add training files</label><input id="backend-course-files" class="sr-only" type="file" accept=".ppt,.pptx,.pdf,.mp4" multiple data-course-id="${escapeHtml(course.id)}"><small class="muted">PPTX, PDF, and MP4 files are stored on the server.</small></div>` : ""}
+        <label for="backend-course-files" class="btn secondary small csv-picker">Add training files</label><input id="backend-course-files" class="sr-only" type="file" accept=".ppt,.pptx,.pdf,.mp4,.webm,.png,.jpg,.jpeg,.gif,.webp,.svg,.doc,.docx,.xls,.xlsx,.txt" multiple data-course-id="${escapeHtml(course.id)}"><small class="muted">PowerPoint, PDF, image, video (MP4/WebM), and document files are stored on the server and shown to employees in the course viewer.</small></div>` : ""}
       <fieldset class="field full assessment-settings">
         <legend>Assessment settings</legend>
         <div class="form-grid">
@@ -1005,6 +1053,7 @@ function renderOfficeEmployees() {
 }
 
 function renderAssignments() {
+  if (backendMode) return renderBackendAssignments();
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Assignments</h1><p class="lead">Assign recurring training, expiration dates, and remedial follow-up.</p></div>
@@ -1029,6 +1078,7 @@ function assignmentTable(filter, records = state.assignments) {
 }
 
 function renderReports() {
+  if (backendMode) return renderBackendReports();
   if (!state.drivers.some((driver) => driver.id === reportFilters.driverId)) reportFilters.driverId = "all";
   if (!state.courses.some((course) => course.id === reportFilters.courseId)) reportFilters.courseId = "all";
   const assignments = filterReportAssignments(state, reportFilters);
@@ -1053,6 +1103,208 @@ function renderReports() {
       const assignment = assignmentFor(attempt.assignmentId);
       return `<tr><td>${formatDate(attempt.attemptedAt.slice(0, 10))}</td><td>${escapeHtml(driverFor(assignment?.driverId)?.name)}</td><td>${escapeHtml(courseFor(assignment?.courseId)?.title)}</td><td>${attempt.score}%</td><td>${attempt.passed ? "Passed" : "Failed"}</td></tr>`;
     }).join("") : '<tr><td colspan="5" class="muted">No assessment attempts match these filters.</td></tr>'}</tbody></table></div></section>`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Authenticated mode: training records live on the server. Progress, scores, and completion dates are
+// written by the participant portals and surface here automatically.
+// ---------------------------------------------------------------------------------------------
+let backendAssignments = [];
+let backendReportFilters = { personId: "all", courseId: "all", status: "all" };
+
+function backendAssignmentStatus(record) {
+  if (record.status === "Completed") return "Completed";
+  if (record.status === "Failed") return "Failed";
+  if (record.status === "Expired") return "Expired";
+  if (record.due_date && String(record.due_date).slice(0, 10) < new Date().toISOString().slice(0, 10)) return "Overdue";
+  if (Number(record.progress_percent) > 0 || Number(record.graded_attempts) > 0) return "In progress";
+  return "Open";
+}
+
+function backendPersonLabel(record) {
+  if (record.driver_id) return { name: record.driver_name || record.driver_id, id: record.employee_id || record.driver_id, type: "Driver" };
+  return { name: `${record.first_name || ""} ${record.last_name || ""}`.trim() || record.office_employee_id, id: record.office_employee_id_label || record.office_employee_id, type: "Office employee" };
+}
+
+function backendAssignmentRows(records) {
+  if (!records.length) return '<tr><td colspan="9" class="muted">No training records match these filters.</td></tr>';
+  return records.map((record) => {
+    const person = backendPersonLabel(record);
+    const status = backendAssignmentStatus(record);
+    const progress = Number(record.progress_percent || 0);
+    return `<tr data-assignment-row="${escapeHtml(record.id)}">
+      <td>${escapeHtml(person.name)}<br><span class="muted">${escapeHtml(person.id)} · ${person.type}</span></td>
+      <td><strong>${escapeHtml(record.course_title || record.course_name)}</strong>${record.course_category ? `<br><span class="muted">${escapeHtml(record.course_category)}</span>` : ""}</td>
+      <td>${formatDate(String(record.due_date).slice(0, 10))}</td>
+      <td><span class="badge ${status.toLowerCase().replaceAll(" ", "-")}">${status}</span></td>
+      <td><div class="progress" aria-label="${progress}% complete"><span style="width:${progress}%"></span></div><small>${progress}%${record.content_count ? ` · ${record.completed_content_count}/${record.content_count} items` : ""}</small></td>
+      <td>${record.graded_attempts ?? record.attempt_count ?? 0}${record.max_attempts ? ` / ${record.max_attempts}` : ""}</td>
+      <td>${record.score == null ? "—" : `${record.score}%`}${record.last_attempt_passed == null ? "" : `<br><span class="muted">${record.last_attempt_passed ? "Passed" : "Failed"}${record.passing_score ? ` · ${record.passing_score}% required` : ""}</span>`}</td>
+      <td>${record.completed_at ? formatDate(String(record.completed_at).slice(0, 10)) : "—"}</td>
+      <td>${record.status === "Open" ? `<button class="btn secondary small" data-assignment-due="${escapeHtml(record.id)}">Change due date</button>` : "—"}</td>
+    </tr>`;
+  }).join("");
+}
+
+function backendAssignmentTable(records) {
+  return `<div class="table-wrap"><table class="assignment-table">
+    <thead><tr><th>Employee</th><th>Course</th><th>Due</th><th>Status</th><th>Progress</th><th>Attempts</th><th>Latest score</th><th>Completed</th><th>Actions</th></tr></thead>
+    <tbody>${backendAssignmentRows(records)}</tbody></table></div>`;
+}
+
+function filterBackendAssignments(filter) {
+  return backendAssignments.filter((record) => filter === "all" || backendAssignmentStatus(record) === filter);
+}
+
+async function renderBackendAssignments() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Assignments</h1><p class="lead">Training assigned to drivers and office employees. Progress, scores, and completion dates update as employees work through their courses.</p></div>
+      <div class="actions"><button class="btn secondary" data-open-bulk-assignment>Bulk assign training</button><button class="btn" data-open="assignment-form">Assign training</button></div>
+    </div>
+    <div class="toolbar">
+      <label class="sr-only" for="assignment-filter">Filter assignments</label>
+      <select id="assignment-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}">${status}</option>`).join("")}</select>
+    </div>
+    <div id="assignment-table"><div class="card empty">Loading training records…</div></div>`;
+  try {
+    ({ assignments: backendAssignments } = await apiRequest("/api/training-assignments"));
+    const target = document.querySelector("#assignment-table");
+    if (target) target.innerHTML = backendAssignmentTable(backendAssignments);
+  } catch (error) {
+    const target = document.querySelector("#assignment-table");
+    if (target) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function backendReportSummary(records) {
+  const completed = records.filter((record) => record.status === "Completed").length;
+  const failed = records.filter((record) => record.status === "Failed").length;
+  const overdue = records.filter((record) => backendAssignmentStatus(record) === "Overdue").length;
+  const inProgress = records.filter((record) => backendAssignmentStatus(record) === "In progress").length;
+  const averageProgress = records.length ? Math.round(records.reduce((sum, record) => sum + Number(record.progress_percent || 0), 0) / records.length) : 0;
+  return { total: records.length, completed, failed, overdue, inProgress, averageProgress, completionRate: records.length ? Math.round(completed / records.length * 100) : 0 };
+}
+
+function filteredBackendReport() {
+  return backendAssignments.filter((record) => {
+    const personId = record.driver_id || record.office_employee_id;
+    if (backendReportFilters.personId !== "all" && personId !== backendReportFilters.personId) return false;
+    if (backendReportFilters.courseId !== "all" && record.test_id !== backendReportFilters.courseId) return false;
+    if (backendReportFilters.status !== "all" && backendAssignmentStatus(record) !== backendReportFilters.status) return false;
+    return true;
+  });
+}
+
+function backendReportCsv(records) {
+  const rows = [["Employee", "Employee ID", "Type", "Course", "Category", "Assigned", "Due", "Status", "Progress %", "Attempts", "Latest score", "Best score", "Result", "Completed"]];
+  for (const record of records) {
+    const person = backendPersonLabel(record);
+    rows.push([person.name, person.id, person.type, record.course_title || record.course_name, record.course_category || "", String(record.created_at).slice(0, 10), String(record.due_date).slice(0, 10),
+      backendAssignmentStatus(record), record.progress_percent ?? 0, record.graded_attempts ?? record.attempt_count ?? 0, record.score ?? "", record.best_score ?? "",
+      record.last_attempt_passed == null ? "" : record.last_attempt_passed ? "Passed" : "Failed", record.completed_at ? String(record.completed_at).slice(0, 10) : ""]);
+  }
+  return rows.map((row) => row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(",")).join("\n");
+}
+
+function renderBackendReportBody() {
+  const records = filteredBackendReport();
+  const summary = backendReportSummary(records);
+  const people = new Map();
+  const courses = new Map();
+  for (const record of backendAssignments) {
+    const person = backendPersonLabel(record);
+    people.set(record.driver_id || record.office_employee_id, `${person.name} (${person.id})`);
+    courses.set(record.test_id, record.course_title || record.course_name);
+  }
+  const target = document.querySelector("#backend-report");
+  if (!target) return;
+  target.innerHTML = `
+    <div class="toolbar section">
+      <label for="report-person-filter">Employee</label>
+      <select id="report-person-filter"><option value="all">All employees</option>${[...people].map(([id, label]) => `<option value="${escapeHtml(id)}" ${backendReportFilters.personId === id ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+      <label for="report-course-filter">Course</label>
+      <select id="report-course-filter"><option value="all">All courses</option>${[...courses].map(([id, label]) => `<option value="${escapeHtml(id)}" ${backendReportFilters.courseId === id ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+      <label for="report-status-filter">Training status</label>
+      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}" ${backendReportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
+    </div>
+    <div class="grid cards section">
+      ${metric("Completion rate", `${summary.completionRate}%`, `${summary.completed} of ${summary.total} assignments completed`)}
+      ${metric("Average progress", `${summary.averageProgress}%`, "Across the filtered records")}
+      ${metric("In progress", summary.inProgress, `${summary.overdue} overdue`)}
+      ${metric("Not passed", summary.failed, "Attempts exhausted")}
+    </div>
+    <section class="section"><h2>Training register</h2>${backendAssignmentTable(records)}</section>`;
+}
+
+async function renderBackendReports() {
+  main.innerHTML = `
+    <div class="page-head">
+      <div><h1>Reports</h1><p class="lead">Completion, progress, and assessment results from the server training records.</p></div>
+      <button class="btn" id="export-csv">Export CSV</button>
+    </div>
+    <div id="backend-report"><div class="card empty">Loading training records…</div></div>`;
+  try {
+    ({ assignments: backendAssignments } = await apiRequest("/api/training-assignments"));
+    renderBackendReportBody();
+  } catch (error) {
+    const target = document.querySelector("#backend-report");
+    if (target) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function backendAssignmentForm() {
+  let drivers = [];
+  let employees = [];
+  let tests = [];
+  try {
+    [{ drivers }, { employees }, { tests }] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/office-employees"), apiRequest("/api/tests")]);
+  } catch (error) {
+    notify(error.message);
+    return;
+  }
+  // Publishing only makes an assessment assignable; nobody sees it until it is assigned here.
+  const published = tests.filter((test) => test.published).map((test) => ({ testId: test.id, title: test.title, audience: test.audience || "Both" }));
+  openDialog("Assign training", `
+    <form id="backend-assignment-form" class="form-grid">
+      <div class="field full"><label for="assignment-audience">Training audience</label><select id="assignment-audience" name="audience"><option value="driver">Driver</option><option value="office">Office Employee</option></select></div>
+      <div class="field full" data-audience="driver"><label for="assignment-driver">Driver</label><select id="assignment-driver" name="driverId"><option value="">Select a driver</option>${drivers.filter((driver) => driver.status === "Active").map((driver) => `<option value="${escapeHtml(driver.id)}">${escapeHtml(driver.name)} (${escapeHtml(driver.employeeId || driver.id)})</option>`).join("")}</select></div>
+      <div class="field full" data-audience="office" hidden><label for="assignment-office">Office employee</label><select id="assignment-office" name="officeEmployeeId"><option value="">Select an office employee</option>${employees.filter((employee) => employee.status === "Active").map((employee) => `<option value="${escapeHtml(employee.id)}">${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)} (${escapeHtml(employee.employeeId || employee.id)})</option>`).join("")}</select></div>
+      <div class="field full"><label for="assignment-course">Course</label><select id="assignment-course" name="testId" required><option value="">Select a published course</option>${published.map((course) => `<option value="${escapeHtml(course.testId)}" data-audience-scope="${escapeHtml(course.audience)}">${escapeHtml(course.title)} · ${escapeHtml(course.audience)}</option>`).join("")}</select>${published.length ? "" : '<small class="muted">Publish a course from the Course library before assigning it.</small>'}</div>
+      <div class="field"><label for="assignment-due">Due date</label><input id="assignment-due" name="dueDate" type="date" required></div>
+      <div class="actions field full"><button class="btn" type="submit">Assign training</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
+    </form>`);
+}
+
+async function submitBackendAssignmentForm(form) {
+  const data = new FormData(form);
+  const audience = data.get("audience");
+  const body = { testId: data.get("testId"), dueDate: data.get("dueDate") };
+  if (audience === "office") body.officeEmployeeId = data.get("officeEmployeeId");
+  else body.driverId = data.get("driverId");
+  if (!(body.driverId || body.officeEmployeeId)) throw new Error(audience === "office" ? "Select an office employee." : "Select a driver.");
+  await apiRequest("/api/training-assignments", { method: "POST", body });
+  notify("Training assigned.");
+  dialog.close();
+  render();
+}
+
+async function changeBackendAssignmentDueDate(assignmentId) {
+  const record = backendAssignments.find((item) => item.id === assignmentId);
+  if (!record) return;
+  const next = window.prompt("New due date (YYYY-MM-DD)", String(record.due_date).slice(0, 10));
+  if (!next) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) {
+    notify("Enter the due date as YYYY-MM-DD.");
+    return;
+  }
+  try {
+    await apiRequest(`/api/training-assignments/${encodeURIComponent(assignmentId)}`, { method: "PATCH", body: { dueDate: next } });
+    notify("Due date updated.");
+    render();
+  } catch (error) {
+    notify(error.message);
+  }
 }
 
 async function openBulkAssignment() {
@@ -1582,6 +1834,7 @@ function renderIntegrations() {
 }
 
 function renderCertificate() {
+  if (backendMode) return renderBackendCertificates();
   const driver = driverFor(selectedRole);
   const completed = state.assignments.filter((item) => item.driverId === selectedRole && item.status === "Completed");
   if (!completed.length) {
@@ -1602,6 +1855,39 @@ function renderCertificate() {
       <p class="certificate-meta">Demo employee ID ${escapeHtml(driver?.id)} · Completed ${formatDate(assignment.completedAt)} · Score ${assignment.score}%</p>
       <p class="certificate-meta">Not an official compliance record</p>
     </article>`;
+}
+
+// Authenticated mode: certificates come from the participant's completed server training records.
+async function renderBackendCertificates() {
+  const user = backendUser;
+  main.innerHTML = `<div class="page-head"><div><h1>My certificates</h1><p class="lead">Completion certificates for the courses you have passed.</p></div></div><div id="certificate-list" class="card empty">Loading your completions…</div>`;
+  let completed = [];
+  try {
+    completed = (await loadMyCourses()).filter((course) => course.status === "Completed");
+  } catch (error) {
+    const target = document.querySelector("#certificate-list");
+    if (target) target.outerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+    return;
+  }
+  if (backendUser !== user || view !== "certificate") return;
+  const target = document.querySelector("#certificate-list");
+  if (!target) return;
+  if (!completed.length) {
+    target.textContent = "No completed courses yet. Pass a course assessment to earn a certificate.";
+    return;
+  }
+  const name = user.displayName || user.email;
+  const employeeId = user.driverId || user.officeEmployeeId || "";
+  target.outerHTML = `<div class="actions no-print section"><button class="btn secondary" id="print-certificate">Print</button></div>
+    <div class="certificate-list">${completed.map((course) => `<article class="certificate">
+      <div class="eyebrow">DELGADO LOGISTICS • TRAINING CENTER</div>
+      <h1>Certificate of Completion</h1>
+      <p>This certifies that</p>
+      <div class="certificate-name">${escapeHtml(name)}</div>
+      <p>has successfully completed</p>
+      <h2>${escapeHtml(course.title)}</h2>
+      <p class="certificate-meta">Employee ID ${escapeHtml(employeeId)} · Completed ${formatDate(String(course.completedAt).slice(0, 10))} · Score ${course.score}%</p>
+    </article>`).join("")}</div>`;
 }
 
 function render() {
@@ -1647,7 +1933,7 @@ function render() {
     }
   }
   renderNav();
-  if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests"] : [])].includes(view)) view = "dashboard";
+  if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests", "my-course"] : [])].includes(view)) view = "dashboard";
   const renderers = {
     dashboard: renderDashboard,
     courses: renderCourses,
@@ -1662,6 +1948,7 @@ function render() {
     "question-bank": renderQuestionBank,
     "test-builder": renderTestBuilder,
     "my-tests": renderDriverTests,
+    "my-course": () => (activeCourse() ? openCourse(activeCourse().assignmentId) : renderDashboard()),
     accounts: renderAccountManagement
   };
   (renderers[view] || renderDashboard)();
@@ -1677,6 +1964,7 @@ async function initializeBackendMode() {
     const configuration = await health.json();
     backendMode = true;
     backendAuthMode = configuration.authMode;
+    setBackendApiVersion(configuration.apiVersion);
     try {
       const session = await apiRequest("/api/session");
       backendUser = session.user;
@@ -1861,7 +2149,7 @@ function contentType(fileName) {
 }
 
 function contentLabel(type) {
-  return { text: "Lesson text", pdf: "PDF document", video: "MP4 video", pptx: "PowerPoint presentation", ppt: "Legacy PowerPoint" }[type] || "Content";
+  return { text: "Lesson text", pdf: "PDF document", video: "MP4 video", pptx: "PowerPoint presentation", ppt: "Legacy PowerPoint", image: "Image", document: "Document" }[type] || "Content";
 }
 
 function addTrainingFiles(input) {
@@ -2331,34 +2619,22 @@ function certificateHtml(assignment) {
 }
 
 document.addEventListener("click", (event) => {
-  const navigationTrigger = event.target.closest("#nav-toggle, #sidebar-brand-toggle");
-  if (navigationTrigger) {
-    // For nav-toggle at compact widths, let the onclick handler take over
-    if (navigationTrigger.id === "nav-toggle" && window.matchMedia("(max-width: 1100px)").matches) {
-      // Let the onclick handler handle it
-      return;
-    }
-    
-    if (isCompactNavigation()) {
-      setNavigationOpen(navigationTrigger.id === "nav-toggle"
-        ? navToggle.getAttribute("aria-expanded") !== "true"
-        : sidebarBrandToggle.getAttribute("aria-expanded") !== "true");
-    } else if (event.detail === 0) {
-      setNavigationOpen(navigationTrigger.getAttribute("aria-expanded") !== "true");
-    } else {
-      setNavigationOpen(true);
-    }
+  if (event.target.closest("#nav-toggle")) {
+    // Compact widths: the brand button in the top bar toggles the white dropdown.
+    setDropdownOpen(!dropdownNav?.classList.contains("is-open"));
     return;
   }
-  if (event.target.closest("#nav-scrim")) {
-    setNavigationOpen(false);
+  if (event.target.closest("#sidebar-brand-toggle")) {
+    // Desktop: a mouse click keeps the hovered sidebar open; keyboard activation toggles it.
+    if (isCompactNavigation()) return;
+    setNavigationOpen(event.detail === 0 ? sidebarBrandToggle.getAttribute("aria-expanded") !== "true" : true);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
-    // Selecting a destination always closes the overlay menu
-    setNavigationOpen(false);
+    // Selecting a destination always closes whichever menu is open
+    closeAllNavigation();
   }
   if (target?.id === "backend-logout") {
     const user = backendUser;
@@ -2378,7 +2654,7 @@ document.addEventListener("click", (event) => {
     if (target.dataset.open === "course-form") (backendMode ? backendCourseForm() : courseForm());
     if (target.dataset.open === "driver-form") driverForm();
     if (target.dataset.open === "office-employee-form") officeEmployeeForm();
-    if (target.dataset.open === "assignment-form") assignmentForm();
+    if (target.dataset.open === "assignment-form") (backendMode ? backendAssignmentForm() : assignmentForm());
   }
   if (target?.hasAttribute("data-open-bulk-assignment")) openBulkAssignment();
   if (target?.hasAttribute("data-invite-driver")) {
@@ -2558,6 +2834,7 @@ document.addEventListener("click", (event) => {
       notify("Assigned training deleted.");
     }
   }
+  if (target?.hasAttribute("data-assignment-due") && backendMode) changeBackendAssignmentDueDate(target.dataset.assignmentDue);
   if (target?.hasAttribute("data-close-dialog")) dialog.close();
   if (target?.hasAttribute("data-download-certificate")) {
     const assignment = assignmentFor(target.dataset.downloadCertificate);
@@ -2590,7 +2867,19 @@ document.addEventListener("click", (event) => {
     drawPptxSlide(currentTrainingContext().course.content.find((item) => item.id === activeContentId));
   }
   if (target?.matches("[data-content-id]")) renderTrainingContent(target.dataset.contentId);
-  if (target?.id === "export-csv") {
+  if (target?.id === "export-csv" && backendMode) {
+    const records = filteredBackendReport();
+    if (!records.length) {
+      notify("No training records are available to export.");
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([backendReportCsv(records)], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `delgado-lms-training-register-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } else if (target?.id === "export-csv") {
     if (!filterReportAssignments(state, reportFilters).length) {
       notify("No training records are available to export.");
       return;
@@ -2635,6 +2924,15 @@ document.addEventListener("submit", (event) => {
   if (event.target.id === "backend-course-form") {
     event.preventDefault();
     submitBackendCourseForm(event.target);
+    return;
+  }
+  if (event.target.id === "backend-assignment-form") {
+    event.preventDefault();
+    const form = event.target;
+    submitBackendAssignmentForm(form).catch((error) => {
+      form.querySelector(".form-error")?.remove();
+      form.insertAdjacentHTML("afterbegin", `<div class="notice error form-error">${escapeHtml(error.message)}</div>`);
+    });
     return;
   }
   if (event.target.id === "account-suspend-form") {
@@ -2797,8 +3095,21 @@ document.addEventListener("change", (event) => {
       checkbox.checked = event.target.checked;
     });
   }
-  if (event.target.id === "assignment-filter") document.querySelector("#assignment-table").innerHTML = assignmentTable(event.target.value);
-  if (event.target.matches("#report-driver-filter, #report-course-filter, #report-status-filter")) {
+  if (event.target.id === "assignment-filter" && backendMode) {
+    document.querySelector("#assignment-table").innerHTML = backendAssignmentTable(filterBackendAssignments(event.target.value));
+  } else if (event.target.id === "assignment-filter") document.querySelector("#assignment-table").innerHTML = assignmentTable(event.target.value);
+  if (event.target.id === "assignment-audience") {
+    const audience = event.target.value;
+    for (const field of event.target.closest("form")?.querySelectorAll("[data-audience]") || []) field.hidden = field.dataset.audience !== audience;
+  }
+  if (backendMode && event.target.matches("#report-person-filter, #report-course-filter, #report-status-filter")) {
+    backendReportFilters = {
+      personId: document.querySelector("#report-person-filter").value,
+      courseId: document.querySelector("#report-course-filter").value,
+      status: document.querySelector("#report-status-filter").value
+    };
+    renderBackendReportBody();
+  } else if (event.target.matches("#report-driver-filter, #report-course-filter, #report-status-filter")) {
     reportFilters = {
       driverId: document.querySelector("#report-driver-filter").value,
       courseId: document.querySelector("#report-course-filter").value,
@@ -2837,7 +3148,7 @@ roleSelect.addEventListener("change", () => {
   if (backendMode) return;
   selectedRole = roleSelect.value;
   view = "dashboard";
-  setNavigationOpen(false);
+  closeAllNavigation();
   render();
 });
 
@@ -2851,21 +3162,41 @@ sidebar.addEventListener("focusout", (event) => {
   }
 });
 
-// Clicking anywhere outside the expanded desktop sidebar closes it (hover-leave covers the mouse case)
+// Pointer input outside an open menu closes it: the expanded desktop sidebar (hover-leave covers the mouse
+// case) and the compact dropdown (a tap anywhere outside the brand button / menu).
 document.addEventListener("pointerdown", (event) => {
-  if (isCompactNavigation() || !sidebar.classList.contains("is-open")) return;
-  if (!sidebar.contains(event.target)) setNavigationOpen(false);
+  if (sidebar.classList.contains("is-open") && !sidebar.contains(event.target)) setNavigationOpen(false);
+  if (dropdownNav?.classList.contains("is-open") && !event.target.closest(".brand-toggle-wrapper")) setDropdownOpen(false);
 });
 
 document.addEventListener("keydown", (event) => {
-  const expanded = sidebar.classList.contains("is-open");
-  if (event.key === "Escape" && expanded) {
+  if (event.key !== "Escape") return;
+  if (dropdownNav?.classList.contains("is-open")) {
+    setDropdownOpen(false);
+    navToggle.focus();
+  } else if (sidebar.classList.contains("is-open")) {
     setNavigationOpen(false);
-    (isCompactNavigation() ? navToggle : sidebarBrandToggle).focus();
+    sidebarBrandToggle.focus();
   }
 });
 
-window.matchMedia("(min-width: 1101px)").addEventListener("change", () => setNavigationOpen(false));
+// Crossing the breakpoint in either direction resets both menus so the other surface starts closed.
+window.matchMedia("(min-width: 1101px)").addEventListener("change", closeAllNavigation);
+
+// Wheel input over the open navigation overlay scrolls the menu list, never the page behind it. The list
+// handles its own scrolling natively; only input it cannot consume (at its ends, or when nothing overflows)
+// is stopped here so the background stays exactly where it was.
+sidebar.addEventListener("wheel", (event) => {
+  if (!sidebar.classList.contains("is-open")) return;
+  const scroller = [event.target.closest("#nav"), sidebar]
+    .find((element) => element && getComputedStyle(element).overflowY !== "hidden" && element.scrollHeight > element.clientHeight + 1);
+  if (scroller) {
+    const atTop = scroller.scrollTop <= 0 && event.deltaY < 0;
+    const atBottom = Math.ceil(scroller.scrollTop + scroller.clientHeight) >= scroller.scrollHeight && event.deltaY > 0;
+    if (!atTop && !atBottom) return;
+  }
+  event.preventDefault();
+}, { passive: false });
 
 document.querySelector("#reset").addEventListener("click", async () => {
   if (!window.confirm("Reset all local demo data and uploaded files?")) return;
@@ -2879,135 +3210,31 @@ document.querySelector("#reset").addEventListener("click", async () => {
   notify("Demo data reset.");
 });
 
-// Dropdown menu event listeners
-function toggleDropdownMenu() {
-  if (!dropdownNav || !navToggle) {
-    // Even if dropdownNav is null, we can still toggle aria-expanded
-    // This will help us debug if this function is being called
-    if (navToggle) {
-      const currentValue = navToggle.getAttribute("aria-expanded");
-      const newValue = currentValue !== "true" ? "true" : "false";
-      navToggle.setAttribute("aria-expanded", newValue);
-    }
-    return;
-  }
-  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-  dropdownNav.classList.toggle("is-open");
-  const isOpen = dropdownNav.classList.contains("is-open");
-  
-  // Explicitly set aria-expanded attribute
-  navToggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
-  
-  // At compact widths, also toggle sidebar for consistent navigation
-  if (isCompact) {
-    setNavigationOpen(isOpen);
-  }
-}
-
-function closeDropdownMenu() {
+// The dropdown overlays the page (absolute, never part of the layout flow) and is sized to the space left
+// under its toggle and to the viewport width, so it scrolls independently and never causes sideways overflow.
+function fitDropdownToViewport() {
   if (!dropdownNav || !navToggle) return;
-  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-  dropdownNav.classList.remove("is-open");
-  navToggle.setAttribute("aria-expanded", "false");
-  
-  if (isCompact) {
-    setNavigationOpen(false);
-  }
+  const toggle = navToggle.getBoundingClientRect();
+  const available = Math.floor(window.innerHeight - toggle.bottom - 12);
+  dropdownNav.style.maxHeight = available > 0 ? `${Math.max(available, 120)}px` : "";
+  dropdownNav.style.maxWidth = `${Math.max(160, Math.floor(window.innerWidth - toggle.left - 12))}px`;
 }
 
-function openDropdownMenu() {
-  if (!dropdownNav || !navToggle) return;
-  const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-  dropdownNav.classList.add("is-open");
-  navToggle.setAttribute("aria-expanded", "true");
-  
-  if (isCompact) {
-    setNavigationOpen(true);
-  }
-}
-
-// Handle dropdown menu interactions
-if (navToggle) {
-  // Try using onclick property directly
-  const originalOnclick = navToggle.onclick;
-  navToggle.onclick = function(event) {
-    // Directly toggle aria-expanded
-    // This avoids the double-toggle problem with the document handler
-    const current = navToggle.getAttribute("aria-expanded");
-    const newValue = current === "true" ? "false" : "true";
-    navToggle.setAttribute("aria-expanded", newValue);
-    
-    // Also toggle the dropdown menu and sidebar
-    if (dropdownNav) {
-      dropdownNav.classList.toggle("is-open");
-    }
-    
-    const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-    if (isCompact) {
-      const isOpen = newValue === "true";
-      sidebar.classList.toggle("is-open", isOpen);
-      document.body.classList.toggle("nav-open", isOpen);
-      navScrim.classList.toggle("is-visible", isOpen);
-    }
-    
-    // Call original onclick if it existed
-    if (originalOnclick) {
-      originalOnclick.call(this, event);
-    }
-    
-    return false;
-  };
-}
-
-// Open dropdown on hover (desktop)
-if (navToggle) {
-  navToggle.addEventListener("pointerenter", () => {
-    const hasCoarsePointer = window.matchMedia("(pointer: coarse)").matches;
-    const isCompact = window.matchMedia("(max-width: 1100px)").matches;
-    // Only open on hover if:
-    // 1. Device has fine pointer (not touch)
-    // 2. NOT in compact layout (at compact widths, we use click to toggle)
-    if (!hasCoarsePointer && !isCompact) {
-      openDropdownMenu();
-    }
-  });
-}
-
-// Close dropdown when hovering away
-if (dropdownNav) {
-  dropdownNav.addEventListener("pointerleave", closeDropdownMenu);
-  
-  // Keep menu open while hovering over it (desktop hover mode only; at compact widths the menu is
-  // click-to-toggle and must not reopen while its close transition is still catching pointer events)
-  dropdownNav.addEventListener("pointerenter", () => {
-    const hasCoarsePointer = window.matchMedia("(pointer: coarse)").matches;
-    if (!hasCoarsePointer && !isCompactNavigation()) openDropdownMenu();
-  });
-}
-
-// Close dropdown when clicking outside
-document.addEventListener("click", (event) => {
-  if (dropdownNav && !event.target.closest(".brand-toggle-wrapper")) {
-    closeDropdownMenu();
-  }
+window.addEventListener("resize", () => {
+  if (dropdownNav?.classList.contains("is-open")) fitDropdownToViewport();
 });
 
-// Close dropdown when selecting an item (on mobile/touch)
+// Wheel input over the open dropdown scrolls the menu itself; input it cannot consume never reaches the page.
 if (dropdownNav) {
-  dropdownNav.addEventListener("click", (event) => {
-    if (event.target.closest(".dropdown-menu-item")) {
-      closeDropdownMenu();
-    }
-  });
+  dropdownNav.addEventListener("wheel", (event) => {
+    if (!dropdownNav.classList.contains("is-open")) return;
+    const scrollable = dropdownNav.scrollHeight > dropdownNav.clientHeight + 1;
+    const atTop = dropdownNav.scrollTop <= 0 && event.deltaY < 0;
+    const atBottom = Math.ceil(dropdownNav.scrollTop + dropdownNav.clientHeight) >= dropdownNav.scrollHeight && event.deltaY > 0;
+    if (scrollable && !atTop && !atBottom) return;
+    event.preventDefault();
+  }, { passive: false });
 }
-
-// Handle Escape key to close dropdown
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && dropdownNav?.classList.contains("is-open")) {
-    closeDropdownMenu();
-    navToggle?.focus();
-  }
-});
 
 // Setup session timeout handler
 window.sessionTimeoutHandler = async function() {

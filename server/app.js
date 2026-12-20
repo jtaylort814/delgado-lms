@@ -22,14 +22,12 @@ import {
   getTest,
   importQuestionsCsv,
   listBanks,
-  listDriverTests,
   listQuestions,
   listTestAttempts,
   listTests,
   publishTest,
   reorderQuestions,
   saveTest,
-  startTestAttempt,
   submitTestAttempt,
   testPreview,
   updateQuestion
@@ -85,9 +83,19 @@ import {
   updateEmailTemplate,
   INVITATION_EXPIRY_HOURS
 } from "./accounts.js";
+import {
+  findAssignmentForTest,
+  getMyCourse,
+  listAssignedAssessments,
+  listMyCourses,
+  participantHasCourseAccess,
+  saveContentProgress,
+  startCourseAssessment,
+  submitCourseAssessment
+} from "./learning.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-19.4";
+export const API_VERSION = "2026-12-20.2";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -712,7 +720,16 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       clearSessionCookie(res);
       return sendError(res, new Error("Your session is invalid or has expired."), 401);
     }
-    return res.json({ user: mapUser(user) });
+    let displayName = "";
+    let department = "";
+    if (user.role === "driver" && user.driver_id) {
+      displayName = (await db.query("SELECT name FROM drivers WHERE id=$1", [user.driver_id])).rows[0]?.name || "";
+    } else if (user.role === "office_employee" && user.office_employee_id) {
+      const person = (await db.query("SELECT first_name, last_name, department FROM office_employees WHERE id=$1", [user.office_employee_id])).rows[0];
+      displayName = person ? `${person.first_name} ${person.last_name}`.trim() : "";
+      department = person?.department || "";
+    }
+    return res.json({ user: { ...mapUser(user), displayName, department } });
   }));
 
   app.use("/api", validateOrigin, asyncRoute(async (req, res, next) => {
@@ -917,11 +934,15 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const result = await db.query(
       `SELECT ta.*, d.name AS driver_name, d.employee_id,
               oe.first_name, oe.last_name, oe.department, oe.employee_id AS office_employee_id_label,
-              t.title AS course_name
+              t.title AS course_name, t.passing_score, t.max_attempts, c.id AS course_id, c.title AS course_title, c.category AS course_category,
+              (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status <> 'in-progress') AS graded_attempts,
+              (SELECT count(*)::int FROM course_content cc WHERE cc.course_id = c.id) AS content_count,
+              (SELECT count(*)::int FROM course_progress cp WHERE cp.assignment_id = ta.id AND cp.percent >= 100) AS completed_content_count
        FROM training_assignments ta
        LEFT JOIN drivers d ON d.id=ta.driver_id
        LEFT JOIN office_employees oe ON oe.id=ta.office_employee_id
        JOIN tests t ON t.id=ta.test_id
+       LEFT JOIN courses c ON c.id=t.course_id
        ORDER BY ta.created_at DESC`
     );
     res.json({ assignments: result.rows });
@@ -1358,11 +1379,31 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.get("/api/courses/:courseId/content/:contentId/file", asyncRoute(async (req, res) => {
     if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
     const course = await getCourse(db, req.params.courseId);
-    if (req.user.role !== "admin" && (!course.published || course.archived)) return sendError(res, new Error("This training content is not available."), 403);
+    if (req.user.role !== "admin") {
+      // Participants may only open content for courses that have been assigned to them.
+      if (course.archived || !(await participantHasCourseAccess(db, req.user, course.id))) {
+        return sendError(res, new Error("This training content is not available."), 403);
+      }
+    }
     const file = await readCourseContentFile(db, objectStore, req.params.courseId, req.params.contentId);
     res.setHeader("Content-Type", file.contentType);
     res.setHeader("Content-Disposition", `inline; filename="${file.fileName.replace(/"/g, "")}"`);
     res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Accept-Ranges", "bytes");
+    // Byte ranges let the browser's video player seek and let mobile browsers stream media.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.get("range") || ""));
+    if (range && file.body.length) {
+      const total = file.body.length;
+      let start = range[1] === "" ? Math.max(0, total - Number(range[2])) : Number(range[1]);
+      let end = range[1] !== "" && range[2] !== "" ? Math.min(Number(range[2]), total - 1) : total - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+        res.setHeader("Content-Range", `bytes */${total}`);
+        return res.status(416).end();
+      }
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${total}`);
+      return res.send(file.body.subarray(start, end + 1));
+    }
     res.send(file.body);
   }));
 
@@ -1505,71 +1546,90 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ attempts: await listTestAttempts(db, req.params.testId) });
   }));
 
-  app.get("/api/driver/tests", requireRole("driver"), asyncRoute(async (req, res) => {
-    res.json({ tests: await listDriverTests(db, req.user.id) });
-  }));
+  // Participant assessments and course delivery. Drivers and office employees only ever see, start, and
+  // submit assessments that belong to their own training assignments; publishing a course assessment makes
+  // it assignable, never visible to everyone. Required training material must be complete before an
+  // assessment unlocks, and a passed assessment completes the training record.
+  const participant = requireRole("driver", "office_employee");
 
-  app.get("/api/office/tests", requireRole("office_employee"), asyncRoute(async (req, res) => {
-    res.json({ tests: await listDriverTests(db, req.user.id) });
-  }));
-
-  app.post("/api/driver/tests/:testId/attempts", requireRole("driver"), asyncRoute(async (req, res) => {
-    const attempt = await startTestAttempt(db, req.user.id, req.params.testId);
-    await recordAudit(db, req.user, "Assessment attempt started", req.params.testId, null, { attemptId: attempt.id });
+  async function startAssignedAttempt(req, res, assignmentId) {
+    const attempt = await startCourseAssessment(db, req.user, assignmentId);
+    if (!attempt.resumed) {
+      await recordAudit(db, req.user, "Course assessment attempt started", assignmentId, null, { attemptId: attempt.id, testId: attempt.testId || null });
+    }
     res.status(201).json({ attempt });
+  }
+
+  async function submitAssignedAttempt(req, res, assignmentId, attemptId) {
+    const outcome = await submitCourseAssessment(db, req.user, assignmentId, attemptId, {
+      answers: req.body?.answers, acknowledged: req.body?.acknowledged === true
+    });
+    if (outcome.expired) {
+      await recordAudit(db, req.user, "Course assessment attempt expired", assignmentId, null, { attemptId });
+      return res.status(410).json({ error: "The time limit has expired; this attempt was recorded as expired.", course: outcome.course });
+    }
+    const { result, course } = outcome;
+    await recordAudit(db, req.user, result.passed ? "Course completed" : "Course assessment attempt failed", assignmentId, null, {
+      attemptId, courseId: course.courseId, title: course.title, score: result.score, passed: result.passed, status: course.status
+    });
+    if (req.user.role === "driver") {
+      if (result.passed) {
+        await queueNotification(db, req.user, { type: "completion", driverId: req.user.driver_id, courseId: course.testId });
+        await cancelPendingReminders(db, assignmentId);
+      } else if (course.status === "Failed") {
+        await queueNotification(db, req.user, { type: "remedial", driverId: req.user.driver_id, courseId: course.testId });
+      }
+    }
+    return res.json({ result, course });
+  }
+
+  // "My tests": the participant's assigned assessments (same records as /api/my/courses).
+  for (const [prefix, role] of [["driver", "driver"], ["office", "office_employee"]]) {
+    app.get(`/api/${prefix}/tests`, requireRole(role), asyncRoute(async (req, res) => {
+      res.json({ tests: await listAssignedAssessments(db, req.user) });
+    }));
+
+    app.post(`/api/${prefix}/tests/:testId/attempts`, requireRole(role), asyncRoute(async (req, res) => {
+      const assignmentId = await findAssignmentForTest(db, req.user, req.params.testId);
+      if (!assignmentId) {
+        await recordAudit(db, req.user, "Assessment access denied", req.params.testId, null, { reason: "not assigned" });
+        return sendError(res, new Error("This assessment has not been assigned to you."), 403);
+      }
+      return startAssignedAttempt(req, res, assignmentId);
+    }));
+
+    app.post(`/api/${prefix}/attempts/:attemptId/submit`, requireRole(role), asyncRoute(async (req, res) => {
+      const attempt = (await db.query("SELECT id, assignment_id FROM test_attempts WHERE id=$1 AND user_id=$2", [req.params.attemptId, req.user.id])).rows[0];
+      if (!attempt) return sendError(res, new Error("Test attempt not found."), 404);
+      if (attempt.assignment_id) return submitAssignedAttempt(req, res, attempt.assignment_id, attempt.id);
+      // Historical attempts started before assessments were assignment-scoped are still graded and kept.
+      const result = await submitTestAttempt(db, req.user.id, attempt.id, req.body?.answers);
+      if (result.expired) {
+        await recordAudit(db, req.user, "Assessment attempt expired", attempt.id, null, {});
+        return sendError(res, new Error("The time limit has expired; this attempt was recorded as expired."), 410);
+      }
+      await recordAudit(db, req.user, result.passed ? "Training completed" : "Assessment attempt failed", attempt.id, null, { passed: Boolean(result.passed), score: result.score });
+      return res.json({ result });
+    }));
+  }
+
+  app.get("/api/my/courses", participant, asyncRoute(async (req, res) => {
+    res.json({ courses: await listMyCourses(db, req.user) });
   }));
 
-  app.post("/api/office/tests/:testId/attempts", requireRole("office_employee"), asyncRoute(async (req, res) => {
-    const attempt = await startTestAttempt(db, req.user.id, req.params.testId);
-    await recordAudit(db, req.user, "Office employee assessment attempt started", req.params.testId, null, { attemptId: attempt.id });
-    res.status(201).json({ attempt });
+  app.get("/api/my/courses/:assignmentId", participant, asyncRoute(async (req, res) => {
+    res.json({ course: await getMyCourse(db, req.user, req.params.assignmentId) });
   }));
 
-  app.post("/api/office/attempts/:attemptId/submit", requireRole("office_employee"), asyncRoute(async (req, res) => {
-    const result = await submitTestAttempt(db, req.user.id, req.params.attemptId, req.body?.answers);
-    if (result.expired) throw Object.assign(new Error("The time limit has expired; this attempt was recorded as expired."), { status: 410 });
-    const attemptRecord = await db.query("SELECT test_id FROM test_attempts WHERE id=$1", [req.params.attemptId]);
-    const testId = attemptRecord.rows[0]?.test_id;
-    await recordAudit(db, req.user, result.passed ? "Office employee training completed" : "Office employee assessment attempt failed",
-      req.params.attemptId, null, { passed: Boolean(result.passed), score: result.score });
-    if (result.passed && req.user.office_employee_id) {
-      await db.query(
-        `UPDATE training_assignments SET status='Completed', completed_at=now(), updated_at=now()
-         WHERE office_employee_id=$1 AND test_id=$2 AND status='Open'`,
-        [req.user.office_employee_id, testId]
-      );
-    }
-    return res.json({ result });
+  app.put("/api/my/courses/:assignmentId/content/:contentId/progress", participant, asyncRoute(async (req, res) => {
+    const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent);
+    res.json({ course });
   }));
 
-  app.post("/api/driver/attempts/:attemptId/submit", requireRole("driver"), asyncRoute(async (req, res) => {
-    const result = await submitTestAttempt(db, req.user.id, req.params.attemptId, req.body?.answers);
-    if (result.expired) {
-      await recordAudit(db, req.user, "Assessment attempt expired", req.params.attemptId, null, {});
-      return sendError(res, new Error("The time limit has expired; this attempt was recorded as expired."), 410);
-    }
-    const attemptRecord = await db.query("SELECT test_id FROM test_attempts WHERE id=$1", [req.params.attemptId]);
-    const testId = attemptRecord.rows[0]?.test_id;
-    await recordAudit(db, req.user, result.passed ? "Training completed" : "Assessment attempt failed", req.params.attemptId, null,
-      { passed: Boolean(result.passed), score: result.score });
-    if (result.passed) {
-      await queueNotification(db, req.user, { type: "completion", driverId: req.user.driver_id, courseId: testId });
-      await db.query(
-        `UPDATE training_assignments
-         SET status='Completed', completed_at=now(), updated_at=now()
-         WHERE driver_id=$1 AND test_id=$2 AND status='Open'`,
-        [req.user.driver_id, testId]
-      );
-      const completedAssignments = await db.query(
-        "SELECT id FROM training_assignments WHERE driver_id=$1 AND test_id=$2 AND status='Completed'",
-        [req.user.driver_id, testId]
-      );
-      for (const assignment of completedAssignments.rows) await cancelPendingReminders(db, assignment.id);
-    } else {
-      await queueNotification(db, req.user, { type: "remedial", driverId: req.user.driver_id, courseId: testId });
-    }
-    return res.json({ result });
-  }));
+  app.post("/api/my/courses/:assignmentId/attempts", participant, asyncRoute(async (req, res) => startAssignedAttempt(req, res, req.params.assignmentId)));
+
+  app.post("/api/my/courses/:assignmentId/attempts/:attemptId/submit", participant, asyncRoute(async (req, res) =>
+    submitAssignedAttempt(req, res, req.params.assignmentId, req.params.attemptId)));
 
   app.use("/api", (req, res) => sendError(res, new Error("API route not found."), 404));
   app.use((error, req, res, next) => {

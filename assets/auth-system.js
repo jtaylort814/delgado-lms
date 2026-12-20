@@ -127,7 +127,7 @@ export class AuthenticationSystem {
     const dropdownNavigation = document.querySelector("#dropdown-nav");
     const breadcrumb = document.querySelector("#breadcrumb");
     const workspace = document.querySelector(".workspace");
-    const footer = document.querySelector("footer");
+    const footerNote = document.querySelector(".footer-note") || document.querySelector("footer");
     if (roleSelect) roleSelect.hidden = true;
     if (resetButton) resetButton.hidden = true;
     if (logoutButton) logoutButton.hidden = true;
@@ -136,7 +136,7 @@ export class AuthenticationSystem {
     if (dropdownNavigation) dropdownNavigation.innerHTML = "";
     if (breadcrumb) breadcrumb.textContent = "Sign in";
     if (workspace) workspace.innerHTML = '<span class="status-dot"></span> Sign-in required';
-    if (footer) footer.textContent = "Delgado Logistics LMS · Sign in required";
+    if (footerNote) footerNote.textContent = "Delgado Logistics LMS · Sign in required";
   }
 
   /**

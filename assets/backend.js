@@ -12,6 +12,12 @@ export function focusQuestionBank(bankId) {
 let driverTimer;
 let activeAttempt;
 
+// API version reported by GET /api/health at start-up, used to explain stale-backend failures precisely.
+let backendApiVersion = "";
+export function setBackendApiVersion(version) {
+  backendApiVersion = String(version || "");
+}
+
 export async function apiRequest(path, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.body && typeof options.body !== "string") {
@@ -27,7 +33,7 @@ export async function apiRequest(path, options = {}) {
   if (response.status === 404 && payload.error === "API route not found.") {
     // The route exists in the current code base, so the running backend process predates it.
     const method = (options.method || "GET").toUpperCase();
-    throw new Error(`API route not found (${method} ${path.split("?")[0]}). The Node.js backend is running an older version — restart it with "npm run start:backend" so it loads the current routes and applies pending database migrations.`);
+    throw new Error(`API route not found (${method} ${path.split("?")[0]}). The Node.js backend serving this page${backendApiVersion ? ` (API ${backendApiVersion})` : ""} predates it — run "npm run start:backend", which stops the stale backend process and starts the current code with its routes and database migrations.`);
   }
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status}).`);
   return payload;
@@ -312,18 +318,53 @@ async function showTestAttempts(testId) {
     ${attempt.questions.map((question, index) => `<p>${index + 1}. ${escapeHtml(question.prompt)}<br><span class="muted">${escapeHtml(question.options[question.correctAnswer])} · Correct</span></p>`).join("")}</details></td></tr>`).join("")}</tbody></table></div>` : '<div class="empty">No test attempts have been submitted.</div>', true);
 }
 
+function assessmentStatus(test) {
+  if (test.status === "Completed") return { text: "Passed", css: "completed" };
+  if (test.status === "Failed") return { text: "Not passed", css: "failed" };
+  if (test.status === "Expired") return { text: "Expired", css: "expired" };
+  if (test.hasInProgress) return { text: "In progress", css: "in-progress" };
+  if (!test.canStartAssessment && test.requireContentBeforeAssessment && !test.requiredContentComplete) return { text: "Training required", css: "locked" };
+  if (test.overdue) return { text: "Overdue", css: "overdue" };
+  return { text: `${test.attemptsRemaining} attempt${test.attemptsRemaining === 1 ? "" : "s"} remaining`, css: test.attemptsRemaining ? "open" : "expired" };
+}
+
+function assessmentCard(test) {
+  const status = assessmentStatus(test);
+  const locked = test.status === "Open" && !test.canStartAssessment;
+  const pending = Math.max(0, test.requiredContentCount - test.completedRequiredCount);
+  let detail = "";
+  if (test.status === "Open" && test.requireContentBeforeAssessment && !test.requiredContentComplete) {
+    detail = `<div class="notice warning assessment-lock">Complete the training material first (${pending} required item${pending === 1 ? "" : "s"} remaining). <button class="btn secondary small" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(test.assignmentId)}">Open course</button></div>`;
+  } else if (test.status === "Open" && !test.published) {
+    detail = '<div class="notice warning assessment-lock">This assessment is not available yet.</div>';
+  } else if (test.status === "Completed") {
+    detail = `<p class="assessment-result passed">Passed with ${test.score}%${test.completedAt ? ` on ${new Date(test.completedAt).toLocaleDateString()}` : ""}.</p>`;
+  } else if (test.status === "Failed") {
+    detail = `<p class="assessment-result failed">Latest score ${test.score}% · all ${test.maxAttempts} attempt${test.maxAttempts === 1 ? "" : "s"} used.</p>`;
+  } else if (test.score != null) {
+    detail = `<p class="assessment-result failed">Latest score ${test.score}% · ${test.passingScore}% required.</p>`;
+  }
+  const button = test.status === "Open"
+    ? `<button class="btn" data-backend-action="start-test" data-id="${escapeHtml(test.id)}" ${locked ? "disabled" : ""}>${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button>`
+    : `<button class="btn secondary" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(test.assignmentId)}">Review course</button>`;
+  return `<article class="card test-card" data-assignment-id="${escapeHtml(test.assignmentId)}" data-test-id="${escapeHtml(test.id)}">
+    <span class="badge ${status.css}">${status.text}</span>
+    <h2>${escapeHtml(test.title)}</h2><p>${escapeHtml(test.description || "Training assessment")}</p>
+    <div class="meta">${test.courseTitle ? `${escapeHtml(test.courseTitle)} · ` : ""}${test.questionCount} question${test.questionCount === 1 ? "" : "s"} · ${test.passingScore}% to pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} minute limit` : "No time limit"}${test.dueDate ? ` · Due ${escapeHtml(test.dueDate)}` : ""}</div>
+    ${detail}
+    <div class="actions">${button}</div>
+  </article>`;
+}
+
 export function renderDriverTests() {
   clearInterval(driverTimer);
-  backendUi.main.innerHTML = `<div class="page-head"><div><h1>My tests</h1><p class="lead">Published tests are selected and graded by the Delgado LMS server.</p></div></div><div id="driver-test-content"><div class="card empty">Loading available tests…</div></div>`;
+  backendUi.main.innerHTML = `<div class="page-head"><div><h1>My tests</h1><p class="lead">Assessments for the courses assigned to you. Each one unlocks after its training material is complete and is generated and graded by the Delgado LMS server.</p></div></div><div id="driver-test-content"><div class="card empty">Loading your assessments…</div></div>`;
   apiRequest(`${participantApi()}/tests`).then(({ tests }) => {
     const target = document.querySelector("#driver-test-content");
     if (!target) return;
-    target.innerHTML = tests.length ? `<div class="grid two">${tests.map((test) => `<article class="card test-card">
-      <span class="badge ${test.attemptsRemaining ? "open" : "expired"}">${test.attemptsRemaining} attempt${test.attemptsRemaining === 1 ? "" : "s"} remaining</span>
-      <h2>${escapeHtml(test.title)}</h2><p>${escapeHtml(test.description || "Training assessment")}</p>
-      <div class="meta">${test.courseTitle ? `${escapeHtml(test.courseTitle)} · ` : ""}${test.questionCount > 0 ? test.questionCount : test.multipleChoiceCount + test.trueFalseCount} questions · ${test.passingScore}% to pass · ${test.timeLimitMinutes ? `${test.timeLimitMinutes} minute limit` : "No time limit"}</div>
-      <div class="actions"><button class="btn" data-backend-action="start-test" data-id="${test.id}" ${test.attemptsRemaining <= 0 && !test.hasInProgress ? "disabled" : ""}>${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button></div>
-    </article>`).join("")}</div>` : '<div class="card empty">There are no published tests available.</div>';
+    target.innerHTML = tests.length
+      ? `<div class="grid two">${tests.map(assessmentCard).join("")}</div>`
+      : '<div class="card empty">No assessments have been assigned to you.</div>';
   }).catch((error) => showLoadError("driver-test-content", error));
 }
 
@@ -350,6 +391,7 @@ function showDriverAttempt(result = null) {
       ${questions.map((question, index) => `<fieldset class="quiz-question"><legend>${index + 1}. ${escapeHtml(question.prompt)}</legend>
         ${question.options.map((option, optionIndex) => `<label class="option"><input type="radio" name="answer-${question.id}" value="${optionIndex}" required><span>${escapeHtml(option)}</span></label>`).join("")}
       </fieldset>`).join("")}
+      ${attempt.acknowledgmentRequired ? '<label class="option acknowledgment"><input type="checkbox" name="acknowledged" required><span>I acknowledge that I reviewed the required training content for this course.</span></label>' : ""}
       <div class="actions"><button class="btn" type="submit">Submit test</button></div>
     </form>`;
   if (attempt.timeLimitMinutes) {
@@ -386,7 +428,7 @@ async function submitDriverTest(form, expired = false) {
   try {
     const { result } = await apiRequest(`${participantApi()}/attempts/${activeAttempt.id}/submit`, {
       method: "POST",
-      body: { answers }
+      body: { answers, acknowledged: form.querySelector("[name='acknowledged']")?.checked === true }
     });
     showDriverAttempt(result);
   } catch (error) {

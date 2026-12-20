@@ -43,6 +43,18 @@ This document outlines the navigation redesign implemented for the Delgado LMS A
 - Mobile (≤700px): Smaller min-width, adjusted font sizes
 - Tablet (≤1100px): Responsive sizing
 - Desktop hover effects for non-touch devices
+
+**Independent Vertical Scrolling (all breakpoints):**
+- Desktop sidebar: the brand header (logo) and footer stay fixed; `#nav` is the flex-grow scroll region
+  (`overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain`) sized to whatever the viewport leaves,
+  so long menus (e.g. the administrator list ending in Account management) scroll inside the 340px overlay.
+- Compact drawer: fixed panel sized to `100dvh - header`, scrolls beneath the stationary top bar.
+- Dropdown: `fitDropdownToViewport()` in `app.js` sets `max-height` to the space under the toggle (re-fit on
+  resize) with a CSS fallback, so the menu never extends past the window.
+- Background stays still: `body.nav-open` locks page scroll at compact widths and a non-passive `wheel`
+  listener on the sidebar stops wheel input the list cannot consume from reaching the page. The main content
+  area is never resized or shifted (the layout column stays 76px / full width).
+- Regression coverage: `tests/browser/navigation-scroll.spec.js` (7 viewport sizes/heights + sidebar layout).
 - Touch device handling with `.is-open` class for click/tap
 
 ### 3. JavaScript Changes (`assets/app.js`)
@@ -205,3 +217,19 @@ Potential improvements for future versions:
 **Implementation Date:** December 2024
 **Version:** 1.0
 **Status:** Production Ready
+
+
+## Responsive behaviour (current)
+
+| Width | Navigation surface | Notes |
+| --- | --- | --- |
+| > 1100px (desktop) | Blue sidebar overlay (`#sidebar`) | Opens on hover / click / keyboard of the sidebar brand button, widens from the 76px rail to 340px **over** the content (the layout column never changes). Only `#nav` scrolls; brand header and footer stay fixed. Closes on item selection, pointer leaving, clicking outside, or Escape. The top-bar brand button is hidden. |
+| ≤ 1100px (tablets, phones) | White dropdown (`#dropdown-nav`) | The sidebar is `display: none` and there is no backdrop/scrim. Tapping the Delgado Logistics logo/title in the top bar toggles the dropdown, which is `position: absolute` (overlays the content without resizing it), sized by `fitDropdownToViewport()` to the space under the toggle and to the viewport width, scrolls independently (`overflow-y: auto; overscroll-behavior: contain`, wheel guard), and closes on item selection, tapping outside, or Escape. |
+
+The two menus are mutually exclusive: `setNavigationOpen()` refuses to open the sidebar at compact widths and
+closes the dropdown when the sidebar opens; `setDropdownOpen()` does the reverse; crossing the 1100px breakpoint
+in either direction closes both. Both surfaces render the same role-based item list (`renderNav()` →
+`renderDropdownNav()`), so branding, icons, colours, and permissions are identical.
+
+Regression coverage: `tests/browser/navigation-responsive.spec.js` (phone portrait/landscape, tablet
+portrait/landscape, desktop, and breakpoint crossing) and `tests/browser/navigation-scroll.spec.js`.

@@ -294,15 +294,17 @@ export async function migrateLegacyCourses(db) {
 // ---------------------------------------------------------------------------------------------
 // Training content files
 // ---------------------------------------------------------------------------------------------
-const CONTENT_TYPES = new Set(["text", "pdf", "pptx", "ppt", "video", "document"]);
+const CONTENT_TYPES = new Set(["text", "pdf", "pptx", "ppt", "video", "image", "document"]);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
 
-function contentTypeFor(fileName, mimeType, declared) {
+export function contentTypeFor(fileName, mimeType, declared) {
   if (CONTENT_TYPES.has(declared)) return declared;
   const extension = String(fileName || "").toLowerCase().split(".").pop();
   if (extension === "pdf") return "pdf";
   if (extension === "pptx") return "pptx";
   if (extension === "ppt") return "ppt";
-  if (extension === "mp4" || String(mimeType).startsWith("video/")) return "video";
+  if (extension === "mp4" || extension === "webm" || String(mimeType).startsWith("video/")) return "video";
+  if (IMAGE_EXTENSIONS.has(extension) || String(mimeType).startsWith("image/")) return "image";
   return fileName ? "document" : "text";
 }
 

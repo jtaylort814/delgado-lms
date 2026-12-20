@@ -98,7 +98,7 @@ function mapTest(row) {
   };
 }
 
-async function transaction(db, work) {
+export async function transaction(db, work) {
   const client = db.connect ? await db.connect() : db;
   try {
     await client.query("BEGIN");
@@ -529,52 +529,19 @@ function safeQuestion(question) {
   return { id: question.id, prompt: question.prompt, type: question.type, options: question.options };
 }
 
-export async function listDriverTests(db, userId) {
-  const activeAttempts = await db.query(
-    `SELECT id, started_at, config_snapshot FROM test_attempts
-     WHERE user_id=$1 AND status='in-progress'`,
-    [userId]
-  );
-  for (const attempt of activeAttempts.rows) {
-    const limit = attempt.config_snapshot.timeLimitMinutes;
-    if (limit && Date.now() > new Date(attempt.started_at).getTime() + limit * 60_000) {
-      await db.query(
-        "UPDATE test_attempts SET status='expired', submitted_at=now() WHERE id=$1",
-        [attempt.id]
-      );
-    }
-  }
-  const result = await db.query(
-    `SELECT t.*, c.title AS course_title, count(a.id)::int AS attempt_count,
-       count(a.id) FILTER (WHERE a.status='in-progress')::int AS in_progress_count,
-       count(a.id) FILTER (WHERE a.passed=TRUE)::int AS passed_count
-     FROM tests t LEFT JOIN courses c ON c.id = t.course_id
-     LEFT JOIN test_attempts a ON a.test_id=t.id AND a.user_id=$1
-     WHERE t.published=TRUE OR EXISTS (
-       SELECT 1 FROM test_attempts active WHERE active.test_id=t.id
-       AND active.user_id=$1 AND active.status='in-progress'
-     )
-     GROUP BY t.id, c.title ORDER BY t.title`,
-    [userId]
-  );
-  return result.rows.map((row) => ({
-    ...mapTest(row),
-    attemptsUsed: row.attempt_count,
-    hasInProgress: row.in_progress_count > 0,
-    passed: row.passed_count > 0,
-    attemptsRemaining: Math.max(0, row.max_attempts - row.attempt_count)
-  }));
-}
-
-export async function startTestAttempt(db, userId, testId) {
+export async function startTestAttempt(db, userId, testId, { assignmentId = null } = {}) {
   return transaction(db, async (client) => {
     const lockedTest = await client.query("SELECT id FROM tests WHERE id=$1 FOR UPDATE", [testId]);
     if (!lockedTest.rows.length) throw new NotFoundError("Test not found.");
     const test = await getTest(client, testId);
+    // Course-assignment attempts are tracked per assignment so a re-assigned course starts with a fresh
+    // attempt allowance; standalone "My tests" attempts keep the original per-test rule.
+    const scopeSql = assignmentId ? "user_id=$1 AND test_id=$2 AND assignment_id=$3" : "user_id=$1 AND test_id=$2";
+    const scopeParams = assignmentId ? [userId, testId, assignmentId] : [userId, testId];
     const active = await client.query(
-      `SELECT * FROM test_attempts WHERE user_id=$1 AND test_id=$2
+      `SELECT * FROM test_attempts WHERE ${scopeSql}
        AND status='in-progress' ORDER BY started_at DESC LIMIT 1`,
-      [userId, testId]
+      scopeParams
     );
     if (active.rows.length) {
       const current = active.rows[0];
@@ -591,7 +558,8 @@ export async function startTestAttempt(db, userId, testId) {
           title: current.test_title,
           startedAt: current.started_at,
           timeLimitMinutes: limit,
-          questions: current.question_snapshot.map(safeQuestion)
+          questions: current.question_snapshot.map(safeQuestion),
+          resumed: true
         };
       }
     }
@@ -599,8 +567,8 @@ export async function startTestAttempt(db, userId, testId) {
     const prior = await client.query(
       `SELECT count(*)::int AS used,
        count(*) FILTER (WHERE status='in-progress')::int AS in_progress
-       FROM test_attempts WHERE user_id=$1 AND test_id=$2`,
-      [userId, testId]
+       FROM test_attempts WHERE ${scopeSql}`,
+      scopeParams
     );
     if (prior.rows[0].used >= test.maxAttempts) throw new ClientError("The maximum number of attempts has been reached.");
     const selection = await testPreview(client, test);
@@ -622,10 +590,10 @@ export async function startTestAttempt(db, userId, testId) {
     };
     const result = await client.query(
       `INSERT INTO test_attempts
-       (id, test_id, test_title, user_id, config_snapshot, question_snapshot, status)
-       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,'in-progress')
+       (id, test_id, test_title, user_id, config_snapshot, question_snapshot, status, assignment_id)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,'in-progress',$7)
        RETURNING started_at`,
-      [id, test.id, test.title, userId, JSON.stringify(configSnapshot), JSON.stringify(selection)]
+      [id, test.id, test.title, userId, JSON.stringify(configSnapshot), JSON.stringify(selection), assignmentId]
     );
     return {
       id,

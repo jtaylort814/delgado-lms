@@ -12,7 +12,7 @@
     "test:e2e:auth": "npm run build && playwright test --project=authenticated",
     "test:e2e:prototype": "npm run build && playwright test --project=prototype",
     "start": "npm run build && node scripts/static-server.js 8000",
-    "start:backend": "npm run build && node server/index.js",
+    "start:backend": "node scripts/start-backend.js",
     "start:backend:test": "npm run build && node scripts/test-backend.js",
     "start:backend:watch": "node --watch server/index.js",
     "provision:cognito-user": "node scripts/provision-cognito-user.js",

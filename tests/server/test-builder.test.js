@@ -228,24 +228,31 @@ test("test publication enforces eligible counts and does not expose keys to driv
   assert.equal((await request(`/api/tests/${testCopy.body.test.id}`, { method: "DELETE" })).response.status, 204);
   assert.equal((await request(`/api/tests/${randomizedTest.body.test.id}`, { method: "DELETE" })).response.status, 204);
 
+  // Published but unassigned: hidden from the portal and refused by the API until an administrator assigns it.
+  const hidden = await request("/api/driver/tests", { cookie: driverCookie });
+  assert.equal(hidden.response.status, 200);
+  assert.deepEqual(hidden.body.tests, []);
+  const refused = await request(`/api/driver/tests/${testId}/attempts`, { cookie: driverCookie, method: "POST" });
+  assert.equal(refused.response.status, 403);
+  const assigned = await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-LOCAL", testId, dueDate: "2030-01-31" }) });
+  assert.equal(assigned.response.status, 201, JSON.stringify(assigned.body));
   const driverTests = await request("/api/driver/tests", { cookie: driverCookie });
   assert.equal(driverTests.response.status, 200);
   assert.equal(driverTests.body.tests[0].id, testId);
+  assert.equal(driverTests.body.tests[0].canStartAssessment, true);
   const started = await request(`/api/driver/tests/${testId}/attempts`, {
     cookie: driverCookie,
     method: "POST"
   });
-  assert.equal(started.response.status, 201);
+  assert.equal(started.response.status, 201, JSON.stringify(started.body));
   const attempt = started.body.attempt;
   const serialized = JSON.stringify(attempt);
   assert.doesNotMatch(serialized, /correctAnswer|explanation/);
   assert.equal(attempt.questions.length, 3);
 
-  const answers = Object.fromEntries(attempt.questions.map((question) => [
-    question.id,
-    question.type === "true-false" ? 0 :
-      Math.max(1, question.options.indexOf("Check, then proceed"))
-  ]));
+  // First attempt: every answer wrong, so the assignment stays open for a second attempt.
+  const correctFor = async (id) => (await db.query("SELECT question_snapshot FROM test_attempts WHERE id=$1", [id])).rows[0].question_snapshot;
+  const answers = Object.fromEntries((await correctFor(attempt.id)).map((question) => [question.id, (question.correctAnswer + 1) % question.options.length]));
   const submitted = await request(`/api/driver/attempts/${attempt.id}/submit`, {
     cookie: driverCookie,
     method: "POST",
@@ -254,13 +261,14 @@ test("test publication enforces eligible counts and does not expose keys to driv
   assert.equal(submitted.response.status, 200, JSON.stringify(submitted.body));
   assert.deepEqual(submitted.body.result, {
     attemptId: attempt.id,
-    score: 100,
-    passed: true,
+    score: 0,
+    passed: false,
     passingScore: 67,
-    correctCount: 3,
+    correctCount: 0,
     questionCount: 3,
     completedAt: submitted.body.result.completedAt
   });
+  assert.equal(submitted.body.course.status, "Open");
 
   const edited = await request(`/api/questions/${attempt.questions.find((item) => item.type === "multiple-choice").id}`, {
     method: "PATCH",
@@ -283,24 +291,26 @@ test("test publication enforces eligible counts and does not expose keys to driv
     cookie: driverCookie,
     method: "POST"
   });
-  assert.equal(second.response.status, 201);
+  assert.equal(second.response.status, 201, JSON.stringify(second.body));
   assert.ok(second.body.attempt.questions.some((question) => question.prompt === "Edited question, after attempt"));
-  const secondAnswers = Object.fromEntries(second.body.attempt.questions.map((question) => [
-    question.id,
-    question.type === "true-false" ? 0 : question.options.includes("New wrong") ? 0 : 1
-  ]));
+  // Second attempt: all correct -> passes and completes the training record.
+  const secondAnswers = Object.fromEntries((await correctFor(second.body.attempt.id)).map((question) => [question.id, question.correctAnswer]));
   const secondSubmit = await request(`/api/driver/attempts/${second.body.attempt.id}/submit`, {
     cookie: driverCookie,
     method: "POST",
     body: JSON.stringify({ answers: secondAnswers })
   });
-  assert.equal(secondSubmit.response.status, 200);
+  assert.equal(secondSubmit.response.status, 200, JSON.stringify(secondSubmit.body));
+  assert.equal(secondSubmit.body.result.passed, true);
+  assert.equal(secondSubmit.body.course.status, "Completed");
+  assert.ok(secondSubmit.body.course.completedAt);
 
+  // Completed (and, with 2 attempts used, exhausted): no further attempts.
   const third = await request(`/api/driver/tests/${testId}/attempts`, {
     cookie: driverCookie,
     method: "POST"
   });
-  assert.equal(third.response.status, 400);
+  assert.equal(third.response.status, 409);
 
   const editedQuestionId = edited.body.question.id;
   assert.equal((await request(`/api/questions/${editedQuestionId}`, { method: "DELETE" })).response.status, 204);
@@ -360,6 +370,7 @@ test("expired attempts are server-recorded and counted against the attempt limit
   assert.equal(create.response.status, 201);
   const testToPublish = create.body.test;
   assert.equal((await request(`/api/tests/${testToPublish.id}/publish`, { method: "POST" })).response.status, 200);
+  assert.equal((await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-LOCAL", testId: testToPublish.id, dueDate: "2030-01-31" }) })).response.status, 201);
   const started = await request(`/api/driver/tests/${testToPublish.id}/attempts`, {
     cookie: driverCookie,
     method: "POST"

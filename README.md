@@ -22,6 +22,11 @@ npm install
 npm run start:backend
 ```
 
+`npm run start:backend` first stops any older Delgado LMS backend still bound to the port (it records its PID in
+`data/.backend-<port>.pid`, and falls back to `lsof`/`ss` for processes started before that), then rebuilds the
+frontend and starts the current server code. This guarantees the API routes the frontend was built against are
+the ones being served; a stale process would otherwise answer with `API route not found`.
+
 Then open your browser to: **`http://127.0.0.1:8000`**
 
 The backend server runs on **port 8000** (backend API and frontend assets).
@@ -62,18 +67,26 @@ Three pre-configured accounts are available in development mode:
 - **Audit Log**: Track all system actions and changes
 
 #### Driver Portal
-- View assigned courses
-- Track training progress
-- Complete courses and assessments
-- Download completion certificates
-- View upcoming due dates and notifications
+- View every course assigned to the signed-in driver with saved progress, status, due date, and latest score
+- **Start Course / Continue Course / Review Course** buttons chosen from the saved training record
+- Responsive course viewer for uploaded PowerPoint presentations, PDFs, images, videos, documents, and lesson text
+- Take the course assessment (generated server-side from the course's own question bank) once required materials are complete
+- Download / print completion certificates (**My certificates**)
+- Due-date and overdue notifications
+- Navigation: **My training · My tests · My certificates** (identical geometry on the desktop sidebar and the compact dropdown)
 
 #### Office Employee Portal
-- View assigned training courses
-- Track individual progress
-- Complete compliance training
+- Same course delivery experience as drivers (assigned courses, progress, viewer, assessments, certificates)
+- Department shown from the office employee record
 - Access professional development opportunities
-- Download certificates
+
+#### Course delivery (drivers and office employees)
+- **Assigned courses only**: the portal lists the training assignments that belong to the signed-in employee; the backend (`/api/my/*`) resolves every request through the employee's own driver / office employee record, so another person's assignments, progress, attempts, or course files cannot be read or changed (unknown or foreign assignment ids return 404, content files for unassigned courses return 403, administrators are not participants).
+- **Progress saved to PostgreSQL**: each material is tracked in `course_progress` (per assignment and content item; progress never moves backwards). PDFs and PowerPoint decks complete when the last page/slide is reached, videos at 95% watched (seeking ahead is blocked), images once displayed, other documents and lesson text with a "Mark as reviewed/complete" button. The assignment's `progress_percent` counts every material plus the assessment as equal steps.
+- **Assigned only**: the **My tests** page lists only assessments attached to the employee's own training assignments ("No assessments have been assigned to you." otherwise). Publishing a course assessment makes it *assignable* from the Assignments page; it never appears for anyone until assigned. The API enforces the same rule (`POST /api/driver|office/tests/:testId/attempts` returns 403 for unassigned assessments and 409 while required training material is incomplete, and these denials are audited).
+- **Assessment**: drawn from the course-specific question bank using the configured question count, random/fixed selection, question and answer shuffling, time limit, and attempt limit; graded on the server. Scores, pass/fail, attempt count, completion date, and best score are written to `training_assignments` (`Completed` when passed, `Failed` when the attempt limit is exhausted without a pass). Courses that require it gate the assessment behind the required materials and an acknowledgment checkbox.
+- **Administrator views update automatically**: Assignments and Reports read the same server records (status, progress %, items completed, attempts, latest score, completion date, CSV export), the Course library shows completed assignments and graded attempts, and completions appear in the audit log and the dashboard completion rate.
+- **Responsive**: the viewer stacks the outline above the content on tablets and phones, fits PDF pages to the viewport, and keeps touch targets at 44px.
 
 #### Account Management (administrators)
 - **Email invitations**: Invite drivers and office employees from the Add Driver / Add Office Employee forms (“Send account invitation” checkbox), from any existing personnel record, or in bulk from Account management
@@ -131,7 +144,7 @@ The browser suite runs two Playwright projects:
 
 | Project | Server | Specs |
 | --- | --- | --- |
-| `authenticated` | The real Node.js backend (`server/index.js`) started by `scripts/test-backend.js` on port 8100 against an isolated PostgreSQL database named `delgado_lms_test` | `authentication-flow`, `all-roles-login`, `backend` |
+| `authenticated` | The real Node.js backend (`server/index.js`) started by `scripts/test-backend.js` on port 8100 against an isolated PostgreSQL database named `delgado_lms_test` | `authentication-flow`, `all-roles-login`, `backend`, `account-invitations`, `course-assessments`, `course-delivery`, `course-sync`, `dashboard`, `navigation-scroll` |
 | `prototype` | The static `_site/` build served by `scripts/static-server.js` on port 8101 (GitHub Pages preview mode, no backend) | `lms` |
 
 PostgreSQL must be running (`npm run db:up`). The launcher waits for PostgreSQL, creates `delgado_lms_test`
@@ -263,6 +276,14 @@ AWS_REGION=us-east-1
 - `GET /api/tests` - List tests
 - `POST /api/tests` - Create test
 - `GET /api/tests/:testId/attempts` - List test attempts
+
+### Course delivery (drivers and office employees; scoped to the signed-in employee)
+- `GET /api/my/courses` - Assigned courses with status, progress, attempts, scores, and the Start/Continue/Review action
+- `GET /api/my/courses/:assignmentId` - Course detail: materials with per-item progress, lesson text, assessment settings, attempt history
+- `PUT /api/my/courses/:assignmentId/content/:contentId/progress` - Save progress (`{ "percent": 0-100 }`) for one material
+- `POST /api/my/courses/:assignmentId/attempts` - Start or resume the course assessment (409 until required materials are complete)
+- `POST /api/my/courses/:assignmentId/attempts/:attemptId/submit` - Submit answers (`{ "answers": { questionId: optionIndex }, "acknowledged": true }`); returns the graded result and the updated course record
+- `GET /api/courses/:courseId/content/:contentId/file` - Course material file (administrators, or employees assigned to the course)
 
 ### Audit & Monitoring
 - `GET /api/health` - Health check

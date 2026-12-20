@@ -9,3 +9,5 @@ playwright-report/
 tests/fixtures/
 .DS_Store
 backups/
+data/*.pid
+data/.backend-*.pid

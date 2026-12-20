@@ -114,12 +114,26 @@ test.describe.serial("course data synchronization", () => {
     await expect(page.locator("#admin-recent-activity")).toContainText("Course archived");
   });
 
-  test("imported courses are available to drivers and office employees", async ({ page }) => {
+  test("imported courses reach drivers and office employees only once assigned", async ({ page }) => {
+    // Importing (and publishing) never assigns anything; the administrator assigns the imported course explicitly.
+    await page.goto("/");
+    await signIn(page, accounts.admin);
+    const assignedTestId = await page.evaluate(async () => {
+      const { courses } = await (await fetch("/api/courses")).json();
+      const course = courses.find((item) => item.title === "Hours of Service Essentials");
+      for (const body of [{ driverId: "DRV-LOCAL" }, { officeEmployeeId: "OFFICE-LOCAL" }]) {
+        const response = await fetch("/api/training-assignments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, testId: course.testId, dueDate: "2030-01-31" }) });
+        if (response.status !== 201 && response.status !== 409) throw new Error(`assignment failed: ${response.status}`);
+      }
+      return course.testId;
+    });
+    await page.locator("#backend-logout").click();
+    await expectLoginPage(page);
     for (const account of [accounts.driver, accounts.office]) {
       await page.goto("/");
       await signIn(page, account);
       await clickNavigation(page, "My tests");
-      await expect(page.locator(".test-card").filter({ hasText: "Hours of Service Essentials" })).toBeVisible();
+      await expect(page.locator(`.test-card[data-test-id="${assignedTestId}"]`).first()).toBeVisible();
       await expect(page.locator(".test-card").filter({ hasText: customTitle })).toHaveCount(0, { timeout: 5_000 });
       await page.locator("#backend-logout").click();
       await expectLoginPage(page);

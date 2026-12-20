@@ -153,6 +153,20 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   await page.getByRole("button", { name: "Publish test" }).click();
   await expect(page.getByText('"Defensive Driving Check" is published.')).toBeVisible();
 
+  // Publishing does not assign the test; the driver only receives it through an assignment.
+  const newTestId = await page.evaluate(async () => {
+    const { tests } = await (await fetch("/api/tests")).json();
+    return tests.filter((test) => test.title === "Defensive Driving Check").sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0].id;
+  });
+  await clickNavigation(page, "Assignments");
+  await page.locator("#main").getByRole("button", { name: "Assign training", exact: true }).click();
+  const assignmentForm = page.locator("#backend-assignment-form");
+  await assignmentForm.locator('[name="driverId"]').selectOption("DRV-LOCAL");
+  await assignmentForm.locator("#assignment-course").selectOption(newTestId);
+  await assignmentForm.locator("#assignment-due").fill("2030-01-31");
+  await assignmentForm.getByRole("button", { name: "Assign training" }).click();
+  await expect(page.locator("#toast")).toContainText("Training assigned.");
+
   await page.getByRole("button", { name: "Sign out" }).click();
   await expectLoginPage(page);
   await signIn(page, accounts.driver);
@@ -169,33 +183,36 @@ test("authenticated admin builds and publishes tests; drivers receive server-gra
   });
   expect(restrictedStatuses).toEqual([403, 403, 403]);
   await clickNavigation(page, "My tests");
-  await page.getByRole("button", { name: "Start test" }).click();
+  const assignedCard = page.locator(`.test-card[data-test-id="${newTestId}"]`);
+  await assignedCard.getByRole("button", { name: "Start test" }).click();
   await expect(page.getByRole("heading", { name: "Defensive Driving Check" })).toBeVisible();
   await expect(page.locator("#main")).not.toContainText("Maintaining space leaves time to respond.");
   await expect(page.locator("#main")).not.toContainText("Check before moving.");
   await expect(page.locator("#main")).not.toContainText("Correct answer");
 
+  // First attempt fails, leaving one retake; the retake passes and completes the training record.
+  await page.locator(".quiz-question").filter({ hasText: "What should a defensive driver do?" }).getByLabel("Follow closely").check();
+  await page.locator(".quiz-question").filter({ hasText: "Should drivers inspect their surroundings?" }).getByLabel("False").check();
+  const firstAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
+  await page.getByRole("button", { name: "Submit test" }).click();
+  await expect(page.getByRole("heading", { name: "Not passed" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Return to my tests" }).click();
+  await expect(assignedCard.getByRole("button", { name: "Retake test" })).toBeEnabled();
+  await assignedCard.getByRole("button", { name: "Retake test" }).click();
+  const secondAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
+  expect(secondAttemptId).not.toBe(firstAttemptId);
   const multipleChoice = page.locator(".quiz-question").filter({ hasText: "What should a defensive driver do?" });
   await multipleChoice.getByLabel("Maintain following distance").check();
   const trueFalse = page.locator(".quiz-question").filter({ hasText: "Should drivers inspect their surroundings?" });
   await trueFalse.getByLabel("True").check();
-  const firstAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
   await page.getByRole("button", { name: "Submit test" }).click();
   await expect(page.getByRole("heading", { name: "Passed" })).toBeVisible();
   await expect(page.getByText("100%", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Return to my tests" }).click();
-  await expect(page.getByRole("button", { name: "Retake test" })).toBeEnabled();
-  await page.getByRole("button", { name: "Retake test" }).click();
-  const secondAttemptId = await page.locator("#driver-test-form").getAttribute("data-attempt-id");
-  expect(secondAttemptId).not.toBe(firstAttemptId);
-  await page.locator(".quiz-question").filter({ hasText: "What should a defensive driver do?" }).getByLabel("Follow closely").check();
-  await page.locator(".quiz-question").filter({ hasText: "Should drivers inspect their surroundings?" }).getByLabel("False").check();
-  await page.getByRole("button", { name: "Submit test" }).click();
-  await expect(page.getByRole("heading", { name: "Not passed" })).toBeVisible();
-
-  await page.getByRole("button", { name: "Return to my tests" }).click();
-  await expect(page.getByRole("button", { name: "Retake test" })).toBeDisabled();
+  await expect(assignedCard).toContainText("Passed with 100%");
+  await expect(assignedCard.getByRole("button", { name: /Start test|Retake test/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Sign out" }).click();
   await expectLoginPage(page);
   await signIn(page, accounts.admin);

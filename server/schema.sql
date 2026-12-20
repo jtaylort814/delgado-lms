@@ -316,6 +316,36 @@ ALTER TABLE training_assignments ALTER COLUMN driver_id DROP NOT NULL;
 ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS score INTEGER;
 ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS office_employee_id TEXT REFERENCES office_employees(id);
 
+-- Course delivery records for participants (non-destructive additions). Progress through training content is
+-- stored per assignment; assessment outcomes are mirrored onto the assignment so reports read one row.
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS progress_percent INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS last_attempt_passed BOOLEAN;
+ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS best_score INTEGER;
+-- 'Failed' records an assignment whose attempts were exhausted without a passing score.
+ALTER TABLE training_assignments DROP CONSTRAINT IF EXISTS training_assignments_status_check;
+ALTER TABLE training_assignments ADD CONSTRAINT training_assignments_status_check
+  CHECK (status IN ('Open', 'Completed', 'Expired', 'Failed'));
+UPDATE training_assignments SET progress_percent=100 WHERE status='Completed' AND progress_percent < 100;
+
+ALTER TABLE test_attempts ADD COLUMN IF NOT EXISTS assignment_id TEXT REFERENCES training_assignments(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS test_attempts_assignment ON test_attempts (assignment_id) WHERE assignment_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS course_progress (
+  id TEXT PRIMARY KEY,
+  assignment_id TEXT NOT NULL REFERENCES training_assignments(id) ON DELETE CASCADE,
+  content_id TEXT NOT NULL REFERENCES course_content(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  percent INTEGER NOT NULL DEFAULT 0 CHECK (percent BETWEEN 0 AND 100),
+  completed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (assignment_id, content_id)
+);
+CREATE INDEX IF NOT EXISTS course_progress_user ON course_progress (user_id, assignment_id);
+
 CREATE TABLE IF NOT EXISTS notification_settings (
   notification_type TEXT PRIMARY KEY,
   enabled BOOLEAN NOT NULL DEFAULT FALSE,

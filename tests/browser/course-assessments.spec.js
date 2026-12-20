@@ -4,6 +4,7 @@ import { accounts, clickNavigation, expectLoginPage, signIn } from "./helpers.js
 // The local test database persists between runs, so course titles are unique per run.
 const stamp = Date.now().toString(36);
 const courseTitle = `Winter Driving ${stamp}`;
+const unassignedTitle = `Unassigned Published ${stamp}`;
 
 // Known answers so the participant flows can answer deterministically even with shuffled options.
 const questions = [
@@ -54,8 +55,10 @@ async function participantRunsAssessment(page, account) {
   await page.goto("/");
   await signIn(page, account);
   await clickNavigation(page, "My tests");
+  // Only the assigned course's assessment is listed; the unassigned published one is not.
   const card = page.locator(".test-card").filter({ hasText: courseTitle });
   await expect(card).toBeVisible();
+  await expect(page.locator(".test-card").filter({ hasText: unassignedTitle })).toHaveCount(0);
   await expect(card).toContainText("3 questions");
   await card.getByRole("button", { name: "Start test" }).click();
   await expect(page.getByRole("heading", { name: courseTitle })).toBeVisible();
@@ -69,20 +72,24 @@ async function participantRunsAssessment(page, account) {
   await clickNavigation(page, "My tests");
   await card.getByRole("button", { name: "Resume test" }).click();
   await expect(page.locator(".quiz-question legend")).toHaveText(firstOrder);
-  const answered = await answerAttempt(page, { correct: true });
+  // First attempt fails on purpose; the assignment stays open for a retake.
+  const answered = await answerAttempt(page, { correct: false });
   expect(answered).toBe(3);
+  await page.getByRole("button", { name: "Submit test" }).click();
+  await expect(page.getByRole("heading", { name: "Not passed" })).toBeVisible();
+  await page.getByRole("button", { name: "Return to my tests" }).click();
+  await expect(card).toContainText("1 attempt remaining");
+  // Retake: a fresh server-generated attempt, passed here, which completes the training record.
+  await card.getByRole("button", { name: "Retake test" }).click();
+  await expect(page.locator(".quiz-question")).toHaveCount(3);
+  await answerAttempt(page, { correct: true });
   await page.getByRole("button", { name: "Submit test" }).click();
   await expect(page.getByRole("heading", { name: "Passed" })).toBeVisible();
   await expect(page.getByText("100%", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Return to my tests" }).click();
-  // Retake: a fresh server-generated attempt, graded as failed here, then attempts are exhausted.
-  await card.getByRole("button", { name: "Retake test" }).click();
-  await expect(page.locator(".quiz-question")).toHaveCount(3);
-  await answerAttempt(page, { correct: false });
-  await page.getByRole("button", { name: "Submit test" }).click();
-  await expect(page.getByRole("heading", { name: "Not passed" })).toBeVisible();
-  await page.getByRole("button", { name: "Return to my tests" }).click();
-  await expect(card.getByRole("button", { name: "Retake test" })).toBeDisabled();
+  await expect(card).toContainText("Passed with 100%");
+  await expect(card.getByRole("button", { name: /Start test|Retake test|Resume test/ })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Review course" })).toBeVisible();
   await page.locator("#backend-logout").click();
   await expectLoginPage(page);
 }
@@ -148,6 +155,25 @@ test.describe.serial("course-specific question banks and assessments", () => {
     await expect(testCard).toContainText("3 questions · random selection");
     await expect(testCard.getByRole("button", { name: "Course settings" })).toBeVisible();
     await expect(testCard.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+
+    // Publishing does not assign anything. A second published course stays invisible to participants, while the
+    // first is assigned to the driver and the office employee from the Assignments page.
+    await page.evaluate(async (title) => {
+      const created = await (await fetch("/api/courses", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, category: "Safety", questionCount: 1, passingScore: 50, maxAttempts: 1 }) })).json();
+      await fetch(`/api/question-banks/${created.course.questionBankId}/questions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: `${title} question`, type: "true-false", correctAnswer: 0 }) });
+      await fetch(`/api/courses/${created.course.id}/publish`, { method: "POST" });
+    }, unassignedTitle);
+    await clickNavigation(page, "Assignments");
+    for (const [audience, field, personId] of [["driver", "driverId", "DRV-LOCAL"], ["office", "officeEmployeeId", "OFFICE-LOCAL"]]) {
+      await page.locator("#main").getByRole("button", { name: "Assign training", exact: true }).click();
+      const form = page.locator("#backend-assignment-form");
+      await form.locator("#assignment-audience").selectOption(audience);
+      await form.locator(`[name="${field}"]`).selectOption(personId);
+      await form.locator("#assignment-course").selectOption({ label: `${courseTitle} · Both` });
+      await form.locator("#assignment-due").fill("2030-01-31");
+      await form.getByRole("button", { name: "Assign training" }).click();
+      await expect(page.locator("#toast")).toContainText("Training assigned.");
+    }
   });
 
   test("driver completes the course assessment with server-side grading, resume, and retake limits", async ({ page }) => {
@@ -177,5 +203,20 @@ test.describe.serial("course-specific question banks and assessments", () => {
     await attempts.getByText("View snapshot").first().click();
     await expect(attempts).toContainText(`${stamp} Q`);
     await expect(attempts).not.toContainText("revised wording");
+  });
+
+  test("a participant without assignments sees the empty assessments message in both portals", async ({ page }) => {
+    for (const [account, endpoint] of [[accounts.driver, "**/api/driver/tests"], [accounts.office, "**/api/office/tests"]]) {
+      // The shared test accounts already hold assignments, so the server response is replaced with an empty list.
+      await page.route(endpoint, (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tests: [] }) }));
+      await page.goto("/");
+      await signIn(page, account);
+      await clickNavigation(page, "My tests");
+      await expect(page.locator("#driver-test-content")).toContainText("No assessments have been assigned to you.");
+      await expect(page.locator(".test-card")).toHaveCount(0);
+      await page.unroute(endpoint);
+      await page.locator("#backend-logout").click();
+      await expectLoginPage(page);
+    }
   });
 });
