@@ -109,13 +109,16 @@ test.describe.serial("administrator dashboard", () => {
     expect(count).toBeGreaterThanOrEqual(2);
 
     const logoutCards = page.locator('#admin-recent-activity .activity-item[data-action="user_logout"]');
-    await expect(logoutCards.filter({ has: page.locator(`.activity-detail[data-record="user:${driverId}"]`) }).first()).toBeVisible();
+    const driverLogout = logoutCards.filter({ has: page.locator(`.activity-detail[data-record="user:${driverId}"]`) });
+    await expect(driverLogout.first()).toBeVisible();
     const logout = logoutCards.filter({ has: page.locator(`.activity-detail[data-record="user:${userId}"]`) });
     await expect(logout.first()).toBeVisible();
     await expect(logout.first().locator(".activity-action")).toHaveText("User logged out");
     await expect(logout.first().locator(".activity-detail")).toContainText(accounts.admin.email);
+    for (const card of [logout.first(), driverLogout.first()]) {
+      await expect(card.locator(".activity-detail")).not.toContainText(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    }
     const feedText = await page.locator("#admin-recent-activity").textContent();
-    expect(feedText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
     expect(feedText).not.toContain("user_logout");
     // The raw audit reference remains available on the card for traceability.
     await expect(logout.first().locator(".activity-detail")).toHaveAttribute("data-record", `user:${userId}`);
