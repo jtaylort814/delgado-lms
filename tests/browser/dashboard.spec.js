@@ -87,12 +87,19 @@ test.describe.serial("administrator dashboard", () => {
   test("Recent Activity cards share one aligned grid, read as sentences, and name people instead of UUIDs", async ({ page }) => {
     await page.goto("/");
     await signIn(page, accounts.admin);
-    // Guarantee a session event and an administrative event exist in the feed.
-    await page.evaluate(async () => {
+    // Include another user's logout so the test cannot rely on the newest logout belonging to the admin.
+    const { userId, driverId, statuses } = await page.evaluate(async (driverEmail) => {
       const { user } = await (await fetch("/api/session")).json();
-      const userId = user.id;
-      await fetch("/api/audit-log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventType: "logout", userId, userRole: "admin" }) });
-    });
+      const { accounts } = await (await fetch("/api/admin/accounts")).json();
+      const driverId = accounts.find((account) => account.email === driverEmail).id;
+      const statuses = [];
+      for (const userId of [user.id, driverId]) {
+        const response = await fetch("/api/audit-log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ eventType: "logout", userId }) });
+        statuses.push(response.status);
+      }
+      return { userId: user.id, driverId, statuses };
+    }, accounts.driver.email);
+    expect(statuses).toEqual([204, 204]);
     await clickNavigation(page, "Course library");
     await clickNavigation(page, "Dashboard");
 
@@ -101,7 +108,9 @@ test.describe.serial("administrator dashboard", () => {
     const count = await items.count();
     expect(count).toBeGreaterThanOrEqual(2);
 
-    const logout = page.locator('#admin-recent-activity .activity-item[data-action="user_logout"]');
+    const logoutCards = page.locator('#admin-recent-activity .activity-item[data-action="user_logout"]');
+    await expect(logoutCards.filter({ has: page.locator(`.activity-detail[data-record="user:${driverId}"]`) }).first()).toBeVisible();
+    const logout = logoutCards.filter({ has: page.locator(`.activity-detail[data-record="user:${userId}"]`) });
     await expect(logout.first()).toBeVisible();
     await expect(logout.first().locator(".activity-action")).toHaveText("User logged out");
     await expect(logout.first().locator(".activity-detail")).toContainText(accounts.admin.email);
@@ -109,7 +118,7 @@ test.describe.serial("administrator dashboard", () => {
     expect(feedText).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
     expect(feedText).not.toContain("user_logout");
     // The raw audit reference remains available on the card for traceability.
-    await expect(logout.first().locator(".activity-detail")).toHaveAttribute("data-record", /^user:/);
+    await expect(logout.first().locator(".activity-detail")).toHaveAttribute("data-record", `user:${userId}`);
 
     const geometry = async () => page.evaluate(() => {
       const cards = [...document.querySelectorAll("#admin-recent-activity .activity-item")];
