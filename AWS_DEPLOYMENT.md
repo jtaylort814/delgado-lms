@@ -58,7 +58,7 @@ The Delgado LMS production deployment consists of:
 
 - AWS Account with appropriate permissions (IAM user or role)
 - AWS CLI v2 configured with credentials
-- Node.js 20+ and npm
+- Node.js 22.13+ (Node.js 24 recommended) and npm
 - Docker (for local development/testing)
 - Git
 
