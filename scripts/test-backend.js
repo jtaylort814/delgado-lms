@@ -75,6 +75,7 @@ process.env.LOCAL_ADMIN_PASSWORD = "local-only-change-me";
 process.env.LOCAL_DRIVER_EMAIL = "driver@delgado.local";
 process.env.LOCAL_DRIVER_PASSWORD = "local-only-change-me";
 process.env.LOCAL_DRIVER_ID = "DRV-LOCAL";
+process.env.LOCAL_DRIVER_NAME = "Demo Driver";
 process.env.LOCAL_OFFICE_EMAIL = "office@delgado.local";
 process.env.LOCAL_OFFICE_PASSWORD = "local-only-change-me";
 process.env.LOCAL_OFFICE_EMPLOYEE_ID = "OFFICE-LOCAL";

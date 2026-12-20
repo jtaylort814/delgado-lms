@@ -1625,3 +1625,11 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
 .assessment-result { margin: .6rem 0 0; font-size: .85rem; font-weight: 700; }
 .assessment-result.passed { color: var(--green-dark); }
 .assessment-result.failed { color: var(--red); }
+
+/* Employee logins (development/testing): usernames and one-time temporary passwords */
+.account-username, .temporary-password { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; padding: .15rem .4rem; border-radius: 5px; background: var(--blue-soft); color: var(--navy); }
+.temporary-password { background: var(--gold-soft); letter-spacing: .04em; user-select: all; }
+.credentials-table td { vertical-align: top; }
+.credential-list { display: grid; grid-template-columns: max-content 1fr; gap: .5rem 1rem; margin: 1rem 0 0; }
+.credential-list dt { font-weight: 700; color: var(--navy); }
+.credential-list dd { margin: 0; overflow-wrap: anywhere; }

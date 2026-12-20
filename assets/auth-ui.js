@@ -23,14 +23,16 @@ export async function renderLoginPage() {
           ${authError ? `<div class="notice error" role="alert">${escapeHtml(authError)}</div>` : ""}
           <form id="login-form" class="login-form">
             <div class="form-group">
-              <label for="email">Email Address</label>
+              <label for="email">Email Address or Employee ID</label>
               <input 
                 id="email" 
-                type="email" 
+                type="text" 
                 name="email" 
-                placeholder="your.email@delgado.com"
+                placeholder="your.email@delgado.com or DRV-101"
                 required
-                autocomplete="email"
+                autocomplete="username"
+                autocapitalize="none"
+                spellcheck="false"
               >
             </div>
             
@@ -53,6 +55,7 @@ export async function renderLoginPage() {
                 <li><strong>Driver:</strong> driver@delgado.local / local-only-change-me</li>
                 <li><strong>Office:</strong> office@delgado.local / local-only-change-me</li>
               </ul>
+              <p>Employees sign in with their <strong>employee ID</strong> and the temporary password issued by an administrator.</p>
             </div>
             ` : ''}
             
@@ -161,6 +164,44 @@ export async function renderActivationPage(invitation) {
         </div>
         <div class="auth-links">
           <a href="#login" class="link">Back to sign in</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/** Shown after signing in with a temporary password: the account must choose its own password first. */
+export async function renderPasswordChangePage(user) {
+  return `
+    <div class="auth-container">
+      <div class="auth-background"></div>
+      <div class="auth-panel">
+        <div class="auth-header">
+          <h1>Set a new password</h1>
+          <p class="auth-tagline">Safety • Compliance • Training</p>
+        </div>
+        <div class="auth-content">
+          <div class="notice">You signed in as <strong>${escapeHtml(user?.username || user?.email || "")}</strong> with a temporary password. Choose your own password to continue to your training portal.</div>
+          <form id="password-change-form" class="login-form" novalidate>
+            <div class="form-group">
+              <label for="current-password">Temporary password</label>
+              <input id="current-password" type="password" name="currentPassword" required autocomplete="current-password">
+            </div>
+            <div class="form-group">
+              <label for="new-password">New Password</label>
+              <input id="new-password" type="password" name="newPassword" required autocomplete="new-password" minlength="12">
+            </div>
+            <div class="form-group">
+              <label for="confirm-password">Confirm Password</label>
+              <input id="confirm-password" type="password" name="confirmPassword" required autocomplete="new-password" minlength="12">
+            </div>
+            ${passwordRequirementsList()}
+            <div id="password-change-error" class="form-error" role="alert" aria-live="polite"></div>
+            <button type="submit" class="btn primary full-width">Save new password</button>
+          </form>
+        </div>
+        <div class="auth-links">
+          <a href="#" id="password-change-sign-out" class="link">Sign out</a>
         </div>
       </div>
     </div>

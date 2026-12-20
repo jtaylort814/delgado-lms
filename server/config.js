@@ -14,10 +14,17 @@ export const config = {
   localAdminPassword: process.env.LOCAL_ADMIN_PASSWORD || "local-only-change-me",
   localDriverEmail: process.env.LOCAL_DRIVER_EMAIL || "driver@delgado.local",
   localDriverPassword: process.env.LOCAL_DRIVER_PASSWORD || "local-only-change-me",
-  localDriverId: process.env.LOCAL_DRIVER_ID || "DRV-LOCAL",
+  // The demo driver login is linked to the existing demo driver record Avery Morgan (DRV-101). When the
+  // record does not exist yet (fresh database) it is created with this name instead of a duplicate.
+  localDriverId: process.env.LOCAL_DRIVER_ID || "DRV-101",
+  localDriverName: process.env.LOCAL_DRIVER_NAME || "Avery Morgan",
   localOfficeEmail: process.env.LOCAL_OFFICE_EMAIL || "office@delgado.local",
   localOfficePassword: process.env.LOCAL_OFFICE_PASSWORD || "local-only-change-me",
-  localOfficeEmployeeId: process.env.LOCAL_OFFICE_EMPLOYEE_ID || "OFFICE-LOCAL",
+  // Empty: link the demo office login to the first existing office employee record; a sample record is
+  // created only when none exists.
+  localOfficeEmployeeId: process.env.LOCAL_OFFICE_EMPLOYEE_ID || "",
+  // Demo accounts and employee-ID logins with temporary passwords exist only for development and testing.
+  demoAccountsEnabled: (process.env.AUTH_MODE || (isProduction ? "cognito" : "local")) === "local" && !isProduction,
   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
   cognitoClientId: process.env.COGNITO_CLIENT_ID || "",
   cognitoClientSecret: process.env.COGNITO_CLIENT_SECRET || "",

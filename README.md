@@ -50,6 +50,27 @@ Three pre-configured accounts are available in development mode:
 - Password: `local-only-change-me`
 - Access: Office employee training dashboard with department-specific courses
 
+The demo driver login is linked to the existing demo driver record **Avery Morgan (DRV-101)** and the demo
+office login to the first existing office employee record (a sample record is created only when none exists);
+existing personnel records and assignments are reused, never duplicated (`LOCAL_DRIVER_ID`, `LOCAL_DRIVER_NAME`,
+`LOCAL_OFFICE_EMPLOYEE_ID` in `.env`). Demo accounts may also sign in with their employee ID as the username.
+
+#### Individual employee logins (development and testing only)
+Every existing driver and office employee record can receive its own login from **Account management →
+Generate employee logins** (administrators only; available only when `AUTH_MODE=local` and
+`NODE_ENV` is not `production`):
+
+- the **employee ID is the username** (sign in with it or with the account email);
+- each account gets a **unique random temporary password** that is shown to the administrator once, stored in
+  PostgreSQL only as a scrypt hash, and must be replaced at the first sign-in (the API refuses everything except
+  the password change until then);
+- accounts are linked to their personnel record and role automatically; records that already have a login are
+  reused, inactive personnel receive a suspended login;
+- **Issue temporary password** on any account resets it to a new one-time temporary password (old password and
+  sessions are invalidated, change forced at next sign-in). Everything is written to the audit log.
+
+No credentials are stored in the repository: the only fixed demo passwords are the local-development defaults above.
+
 ---
 
 ## Application Features
@@ -241,12 +262,16 @@ AWS_REGION=us-east-1
 ## API Endpoints
 
 ### Authentication
-- `POST /api/auth/local` - Login with email/password
+- `POST /api/auth/local` - Login with email (or employee-ID username) and password
 - `POST /api/auth/logout` - Logout
 - `POST /api/auth/forgot-password` - Request password reset
 - `POST /api/auth/reset-password` - Reset password with token
 - `POST /api/auth/change-password` - Change password while logged in
 - `GET /api/session` - Get current session user
+
+### Employee logins (Admin only; development/testing)
+- `POST /api/admin/employee-accounts/provision` - Create logins for all personnel records without one (temporary passwords returned once)
+- `POST /api/admin/accounts/:userId/temporary-password` - Issue a new one-time temporary password for an account
 
 ### User Management (Admin only)
 - `GET /api/admin/users` - List all users

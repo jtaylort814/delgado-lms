@@ -1,3 +1,5 @@
+// Pins the demo fixtures (DRV-LOCAL / OFFICE-LOCAL) before the server modules read .env.
+import "../setup-env.js";
 import { once } from "node:events";
 import { expect, test } from "@playwright/test";
 import { PGlite } from "@electric-sql/pglite";

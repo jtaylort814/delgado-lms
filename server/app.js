@@ -83,6 +83,7 @@ import {
   updateEmailTemplate,
   INVITATION_EXPIRY_HOURS
 } from "./accounts.js";
+import { employeeLoginsEnabled, issueTemporaryPassword, provisionEmployeeAccounts } from "./employee-accounts.js";
 import {
   findAssignmentForTest,
   getMyCourse,
@@ -95,7 +96,7 @@ import {
 } from "./learning.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-20.2";
+export const API_VERSION = "2026-12-20.3";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -160,8 +161,8 @@ const enforceAccountLinkRateLimit = createRateLimit(new Map(), Number(process.en
 
 async function findUser(db, identity) {
   const result = identity.source === "local"
-    ? await db.query("SELECT id, email, role, driver_id, office_employee_id, account_status FROM users WHERE id=$1", [identity.userId])
-    : await db.query("SELECT id, email, role, driver_id, office_employee_id, account_status FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+    ? await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE id=$1", [identity.userId])
+    : await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
   const user = result.rows[0] || null;
   // Suspended accounts lose access immediately, even with a valid session cookie.
   if (user && isBlockedStatus(user.account_status)) return null;
@@ -181,8 +182,14 @@ async function authenticatedUser(db, req) {
 }
 
 function mapUser(user) {
-  return { id: user.id, email: user.email, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id };
+  return {
+    id: user.id, email: user.email, username: user.username || null, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id,
+    mustChangePassword: user.account_status === "requires_password_change"
+  };
 }
+
+// While a temporary password is in force only these routes are reachable (plus unauthenticated ones).
+const passwordChangeAllowlist = new Set(["/api/session", "/api/auth/change-password", "/api/auth/logout", "/api/audit-log"]);
 
 function formatPhone(value) {
   const digits = normalizePhone(value).slice(0, 10);
@@ -425,11 +432,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   app.post("/api/auth/local", validateOrigin, enforceLoginRateLimit, asyncRoute(async (req, res) => {
     if (config.authMode !== "local") return sendError(res, new Error("Password sign-in is disabled."), 404);
-    const email = String(req.body?.email || "").trim();
+    // The sign-in name is either the account email or the employee ID username.
+    const login = String(req.body?.email || req.body?.username || "").trim();
     const password = String(req.body?.password || "");
     const result = await db.query(
-      "SELECT id, email, role, driver_id, office_employee_id, password_hash, account_status FROM users WHERE lower(email)=lower($1)",
-      [email]
+      `SELECT id, email, username, role, driver_id, office_employee_id, password_hash, account_status FROM users
+       WHERE lower(email)=lower($1) OR lower(username)=lower($1) LIMIT 1`,
+      [login]
     );
     const user = result.rows[0];
     if (!user || !user.password_hash || !await verifyPassword(password, user.password_hash)) {
@@ -541,8 +550,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     }
 
     try {
-      await changePassword(db, user.id, currentPassword, newPassword);
-      res.json({ message: "Your password has been changed successfully." });
+      const outcome = await changePassword(db, user.id, currentPassword, newPassword);
+      if (!outcome.success) return sendError(res, new Error(outcome.error || "The password could not be changed."), /incorrect/i.test(outcome.error || "") ? 401 : 400);
+      // A temporary password has now been replaced: the account becomes fully active.
+      if (user.account_status === "requires_password_change") {
+        await db.query("UPDATE users SET account_status='active', updated_at=now() WHERE id=$1", [user.id]);
+      }
+      res.json({ message: "Your password has been changed successfully.", user: mapUser({ ...user, account_status: "active" }) });
     } catch (error) {
       return sendError(res, error, 401);
     }
@@ -722,28 +736,51 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     }
     let displayName = "";
     let department = "";
+    let employeeId = "";
     if (user.role === "driver" && user.driver_id) {
-      displayName = (await db.query("SELECT name FROM drivers WHERE id=$1", [user.driver_id])).rows[0]?.name || "";
+      const person = (await db.query("SELECT name, employee_id FROM drivers WHERE id=$1", [user.driver_id])).rows[0];
+      displayName = person?.name || "";
+      employeeId = person?.employee_id || user.driver_id;
     } else if (user.role === "office_employee" && user.office_employee_id) {
-      const person = (await db.query("SELECT first_name, last_name, department FROM office_employees WHERE id=$1", [user.office_employee_id])).rows[0];
+      const person = (await db.query("SELECT first_name, last_name, department, employee_id FROM office_employees WHERE id=$1", [user.office_employee_id])).rows[0];
       displayName = person ? `${person.first_name} ${person.last_name}`.trim() : "";
       department = person?.department || "";
+      employeeId = person?.employee_id || user.office_employee_id;
     }
-    return res.json({ user: { ...mapUser(user), displayName, department } });
+    return res.json({ user: { ...mapUser(user), displayName, department, employeeId } });
   }));
 
   app.use("/api", validateOrigin, asyncRoute(async (req, res, next) => {
     if (knownApiEndpoints.has(req.path)) return next();
     req.user = await authenticatedUser(db, req);
     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
+    if (req.user.account_status === "requires_password_change" && !passwordChangeAllowlist.has(`/api${req.path}`)) {
+      return sendError(res, new Error("Change your temporary password to continue."), 403);
+    }
     next();
   }));
 
   // Administrator account management (invitation-based provisioning)
+  // Development/test only: individual employee logins (employee ID + temporary password) for every
+  // existing personnel record. Passwords are returned once and stored only as hashes.
+  app.post("/api/admin/employee-accounts/provision", requireRole("admin"), asyncRoute(async (req, res) => {
+    const summary = await provisionEmployeeAccounts(db, req.user);
+    await recordAudit(db, req.user, "Employee logins provisioned", "users", null, {
+      created: summary.created.map((item) => item.username), linked: summary.linked.map((item) => item.username), unchanged: summary.unchanged.length
+    });
+    res.status(201).json({ summary });
+  }));
+
+  app.post("/api/admin/accounts/:userId/temporary-password", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ credentials: await issueTemporaryPassword(db, req.params.userId, req.user) });
+  }));
+
   app.get("/api/admin/accounts", requireRole("admin"), asyncRoute(async (req, res) => {
     res.json({
       accounts: await listAccounts(db),
       invitationExpiryHours: INVITATION_EXPIRY_HOURS,
+      employeeLogins: employeeLoginsEnabled(),
+      temporaryPasswords: config.authMode === "local",
       developmentMailbox: canExposeLinks()
     });
   }));

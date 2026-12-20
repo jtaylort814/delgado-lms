@@ -62,6 +62,10 @@ CREATE INDEX IF NOT EXISTS user_sessions_revoked_at ON user_sessions(revoked_at)
 
 -- Note: Constraints for users table are already defined in CREATE TABLE statement above
 
+-- Employee logins sign in with their employee ID as the username; email remains the unique contact address.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique ON users (lower(username)) WHERE username IS NOT NULL;
+
 -- Invitation-based account provisioning (non-destructive migrations for existing databases)
 ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_at TIMESTAMPTZ;

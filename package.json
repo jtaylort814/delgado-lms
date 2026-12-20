@@ -6,8 +6,8 @@
   "scripts": {
     "build": "node scripts/build.js",
     "check": "node scripts/check-syntax.js",
-    "test": "npm run build && npm run check && node --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js && playwright test",
-    "test:unit": "npm run build && npm run check && node --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js",
+    "test": "npm run build && npm run check && node --import ./tests/setup-env.js --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js && playwright test",
+    "test:unit": "npm run build && npm run check && node --import ./tests/setup-env.js --test tests/*.test.js tests/server/*.test.js tests/security/*.test.js",
     "test:e2e": "npm run build && playwright test",
     "test:e2e:auth": "npm run build && playwright test --project=authenticated",
     "test:e2e:prototype": "npm run build && playwright test --project=prototype",

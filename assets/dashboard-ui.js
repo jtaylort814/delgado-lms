@@ -105,7 +105,7 @@ export async function renderDriverDashboard(user, stats) {
       <div class="user-info">
         <div class="info-block">
           <label>Driver ID:</label>
-          <span>${user.driverId || "—"}</span>
+          <span>${user.employeeId || user.driverId || "—"}</span>
         </div>
       </div>
     </div>
@@ -176,7 +176,7 @@ export async function renderOfficeDashboard(user, stats) {
       <div class="user-info">
         <div class="info-block">
           <label>Employee ID:</label>
-          <span>${user.officeEmployeeId || "—"}</span>
+          <span>${user.employeeId || user.officeEmployeeId || "—"}</span>
         </div>
         <div class="info-block">
           <label>Department:</label>

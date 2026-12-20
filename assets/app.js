@@ -1457,6 +1457,7 @@ const ACCOUNT_STATUS_LABELS = {
   suspended: "Suspended"
 };
 let accountDirectory = [];
+let accountFeatures = { employeeLogins: false, temporaryPasswords: false };
 
 function invitationCheckbox(existingRecord) {
   if (!backendMode || existingRecord) return "";
@@ -1551,6 +1552,7 @@ function accountActionButtons(account) {
     if (account.status !== "active" && account.status !== "password_change_required") buttons.push(["resend", "Resend invitation", "btn small"]);
     if (account.status === "invited") buttons.push(["revoke", "Revoke invitation", "btn secondary small"]);
     if (account.hasPassword) buttons.push(["reset-password", "Reset password", "btn secondary small"]);
+    if (accountFeatures.temporaryPasswords && account.hasPassword && !self) buttons.push(["temporary-password", "Issue temporary password", "btn secondary small"]);
     if (!self) buttons.push(["suspend", "Suspend account", "btn danger small"]);
   }
   return `<div class="account-actions">${buttons.map(([action, label, className]) =>
@@ -1565,12 +1567,13 @@ function renderAccountTable() {
   const rows = accountDirectory.filter((account) => {
     if (statusFilter !== "all" && account.status !== statusFilter) return false;
     if (!search) return true;
-    return [account.email, account.displayName, account.personnelId, account.roleName].some((value) => String(value || "").toLowerCase().includes(search));
+    return [account.email, account.username, account.displayName, account.personnelId, account.roleName].some((value) => String(value || "").toLowerCase().includes(search));
   });
   target.innerHTML = rows.length ? `<div class="table-wrap"><table class="account-table">
-    <thead><tr><th>Account</th><th>Role</th><th>Status</th><th>Invited</th><th>Activated</th><th>Last login</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Account</th><th>Username</th><th>Role</th><th>Status</th><th>Invited</th><th>Activated</th><th>Last login</th><th>Actions</th></tr></thead>
     <tbody>${rows.map((account) => `<tr data-account-row="${escapeHtml(account.email)}">
       <td><strong>${escapeHtml(account.displayName)}</strong><br><span class="muted">${escapeHtml(account.email)}${account.personnelId ? ` · ${escapeHtml(account.personnelId)}` : ""}</span></td>
+      <td>${account.username ? `<code class="account-username">${escapeHtml(account.username)}</code>` : '<span class="muted">—</span>'}</td>
       <td>${escapeHtml(account.roleName)}</td>
       <td><span class="badge ${escapeHtml(account.status)}">${escapeHtml(ACCOUNT_STATUS_LABELS[account.status] || account.status)}</span>${accountStatusDetail(account) ? `<br><small class="muted">${escapeHtml(accountStatusDetail(account))}</small>` : ""}</td>
       <td>${escapeHtml(formatDateTime(account.invitedAt))}</td>
@@ -1641,9 +1644,10 @@ async function loadAccountTemplates() {
 async function renderAccountManagement() {
   main.innerHTML = `
     <div class="page-head">
-      <div><h1>Account management</h1><p class="lead">Invite drivers and office employees by email, track activation, and manage authentication accounts. Each recipient's email address is their sign-in username.</p></div>
-      <div class="actions"><button class="btn" type="button" data-account-action="open-bulk-invite">Invite personnel</button></div>
+      <div><h1>Account management</h1><p class="lead">Invite drivers and office employees by email, track activation, and manage authentication accounts. Accounts sign in with their email address or their employee ID.</p></div>
+      <div class="actions"><button class="btn secondary" type="button" id="provision-employee-logins" hidden>Generate employee logins</button><button class="btn" type="button" data-account-action="open-bulk-invite">Invite personnel</button></div>
     </div>
+    <div id="employee-logins-notice" class="notice" hidden>Development &amp; testing only: <strong>Generate employee logins</strong> creates an individual login for every existing driver and office employee record (username = employee ID) with a unique temporary password that must be changed at first sign-in. Records that already have an account are linked, never duplicated.</div>
     <div id="account-summary" class="grid cards"></div>
     <section class="section">
       <h2>Authentication accounts</h2>
@@ -1664,6 +1668,11 @@ async function renderAccountManagement() {
       apiRequest("/api/admin/accounts/mailbox")
     ]);
     accountDirectory = accounts.accounts;
+    accountFeatures = { employeeLogins: Boolean(accounts.employeeLogins), temporaryPasswords: Boolean(accounts.temporaryPasswords) };
+    const provisionButton = document.querySelector("#provision-employee-logins");
+    const provisionNotice = document.querySelector("#employee-logins-notice");
+    if (provisionButton) provisionButton.hidden = !accountFeatures.employeeLogins;
+    if (provisionNotice) provisionNotice.hidden = !accountFeatures.employeeLogins;
     renderAccountSummary();
     renderAccountTable();
     renderInvitablePersonnel(invitable.personnel);
@@ -1676,6 +1685,50 @@ async function renderAccountManagement() {
   } catch (error) {
     const target = document.querySelector("#account-table");
     if (target) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function credentialRow(item) {
+  return `<tr><td><strong>${escapeHtml(item.name || item.employeeId)}</strong><br><span class="muted">${escapeHtml(item.employeeId)} · ${escapeHtml(item.role === "driver" ? "Driver" : "Office employee")}</span></td>
+    <td><code class="account-username">${escapeHtml(item.username)}</code></td>
+    <td>${item.temporaryPassword ? `<code class="temporary-password">${escapeHtml(item.temporaryPassword)}</code>` : '<span class="muted">unchanged</span>'}</td>
+    <td>${escapeHtml(item.status === "suspended" ? "Suspended (inactive record)" : item.temporaryPassword ? "Must change at first sign-in" : "Existing account linked")}</td></tr>`;
+}
+
+async function provisionEmployeeLogins(button) {
+  if (!window.confirm("Create individual logins for every driver and office employee record that does not have one yet? Temporary passwords are shown once.")) return;
+  button.disabled = true;
+  try {
+    const { summary } = await apiRequest("/api/admin/employee-accounts/provision", { method: "POST" });
+    const rows = [...summary.created, ...summary.linked];
+    openDialog("Employee logins", `
+      <div class="notice warning">Temporary passwords are displayed <strong>once</strong> and are stored only as secure hashes. Share them privately; each employee must choose a new password at first sign-in.</div>
+      <div class="grid cards section">${metric("Created", summary.created.length, "New logins with temporary passwords")}${metric("Linked", summary.linked.length, "Existing accounts now accept the employee ID")}${metric("Unchanged", summary.unchanged.length, "Already had a login")}</div>
+      ${rows.length ? `<div class="table-wrap"><table class="credentials-table"><thead><tr><th>Employee</th><th>Username</th><th>Temporary password</th><th>Status</th></tr></thead><tbody>${rows.map(credentialRow).join("")}</tbody></table></div>` : '<p class="muted">Every personnel record already has a login.</p>'}
+      <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`, true);
+    await renderAccountManagement();
+  } catch (error) {
+    notify(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function issueTemporaryPassword(userId, email) {
+  if (!window.confirm(`Issue a new temporary password for ${email}? The current password stops working immediately and the account must choose a new password at next sign-in.`)) return;
+  try {
+    const { credentials } = await apiRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/temporary-password`, { method: "POST" });
+    openDialog("Temporary password issued", `
+      <div class="notice warning">Shown once. Share it privately — it is stored only as a secure hash.</div>
+      <dl class="credential-list">
+        <dt>Username</dt><dd><code class="account-username">${escapeHtml(credentials.username || credentials.email)}</code></dd>
+        <dt>Email</dt><dd>${escapeHtml(credentials.email)}</dd>
+        <dt>Temporary password</dt><dd><code class="temporary-password" id="issued-temporary-password">${escapeHtml(credentials.temporaryPassword)}</code></dd>
+      </dl>
+      <div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`);
+    await renderAccountManagement();
+  } catch (error) {
+    notify(error.message);
   }
 }
 
@@ -1751,6 +1804,10 @@ function handleAccountAction(target) {
   if (action === "revoke") {
     if (!window.confirm(`Revoke the pending invitation for ${target.dataset.email}? The activation link will stop working.`)) return;
     accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/revoke-invitation`).then(refresh("Invitation revoked."));
+  }
+  if (action === "temporary-password") {
+    issueTemporaryPassword(userId, target.dataset.email);
+    return;
   }
   if (action === "reset-password") {
     if (!window.confirm(`Email a password reset link to ${target.dataset.email}?`)) return;
@@ -1869,7 +1926,7 @@ async function renderBackendCertificates() {
     return;
   }
   const name = user.displayName || user.email;
-  const employeeId = user.driverId || user.officeEmployeeId || "";
+  const employeeId = user.employeeId || user.driverId || user.officeEmployeeId || "";
   target.outerHTML = `<p class="muted no-print certificate-help">Each certificate prints on one US Letter page in landscape; Download PDF saves the same layout.</p>
     ${certificateListMarkup(completed.map((course) => ({
       id: course.assignmentId, recipient: name, employeeId, course: course.title, completedAt: course.completedAt, score: course.score
@@ -1972,6 +2029,11 @@ async function initializeBackendMode() {
     return false;
   }
 }
+
+// One-time credentials must not linger in the DOM once their dialog is dismissed.
+dialog.addEventListener("close", () => {
+  if (dialog.querySelector(".temporary-password")) dialog.innerHTML = "";
+});
 
 function openDialog(title, body, wide = false, dialogClass = "") {
   dialog.classList.toggle("wide", wide);
@@ -2616,7 +2678,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(event.detail === 0 ? sidebarBrandToggle.getAttribute("aria-expanded") !== "true" : true);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #provision-employee-logins, #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     // Selecting a destination always closes whichever menu is open
@@ -2652,6 +2714,7 @@ document.addEventListener("click", (event) => {
     if (employee) sendPersonnelInvitation(officeInvitation(employee));
   }
   if (target?.hasAttribute("data-account-action")) handleAccountAction(target);
+  if (target?.id === "provision-employee-logins") provisionEmployeeLogins(target);
   if (target?.hasAttribute("data-course-action")) handleCourseAction(target);
   if (target?.hasAttribute("data-notification-action")) {
     const action = target.dataset.notificationAction;

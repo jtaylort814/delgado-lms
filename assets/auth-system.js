@@ -9,6 +9,7 @@ import {
   renderForgotPasswordPage,
   renderActivationPage,
   renderResetPasswordPage,
+  renderPasswordChangePage,
   renderMFASetupPage,
   renderMFAVerifyPage,
   setupAuthEventHandlers,
@@ -56,7 +57,7 @@ export class AuthenticationSystem {
     const hasSession = await this.auth.checkSession();
     
     if (hasSession) {
-      await this.openWorkspace();
+      await this.renderUserDashboard();
     } else {
       this.renderLoginPage();
     }
@@ -272,7 +273,49 @@ export class AuthenticationSystem {
       this.renderLoginPage();
       return;
     }
+    if (this.auth.user.mustChangePassword) {
+      await this.renderPasswordChangePage();
+      return;
+    }
     await this.openWorkspace();
+  }
+
+  /**
+   * Temporary-password accounts must set their own password before the portal opens.
+   */
+  async renderPasswordChangePage() {
+    this.currentView = "password-change";
+    this.prepareShell();
+    this.main.innerHTML = await renderPasswordChangePage(this.auth.user);
+    const form = document.getElementById("password-change-form");
+    const errorBox = document.getElementById("password-change-error");
+    form?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      errorBox.textContent = "";
+      const current = form.elements.currentPassword.value;
+      const next = form.elements.newPassword.value;
+      const confirm = form.elements.confirmPassword.value;
+      if (next !== confirm) {
+        errorBox.textContent = "The new passwords do not match.";
+        return;
+      }
+      const button = form.querySelector("button[type='submit']");
+      button.disabled = true;
+      try {
+        await this.auth.changePassword(current, next);
+        await this.auth.checkSession();
+        this.showToast("Password updated. Opening your portal…", false);
+        await this.renderUserDashboard();
+      } catch (error) {
+        errorBox.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+    document.getElementById("password-change-sign-out")?.addEventListener("click", async (event) => {
+      event.preventDefault();
+      await this.auth.logout();
+      this.renderLoginPage();
+    });
   }
 
   /**
