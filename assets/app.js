@@ -60,6 +60,7 @@ import {
   loadMyCourses,
   openCourse
 } from "./learning.js?v=20261220";
+import { certificateListMarkup } from "./certificate.js?v=20261220";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
@@ -1844,17 +1845,8 @@ function renderCertificate() {
   const assignment = completed[0];
   const course = courseFor(assignment.courseId);
   main.innerHTML = `
-    <div class="page-head no-print"><div><h1>Demo certificate</h1><p class="lead">Download or print a browser-generated completion certificate.</p></div><div class="actions"><button class="btn" data-download-certificate="${assignment.id}">Download HTML</button><button class="btn secondary" id="print-certificate">Print</button></div></div>
-    <article class="certificate">
-      <div class="eyebrow">DELGADO LOGISTICS • TRAINING CENTER</div>
-      <h1>Certificate of Completion</h1>
-      <p>This certifies that</p>
-      <div class="certificate-name">${escapeHtml(driver?.name)}</div>
-      <p>has completed the illustrative course</p>
-      <h2>${escapeHtml(course?.title)}</h2>
-      <p class="certificate-meta">Demo employee ID ${escapeHtml(driver?.id)} · Completed ${formatDate(assignment.completedAt)} · Score ${assignment.score}%</p>
-      <p class="certificate-meta">Not an official compliance record</p>
-    </article>`;
+    <div class="page-head no-print"><div><h1>Demo certificate</h1><p class="lead">Print or download a browser-generated completion certificate (US Letter, landscape).</p></div><div class="actions"><button class="btn secondary" data-download-certificate="${assignment.id}">Download HTML</button></div></div>
+    ${certificateListMarkup([{ id: assignment.id, recipient: driver?.name, employeeId: driver?.id, course: course?.title, completedAt: assignment.completedAt, score: assignment.score, footnote: "Demonstration certificate — not an official compliance record" }])}`;
 }
 
 // Authenticated mode: certificates come from the participant's completed server training records.
@@ -1878,16 +1870,10 @@ async function renderBackendCertificates() {
   }
   const name = user.displayName || user.email;
   const employeeId = user.driverId || user.officeEmployeeId || "";
-  target.outerHTML = `<div class="actions no-print section"><button class="btn secondary" id="print-certificate">Print</button></div>
-    <div class="certificate-list">${completed.map((course) => `<article class="certificate">
-      <div class="eyebrow">DELGADO LOGISTICS • TRAINING CENTER</div>
-      <h1>Certificate of Completion</h1>
-      <p>This certifies that</p>
-      <div class="certificate-name">${escapeHtml(name)}</div>
-      <p>has successfully completed</p>
-      <h2>${escapeHtml(course.title)}</h2>
-      <p class="certificate-meta">Employee ID ${escapeHtml(employeeId)} · Completed ${formatDate(String(course.completedAt).slice(0, 10))} · Score ${course.score}%</p>
-    </article>`).join("")}</div>`;
+  target.outerHTML = `<p class="muted no-print certificate-help">Each certificate prints on one US Letter page in landscape; Download PDF saves the same layout.</p>
+    ${certificateListMarkup(completed.map((course) => ({
+      id: course.assignmentId, recipient: name, employeeId, course: course.title, completedAt: course.completedAt, score: course.score
+    })))}`;
 }
 
 function render() {
@@ -2917,7 +2903,6 @@ document.addEventListener("click", (event) => {
       .catch((error) => notify(error.message));
     notify("Training records exported.");
   }
-  if (target?.id === "print-certificate") window.print();
 });
 
 document.addEventListener("submit", (event) => {

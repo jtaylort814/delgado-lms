@@ -71,7 +71,7 @@ Three pre-configured accounts are available in development mode:
 - **Start Course / Continue Course / Review Course** buttons chosen from the saved training record
 - Responsive course viewer for uploaded PowerPoint presentations, PDFs, images, videos, documents, and lesson text
 - Take the course assessment (generated server-side from the course's own question bank) once required materials are complete
-- Download / print completion certificates (**My certificates**)
+- **My certificates**: Print Certificate (dedicated `@page` print styles: US Letter, landscape, 0.5in margins, exactly one page per certificate, navigation/buttons/footer hidden) and Download PDF (generated in the browser with pdf-lib on the same 8.5×11in landscape page, with the Delgado logo and certificate data)
 - Due-date and overdue notifications
 - Navigation: **My training · My tests · My certificates** (identical geometry on the desktop sidebar and the compact dropdown)
 

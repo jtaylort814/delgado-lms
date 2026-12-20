@@ -11,6 +11,8 @@ await mkdir(vendor, { recursive: true });
 await cp(join(root, "node_modules", "pdfjs-dist", "build", "pdf.mjs"), join(vendor, "pdf.mjs"));
 await cp(join(root, "node_modules", "pdfjs-dist", "build", "pdf.worker.mjs"), join(vendor, "pdf.worker.mjs"));
 await cp(join(root, "node_modules", "jszip", "dist", "jszip.min.js"), join(vendor, "jszip.min.js"));
+// Client-side PDF generation for completion certificates (US Letter landscape).
+await cp(join(root, "node_modules", "pdf-lib", "dist", "pdf-lib.esm.min.js"), join(vendor, "pdf-lib.mjs"));
 
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
