@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { accounts, clickNavigation, signIn } from "./helpers.js";
+import { accounts, clickNavigation, expectLoginPage, signIn } from "./helpers.js";
 
 // US Letter landscape in PDF points.
 const LETTER_LANDSCAPE = { width: 792, height: 612 };
@@ -33,6 +33,7 @@ async function completeCourseAs(page, account, assignBody, prefix) {
     return course.testId;
   }, { title: courseTitle, assignBody });
   await page.locator("#backend-logout").click();
+  await expectLoginPage(page);
   await page.goto("/");
   await signIn(page, account);
   const status = await page.evaluate(async ({ testId, prefix }) => {
