@@ -5,7 +5,7 @@ A responsive fleet-safety training platform with an authenticated dashboard syst
 ## Quick Start: Complete Application with Backend
 
 ### Prerequisites
-- Node.js 20+
+- Node.js 22.13+ (Node.js 24 recommended)
 - npm (included with Node.js)
 - Docker and Docker Compose (for PostgreSQL)
 
