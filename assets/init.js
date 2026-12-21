@@ -21,7 +21,7 @@ async function checkBackend() {
       // Backend is available, initialize auth system
       console.log("Backend available, initializing auth system");
       const { initializeAuth } = await import("./auth-system.js?v=20261219");
-      await initializeAuth();
+      await initializeAuth(data.authMode);
       console.log("Auth system initialized");
       return;
     }

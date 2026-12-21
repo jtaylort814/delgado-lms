@@ -3,8 +3,8 @@
  * Handles login, registration, password reset, and MFA flows
  */
 
-export async function renderLoginPage() {
-  const isProduction = !isDevMode();
+export async function renderLoginPage(authMode) {
+  const isProduction = authMode !== "local" || !isDevMode();
   const params = new URLSearchParams(window.location.search);
   const sessionTimeout = params.get("sessionTimeout") === "true";
   const authError = params.get("authError");
@@ -21,14 +21,14 @@ export async function renderLoginPage() {
         <div class="auth-content">
           ${sessionTimeout ? '<div class="notice session-timeout-notice" role="alert">Your session expired due to inactivity. Please sign in again.</div>' : ""}
           ${authError ? `<div class="notice error" role="alert">${escapeHtml(authError)}</div>` : ""}
-          <form id="login-form" class="login-form">
+          ${authMode === "local" ? `<form id="login-form" class="login-form">
             <div class="form-group">
               <label for="email">Email Address or Employee ID</label>
               <input 
                 id="email" 
                 type="text" 
                 name="email" 
-                placeholder="your.email@delgado.com or DRV-101"
+                placeholder="youremail@delgadologistics.net or DRV-101"
                 required
                 autocomplete="username"
                 autocapitalize="none"
@@ -64,7 +64,16 @@ export async function renderLoginPage() {
           
           <div class="auth-links">
             <a href="#" id="forgot-password-link" class="link">Forgot your password?</a>
-          </div>
+          </div>` :
+authMode === "cognito" ? `
+<a href="/api/auth/cognito/login"
+class="btn primary full-width"
+style="display:block;text-align:center;">
+Sign In with Company Account
+</a>` :
+`<p class="notice error" role="alert">
+Unable to determine the sign-in method. Please refresh.
+</p>`}
         </div>
         
         <div class="auth-footer">

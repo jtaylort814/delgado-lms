@@ -162,7 +162,8 @@ export class AuthenticationSystem {
    */
   async renderLoginPage() {
     this.currentView = "login";
-    this.main.innerHTML = await renderLoginPage();
+    this.main.innerHTML = await renderLoginPage(this.authMode);
+ if (this.authMode !== "local") return;
     
     setupAuthEventHandlers({
       onLogin: (email, password) => this.handleLogin(email, password),
@@ -593,7 +594,7 @@ export class AuthenticationSystem {
 /**
  * Initialize authentication system when DOM is ready
  */
-export async function initializeAuth() {
+export async function initializeAuth(authMode) {
   const main = document.querySelector("#main");
   if (!main) {
     console.error("Main element not found");
@@ -601,6 +602,7 @@ export async function initializeAuth() {
   }
 
   const authSystem = new AuthenticationSystem(main);
+ authSystem.authMode = authMode;
   await authSystem.initialize();
 
   // The Sign Out button is owned by the LMS workspace (app.js), which shows it only for
