@@ -499,7 +499,7 @@ async function personnelFor(db, user) {
 }
 
 const ACCOUNT_QUERY = `
-  SELECT u.id, u.email, u.username, u.role, u.driver_id, u.office_employee_id, u.account_status, u.display_name,
+  SELECT u.id, u.email, u.username, u.role, u.staff_access, u.driver_id, u.office_employee_id, u.account_status, u.display_name,
          u.invited_at, u.activated_at, u.last_login_at, u.created_at, u.disabled_at, u.disabled_reason,
          (u.password_hash IS NOT NULL) AS has_password,
          d.name AS driver_name, d.employee_id AS driver_employee_id,
@@ -532,7 +532,8 @@ export function mapAccount(row) {
     email: row.email,
     username: row.username || null,
     role: row.role,
-    roleName: ROLE_LABELS[row.role] || row.role,
+    roleName: row.staff_access === "developer" ? "Developer" : row.staff_access === "admin" ? "Office Employee + Administrator" : ROLE_LABELS[row.role] || row.role,
+    staffAccess: row.staff_access === "developer" ? "developer" : (row.staff_access === "admin" || row.role === "admin") ? "admin" : "none",
     displayName: row.display_name || row.driver_name || (row.office_first_name ? `${row.office_first_name} ${row.office_last_name}` : "") || row.email.split("@")[0],
     driverId: row.driver_id,
     officeEmployeeId: row.office_employee_id,

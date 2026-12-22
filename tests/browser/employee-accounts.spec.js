@@ -172,6 +172,6 @@ test.describe.serial("individual employee logins", () => {
     await expectLoginPage(page);
     // Pre-existing demo accounts keep working.
     await signIn(page, accounts.admin);
-    await expect(page.getByRole("heading", { name: "Administrator Dashboard" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Developer Dashboard" })).toBeVisible();
   });
 });

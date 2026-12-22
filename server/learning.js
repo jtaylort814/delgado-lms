@@ -120,7 +120,7 @@ export async function listMyCourses(db, user) {
   const scope = participantScope(user);
   await expireStaleAttempts(db, user.id);
   const result = await db.query(
-    `${assignmentSelect} WHERE ta.${scope.column} = $1
+    `${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.status <> 'Canceled'
      ORDER BY (ta.status = 'Open') DESC, ta.due_date, COALESCE(c.title, t.title)`,
     [scope.id]
   );
@@ -129,7 +129,7 @@ export async function listMyCourses(db, user) {
 
 async function assignmentRow(db, user, assignmentId) {
   const scope = participantScope(user);
-  const result = await db.query(`${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.id = $2`, [scope.id, assignmentId]);
+  const result = await db.query(`${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.id = $2 AND ta.status <> 'Canceled'`, [scope.id, assignmentId]);
   // A 404 (rather than 403) keeps other employees' assignment identifiers unguessable.
   if (!result.rows[0]) throw new NotFoundError("Training assignment not found.");
   return result.rows[0];
@@ -312,7 +312,7 @@ export async function participantHasCourseAccess(db, user, courseId) {
   }
   const result = await db.query(
     `SELECT 1 FROM training_assignments ta JOIN tests t ON t.id = ta.test_id
-     WHERE ta.${scope.column} = $1 AND t.course_id = $2 LIMIT 1`,
+     WHERE ta.${scope.column} = $1 AND t.course_id = $2 AND ta.status <> 'Canceled' LIMIT 1`,
     [scope.id, courseId]
   );
   return result.rows.length > 0;
@@ -322,7 +322,7 @@ export async function participantHasCourseAccess(db, user, courseId) {
 export async function findAssignmentForTest(db, user, testId) {
   const scope = participantScope(user);
   const result = await db.query(
-    `SELECT id FROM training_assignments WHERE ${scope.column} = $1 AND test_id = $2
+    `SELECT id FROM training_assignments WHERE ${scope.column} = $1 AND test_id = $2 AND status <> 'Canceled'
      ORDER BY (status = 'Open') DESC, created_at DESC LIMIT 1`,
     [scope.id, testId]
   );

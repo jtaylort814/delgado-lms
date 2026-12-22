@@ -5,6 +5,7 @@
 
 import { logAuditEvent } from "./account-management.js";
 import { checkPermission } from "./permissions.js";
+import { roleAllowed, staffAccess } from "./staff-access.js";
 
 /**
  * Middleware factory for requiring a specific permission
@@ -56,7 +57,7 @@ export function requireRole(...roles) {
       return sendError(res, new Error("Sign in to continue."), 401);
     }
 
-    if (!roles.includes(req.user.role)) {
+    if (!roleAllowed(req.user, ...roles)) {
       return sendError(
         res,
         new Error("You are not authorized to perform this action."),
@@ -76,7 +77,7 @@ export function requireAdmin(req, res, next) {
     return sendError(res, new Error("Sign in to continue."), 401);
   }
 
-  if (req.user.role !== "admin") {
+  if (!roleAllowed(req.user, "admin")) {
     return sendError(
       res,
       new Error("You are not authorized to perform this action."),
@@ -125,7 +126,7 @@ export function enforceDataIsolation(paramName = "userId") {
     }
 
     // Admin users can access any data
-    if (req.user.role === "admin") {
+    if (roleAllowed(req.user, "admin")) {
       return next();
     }
 
@@ -181,7 +182,7 @@ export function sendError(res, error, status = 400) {
 export function hasRequiredPermission(user, role, action, resource = {}) {
   if (!user) return false;
 
-  if (role && user.role !== role) {
+  if (role && !roleAllowed(user, role)) {
     return false;
   }
 
@@ -206,6 +207,7 @@ export function safeUserData(user) {
     id: user.id,
     email: user.email,
     role: user.role,
+    staffAccess: staffAccess(user),
     driver_id: user.driver_id,
     office_employee_id: user.office_employee_id,
     mfa_enabled: user.mfa_enabled,

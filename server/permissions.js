@@ -11,6 +11,8 @@
  * @param {object} context - Additional context (resource owner, etc.)
  * @returns {boolean} true if action is allowed
  */
+import { staffAccess } from "./staff-access.js";
+
 export function hasPermission(userRole, action, context = {}) {
   if (!userRole) return false;
 
@@ -45,8 +47,9 @@ const rolePermissions = {
    * Admin permissions
    * Admins can manage users, content, assignments, and view audit logs
    */
-  admin: {
+  developer: {
     // User management
+    "personnel:list": true, "personnel:create": true, "personnel:update": true, "personnel:delete": true,
     "users:create": true,
     "users:list": true,
     "users:read": true,
@@ -125,6 +128,17 @@ const rolePermissions = {
     "profile:read": true,
     "profile:update": true,
     "password:change": true,
+  },
+
+  // Restricted administrators manage personnel and assigned training, not authoring or accounts.
+  admin: {
+    "personnel:list": true, "personnel:create": true, "personnel:update": true, "personnel:delete": true,
+    "assignments:create": true, "assignments:list": true, "assignments:read": true,
+    "assignments:update": true, "assignments:delete": true, "assignments:bulk-create": true,
+    "reports:training": true, "reports:completion": true, "reports:certificates": true, "reports:export": true,
+    "attempts:list": true, "attempts:read": true,
+    "certificates:list": true, "certificates:read": true, "certificates:download": true,
+    "profile:read": true, "profile:update": true, "password:change": true
   },
 
   /**
@@ -232,11 +246,12 @@ export function checkPermission(user, action, resource = {}) {
     return { allowed: false, reason: "User not authenticated" };
   }
 
-  if (user.account_status === "disabled") {
-    return { allowed: false, reason: "User account is disabled" };
+  if (["disabled", "suspended", "invited", "requires_password_change"].includes(user.account_status)) {
+    return { allowed: false, reason: `User account is ${user.account_status}` };
   }
 
   const context = {
+    ...resource,
     userId: user.id,
     userRole: user.role,
     targetUserId: resource.userId || resource.user_id,
@@ -246,10 +261,11 @@ export function checkPermission(user, action, resource = {}) {
       (user.office_employee_id && resource.office_employee_id && resource.office_employee_id === user.office_employee_id && user.role === "office_employee"),
     resourceId: resource.id,
     resourceType: resource.type,
-    ...resource,
   };
 
-  const allowed = hasPermission(user.role, action, context);
+  const access = staffAccess(user);
+  const allowed = (access !== "none" && hasPermission(access, action, context))
+    || (["driver", "office_employee"].includes(user.role) && hasPermission(user.role, action, context));
 
   if (!allowed) {
     return {
@@ -274,6 +290,7 @@ export function getAllowedActions(role) {
  * User role definitions
  */
 export const ROLES = {
+  DEVELOPER: "developer",
   ADMIN: "admin",
   DRIVER: "driver",
   OFFICE_EMPLOYEE: "office_employee",
@@ -292,7 +309,7 @@ export const ACCOUNT_STATUS = {
  * Check if a user role is an administrator
  */
 export function isAdmin(role) {
-  return role === ROLES.ADMIN;
+  return role === ROLES.ADMIN || role === ROLES.DEVELOPER;
 }
 
 /**

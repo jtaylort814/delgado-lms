@@ -17,7 +17,7 @@ test("frontend displays login page with demo accounts", async ({ page }) => {
 test("admin login succeeds", async ({ page }) => {
   await page.goto("/");
   await signIn(page, accounts.admin);
-  await expect(page.locator("h1:has-text('Administrator Dashboard')")).toBeVisible();
+  await expect(page.locator("h1:has-text('Developer Dashboard')")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Quick Actions" })).toBeVisible();
   await expect(page.locator("#backend-logout")).toBeVisible();
 });

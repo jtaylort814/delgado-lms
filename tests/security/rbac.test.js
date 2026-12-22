@@ -9,13 +9,13 @@ import { checkPermission, hasPermission, isAdmin, isDriver, isOfficeEmployee, RO
 import { validatePassword, generateTemporaryPassword, generatePasswordResetToken } from "../../server/account-management.js";
 
 test("RBAC Permissions", async (t) => {
-  await t.test("Admin can perform all actions", () => {
+  await t.test("Developer can perform privileged actions", () => {
     const admin = { id: "1", role: ROLES.ADMIN, account_status: "active" };
 
-    assert(hasPermission(ROLES.ADMIN, "users:create"));
-    assert(hasPermission(ROLES.ADMIN, "users:deactivate"));
-    assert(hasPermission(ROLES.ADMIN, "tests:publish"));
-    assert(hasPermission(ROLES.ADMIN, "audit:read"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:deactivate"));
+    assert(hasPermission(ROLES.DEVELOPER, "tests:publish"));
+    assert(hasPermission(ROLES.DEVELOPER, "audit:read"));
   });
 
   await t.test("Driver cannot create users", () => {
@@ -176,10 +176,11 @@ test("Account Status", async (t) => {
     assert.strictEqual(result.allowed, false);
   });
 
-  await t.test("Active user can perform allowed actions", () => {
+  await t.test("Active developer can perform allowed actions", () => {
     const user = {
       id: "1",
       role: ROLES.ADMIN,
+      staff_access: "developer",
       account_status: "active",
     };
 
@@ -189,41 +190,48 @@ test("Account Status", async (t) => {
 });
 
 test("Admin-Only Operations", async (t) => {
-  await t.test("Only admin can create users", () => {
+  await t.test("Administrator can assign training but cannot author content or manage accounts", () => {
+    assert(hasPermission(ROLES.ADMIN, "assignments:create"));
+    assert(hasPermission(ROLES.ADMIN, "reports:training"));
+    for (const action of ["users:create", "users:deactivate", "tests:publish", "banks:create", "audit:read", "notifications:manage"]) {
+      assert(!hasPermission(ROLES.ADMIN, action));
+    }
+  });
+  await t.test("Only developer can create users", () => {
     const admin = { role: ROLES.ADMIN };
     const driver = { role: ROLES.DRIVER };
     const employee = { role: ROLES.OFFICE_EMPLOYEE };
 
-    assert(hasPermission(ROLES.ADMIN, "users:create"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
     assert(!hasPermission(ROLES.DRIVER, "users:create"));
     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "users:create"));
   });
 
-  await t.test("Only admin can deactivate accounts", () => {
+  await t.test("Only developer can deactivate accounts", () => {
     const admin = { role: ROLES.ADMIN };
     const driver = { role: ROLES.DRIVER };
 
-    assert(hasPermission(ROLES.ADMIN, "users:deactivate"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:deactivate"));
     assert(!hasPermission(ROLES.DRIVER, "users:deactivate"));
   });
 
-  await t.test("Only admin can manage question banks", () => {
-    assert(hasPermission(ROLES.ADMIN, "banks:create"));
-    assert(hasPermission(ROLES.ADMIN, "banks:update"));
-    assert(hasPermission(ROLES.ADMIN, "banks:delete"));
+  await t.test("Only developer can manage question banks", () => {
+    assert(hasPermission(ROLES.DEVELOPER, "banks:create"));
+    assert(hasPermission(ROLES.DEVELOPER, "banks:update"));
+    assert(hasPermission(ROLES.DEVELOPER, "banks:delete"));
 
     assert(!hasPermission(ROLES.DRIVER, "banks:create"));
     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "banks:update"));
   });
 
-  await t.test("Only admin can publish tests", () => {
-    assert(hasPermission(ROLES.ADMIN, "tests:publish"));
+  await t.test("Only developer can publish tests", () => {
+    assert(hasPermission(ROLES.DEVELOPER, "tests:publish"));
     assert(!hasPermission(ROLES.DRIVER, "tests:publish"));
     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "tests:publish"));
   });
 
-  await t.test("Only admin can view audit logs", () => {
-    assert(hasPermission(ROLES.ADMIN, "audit:read"));
+  await t.test("Only developer can view audit logs", () => {
+    assert(hasPermission(ROLES.DEVELOPER, "audit:read"));
     assert(!hasPermission(ROLES.DRIVER, "audit:read"));
     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "audit:read"));
   });
@@ -251,8 +259,8 @@ test("Data Isolation", async (t) => {
     assert(!permission);
   });
 
-  await t.test("Admin can view all users data", () => {
-    assert(hasPermission(ROLES.ADMIN, "users:read"));
+  await t.test("Developer can view all users data", () => {
+    assert(hasPermission(ROLES.DEVELOPER, "users:read"));
   });
 
   await t.test("Driver can view only own profile", () => {
@@ -262,16 +270,16 @@ test("Data Isolation", async (t) => {
 });
 
 test("MFA Requirements", async (t) => {
-  await t.test("Admin with MFA enabled has correct permission", () => {
+  await t.test("Developer with MFA enabled has correct permission", () => {
     const admin = { id: "1", role: ROLES.ADMIN, mfa_enabled: true };
     // Should be able to access admin functions
-    assert(hasPermission(ROLES.ADMIN, "users:create"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
   });
 
-  await t.test("Admin without MFA should still have permissions (but be prompted for setup)", () => {
+  await t.test("Developer without MFA should still have permissions (but be prompted for setup)", () => {
     const admin = { id: "1", role: ROLES.ADMIN, mfa_enabled: false };
     // Backend enforces MFA check separately in authentication middleware
-    assert(hasPermission(ROLES.ADMIN, "users:create"));
+    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
   });
 
   await t.test("Driver can enable optional MFA", () => {
