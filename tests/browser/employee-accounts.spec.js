@@ -84,7 +84,7 @@ test.describe.serial("individual employee logins", () => {
     expect(await page.evaluate(async () => (await fetch("/api/my/courses")).status)).toBe(403);
     await changeTemporaryPassword(page, credentials[driverId], "short");
     await expect(page.locator("#password-change-error")).toContainText("12 characters");
-    const newPassword = `Pat-Rivera-${stamp}-Secure!`;
+    const newPassword = `Pat-Rivera-${stamp}-Secure1!`;
     await changeTemporaryPassword(page, credentials[driverId], newPassword);
     await expect(page.getByRole("heading", { name: "Driver Training Portal" })).toBeVisible();
     await expect(page.locator(".user-info")).toContainText(driverId);
@@ -117,7 +117,7 @@ test.describe.serial("individual employee logins", () => {
 
   test("office employee signs in with the employee ID and the office portal shows the administrator's assignment", async ({ page }) => {
     await signInWithUsername(page, officeId, credentials[officeId]);
-    const newPassword = `Robin-Chen-${stamp}-Secure!`;
+    const newPassword = `Robin-Chen-${stamp}-Secure1!`;
     await changeTemporaryPassword(page, credentials[officeId], newPassword);
     await expect(page.getByRole("heading", { name: "Office Employee Training Portal" })).toBeVisible();
     await expect(page.locator(".user-info")).toContainText(officeId);
@@ -166,7 +166,7 @@ test.describe.serial("individual employee logins", () => {
     await signInWithUsername(page, driverId, credentials[`${driverId}:current`]);
     await expect(page.locator("#toast")).toContainText("incorrect");
     await signInWithUsername(page, driverId, temporary);
-    await changeTemporaryPassword(page, temporary, `Pat-Rivera-${stamp}-Again!`);
+    await changeTemporaryPassword(page, temporary, `Pat-Rivera-${stamp}-Again1!`);
     await expect(page.getByRole("heading", { name: "Driver Training Portal" })).toBeVisible();
     await page.locator("#backend-logout").click();
     await expectLoginPage(page);

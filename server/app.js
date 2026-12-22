@@ -95,8 +95,11 @@ import {
   submitCourseAssessment
 } from "./learning.js";
 
+import { emailDeliveryConfigured } from "./mailer.js";
+import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
+
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-20.3";
+export const API_VERSION = "2026-12-22.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -262,10 +265,6 @@ async function recordAudit(db, user, action, affectedRecord, previousValues = nu
   );
 }
 
-function notificationKey(type, driverId, courseId, dueDate = "") {
-  return `${type}:${driverId}:${courseId}:${dueDate}`;
-}
-
 function interpolateNotificationTemplate(subject, body, values) {
   let renderedSubject = String(subject || "");
   let renderedBody = String(body || "");
@@ -285,87 +284,28 @@ async function cancelPendingReminders(db, assignmentId) {
   );
 }
 
-function reminderMilliseconds(amount, unit) {
-  const quantity = Math.max(0, Number(amount || 0));
-  return quantity * (unit === "hours" ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000);
-}
-
 async function scheduleAssignmentReminders(db, user, assignment) {
-  const templates = await db.query(
-    `SELECT * FROM notification_templates
-     WHERE enabled=TRUE AND notification_type IN ('upcoming','overdue')`
-  );
-  for (const template of templates.rows) {
-    const reminders = Array.isArray(template.reminders) ? template.reminders : [];
-    for (const reminder of reminders) {
-      const due = new Date(`${assignment.due_date}T23:59:59Z`);
-      if (Number.isNaN(due.getTime())) continue;
-      const scheduled = new Date(due.getTime() - reminderMilliseconds(reminder.amount, reminder.unit));
-      if (reminder.recurring) {
-        for (let occurrence = 0; occurrence < 6; occurrence += 1) {
-          const occurrenceDate = new Date(scheduled.getTime() + occurrence * reminderMilliseconds(reminder.amount || 1, reminder.unit));
-          await insertReminder(db, user, assignment, template, occurrenceDate);
-        }
-      } else {
-        await insertReminder(db, user, assignment, template, scheduled);
-      }
+  try {
+    for (const reminder of await scheduleReminders(db, assignment)) {
+      await recordAudit(db, user, "Notification reminder scheduled", assignment.id, null,
+        { templateId: reminder.template_id, scheduledAt: reminder.scheduled_at });
     }
+  } catch (error) {
+    await recordAudit(db, user, "Notification scheduling failed", assignment.id, null, { error: error.message });
   }
-}
-
-async function insertReminder(db, user, assignment, template, scheduledAt) {
-  const key = `${template.id}:${assignment.id}:${scheduledAt.toISOString()}`;
-  await db.query(
-    `INSERT INTO notification_reminders
-     (id, assignment_id, template_id, driver_id, course_id, notification_type, scheduled_at, status, notification_key)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,'Pending',$8)
-     ON CONFLICT (notification_key) DO NOTHING`,
-    [randomUUID(), assignment.id, template.id, assignment.driver_id, assignment.test_id,
-      template.notification_type, scheduledAt.toISOString(), key]
-  );
-  await recordAudit(db, user, "Notification reminder scheduled", assignment.id, null,
-    { templateId: template.id, scheduledAt: scheduledAt.toISOString() });
 }
 
 async function queueNotification(db, user, input) {
-  const settingsResult = await db.query(
-    "SELECT * FROM notification_settings WHERE notification_type=$1",
-    [input.type]
-  );
-  const settings = settingsResult.rows[0];
-  if (!settings?.enabled) return null;
-  const driverResult = await db.query("SELECT * FROM drivers WHERE id=$1", [input.driverId]);
-  const driver = driverResult.rows[0];
-  if (!driver?.email) return null;
-  const testResult = await db.query("SELECT id, title FROM tests WHERE id=$1", [input.courseId]);
-  const courseName = testResult.rows[0]?.title || input.courseName || "Assigned training";
-  const dueDate = input.dueDate || "";
-  const key = notificationKey(input.type, input.driverId, input.courseId, dueDate);
-  const values = {
-    "{{driverName}}": driver.name,
-    "{{courseName}}": courseName,
-    "{{dueDate}}": dueDate || "Not specified",
-    "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
-  };
-  let subject = settings.template_subject;
-  let body = settings.template_body;
-  for (const [token, value] of Object.entries(values)) {
-    subject = subject.replaceAll(token, value);
-    body = body.replaceAll(token, value);
-  }
   try {
-    await db.query(
-      `INSERT INTO notification_outbox
-       (id, notification_type, driver_id, course_id, recipient, subject, body, delivery_status, attempts, notification_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,'Simulated',1,$8)
-       ON CONFLICT (notification_key) DO NOTHING`,
-      [randomUUID(), input.type, input.driverId, input.courseId, driver.email, subject, body, key]
-    );
+    const notification = await queueAssignmentEmail(db, input);
+    if (!notification) return null;
+    await recordAudit(db, user, notification.delivery_status === "Failed" ? "Notification failed" : "Notification queued",
+      input.assignmentId, null, { type: input.type, deliveryStatus: notification.delivery_status, recipient: notification.recipient });
+    return notification.notification_key;
   } catch (error) {
-    await recordAudit(db, user, "Notification failed", input.driverId, null, { type: input.type, error: error.message });
+    await recordAudit(db, user, "Notification failed", input.assignmentId, null, { type: input.type, error: error.message });
+    return null;
   }
-  await recordAudit(db, user, "Notification queued", input.driverId, null, { type: input.type, recipient: driver.email });
-  return key;
 }
 
 async function createDriverRecord(db, input, user = null) {
@@ -424,8 +364,10 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       apiVersion: API_VERSION,
       authMode: config.authMode,
       objectStorage: objectStore?.provider || "local",
-      emailProvider: config.emailDeliveryEnabled && config.sesFromEmail ? "ses" : "simulated",
-      emailDeliveryEnabled: config.emailDeliveryEnabled,
+      emailProvider: emailDeliveryConfigured() ? "ses" : "simulated",
+      emailDeliveryEnabled: emailDeliveryConfigured(),
+      reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
+      emailTestRestricted: Boolean(config.sesTestRecipient),
       eventBridgeReady: Boolean(config.eventBridgeScheduleRoleArn)
     });
   });
@@ -1006,6 +948,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
          VALUES ($1,$2,$3,$4,'Open','Individual',$5) RETURNING *`,
         [randomUUID(), employee.rows[0].id, testId, dueDate, req.user.id]
       );
+      await queueNotification(db, req.user, { type: "assignment", assignmentId: result.rows[0].id });
+      await scheduleAssignmentReminders(db, req.user, result.rows[0]);
       await recordAudit(db, req.user, "Office employee training assigned", `${employee.rows[0].id}:${testId}`, null,
         { dueDate, source: "Individual", assignmentId: result.rows[0].id });
       return res.status(201).json({ assignment: result.rows[0] });
@@ -1024,7 +968,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
        VALUES ($1,$2,$3,$4,'Open','Individual',$5) RETURNING *`,
       [randomUUID(), driverId, testId, dueDate, req.user.id]
     );
-    await queueNotification(db, req.user, { type: "assignment", driverId, courseId: testId, dueDate });
+    await queueNotification(db, req.user, { type: "assignment", assignmentId: result.rows[0].id });
     await scheduleAssignmentReminders(db, req.user, result.rows[0]);
     await recordAudit(db, req.user, "Training assignment", `${driverId}:${testId}`, null,
       { dueDate, source: "Individual", assignmentId: result.rows[0].id });
@@ -1096,7 +1040,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
             [randomUUID(), driverId, testId, dueDate, req.user.id]
           );
           successful.push({ driverId, testId, assignmentId: result.rows[0].id });
-          await queueNotification(db, req.user, { type: "assignment", driverId, courseId: testId, dueDate });
+          await queueNotification(db, req.user, { type: "assignment", assignmentId: result.rows[0].id });
           await scheduleAssignmentReminders(db, req.user, result.rows[0]);
           await recordAudit(db, req.user, "Bulk training assignment", `${driverId}:${testId}`, null,
             { dueDate, source: "Bulk", assignmentId: result.rows[0].id });
@@ -1133,7 +1077,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const failed = [];
     for (const employeeId of employeeIds) {
       const employeeResult = await db.query(
-        "SELECT id, status, employment_status, deleted_at FROM office_employees WHERE id=$1",
+        "SELECT id, employment_status, deleted_at FROM office_employees WHERE id=$1",
         [employeeId]
       );
       const employee = employeeResult.rows[0];
@@ -1161,6 +1105,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
             [randomUUID(), employeeId, testId, dueDate, req.user.id]
           );
           successful.push({ officeEmployeeId: employeeId, testId, assignmentId: result.rows[0].id });
+          await queueNotification(db, req.user, { type: "assignment", assignmentId: result.rows[0].id });
+          await scheduleAssignmentReminders(db, req.user, result.rows[0]);
           await recordAudit(db, req.user, "Office employee bulk training assignment", `${employeeId}:${testId}`, null,
             { dueDate, source: department ? "Department" : "Bulk", assignmentId: result.rows[0].id });
         } catch (error) {
@@ -1216,6 +1162,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [randomUUID(), notificationType, name, subject, body, enabled, JSON.stringify(reminders), req.user.id]
     );
+    await rescheduleTemplateReminders(db, result.rows[0].id);
     await recordAudit(db, req.user, "Email template created", result.rows[0].id, null, result.rows[0]);
     res.status(201).json({ template: result.rows[0] });
   }));
@@ -1236,6 +1183,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
        WHERE id=$1 RETURNING *`,
       [req.params.templateId, notificationType, name, subject, body, enabled, JSON.stringify(reminders)]
     );
+    await rescheduleTemplateReminders(db, req.params.templateId);
     await recordAudit(db, req.user, "Email template modified", req.params.templateId, previous.rows[0], result.rows[0]);
     res.json({ template: result.rows[0] });
   }));
@@ -1250,6 +1198,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       "{{assignmentDate}}": req.body?.assignmentDate || new Date().toISOString().slice(0, 10),
       "{{dueDate}}": req.body?.dueDate || "2027-01-31",
       "{{companyName}}": "Delgado Logistics",
+      "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms",
       "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
     };
     res.json({ preview: interpolateNotificationTemplate(template.subject, template.body, values), placeholders: Object.keys(values) });
@@ -1264,43 +1213,42 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       : null;
     const template = templateResult?.rows[0];
     const subject = template?.subject || "Delgado Logistics: Test email";
-    const body = template?.body || "This is a simulated test email from Delgado Logistics LMS.";
+    const body = template?.body || (emailDeliveryConfigured() ? "This is a live test email from Delgado Logistics LMS." : "This is a simulated test email from Delgado Logistics LMS.");
     const rendered = interpolateNotificationTemplate(subject, body, {
       "{{driverName}}": "Morgan Test Driver",
       "{{courseName}}": "Driver Safety Orientation",
       "{{assignmentDate}}": new Date().toISOString().slice(0, 10),
       "{{dueDate}}": "2027-01-31",
       "{{companyName}}": "Delgado Logistics",
+      "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms",
       "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
     });
-    const key = `test:${recipient}:${randomUUID()}`;
-    await db.query(
-      `INSERT INTO notification_outbox
-       (id, notification_type, recipient, subject, body, delivery_status, attempts, notification_key)
-       VALUES ($1,'test',$2,$3,$4,'Simulated',1,$5)`,
-      [randomUUID(), recipient, rendered.subject, rendered.body, key]
-    );
-    await recordAudit(db, req.user, "Test email sent", recipient, null, { templateId: templateId || null, deliveryMode: "Simulated" });
-    res.status(201).json({ notification: { recipient, subject: rendered.subject, body: rendered.body, deliveryStatus: "Simulated" } });
+    const notification = await sendTrainingEmail(db, { type: "test", recipient, ...rendered });
+    await recordAudit(db, req.user, "Test email", recipient, null, {
+      templateId: templateId || null, deliveryMode: notification.delivery_status
+    });
+    res.status(201).json({ notification: {
+      recipient, subject: rendered.subject, body: rendered.body,
+      deliveryStatus: notification.delivery_status, lastError: notification.last_error,
+      messageId: notification.ses_message_id || null
+    } });
   }));
 
   app.get("/api/notifications/outbox", requireRole("admin"), asyncRoute(async (req, res) => {
     const result = await db.query("SELECT * FROM notification_outbox ORDER BY created_at DESC LIMIT 250");
-    res.json({ notifications: result.rows });
+    res.json({
+      notifications: result.rows.map(row => ({ ...row, retryable: emailDeliveryConfigured() && canRetryTraining(row) })),
+      emailDeliveryEnabled: emailDeliveryConfigured(),
+      reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
+      emailTestRestricted: Boolean(config.sesTestRecipient)
+    });
   }));
 
   app.post("/api/notifications/:notificationId/retry", requireRole("admin"), asyncRoute(async (req, res) => {
-    const existing = await db.query("SELECT * FROM notification_outbox WHERE id=$1", [req.params.notificationId]);
-    if (!existing.rows[0]) throw Object.assign(new Error("Notification not found."), { status: 404 });
-    const result = await db.query(
-      `UPDATE notification_outbox
-       SET delivery_status='Simulated', attempts=attempts+1, last_error='', sent_at=now()
-       WHERE id=$1
-       RETURNING *`,
-      [req.params.notificationId]
-    );
-    await recordAudit(db, req.user, "Notification retry", req.params.notificationId, existing.rows[0], result.rows[0]);
-    res.json({ notification: result.rows[0] });
+    const notification = await retryTrainingEmail(db, req.params.notificationId);
+    await recordAudit(db, req.user, "Notification retry", req.params.notificationId, null,
+      { deliveryStatus: notification.delivery_status, attempts: notification.attempts });
+    res.json({ notification });
   }));
 
   // POST /api/audit-log - Record audit events (login, logout, inactivity)
@@ -1609,13 +1557,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     await recordAudit(db, req.user, result.passed ? "Course completed" : "Course assessment attempt failed", assignmentId, null, {
       attemptId, courseId: course.courseId, title: course.title, score: result.score, passed: result.passed, status: course.status
     });
-    if (req.user.role === "driver") {
-      if (result.passed) {
-        await queueNotification(db, req.user, { type: "completion", driverId: req.user.driver_id, courseId: course.testId });
-        await cancelPendingReminders(db, assignmentId);
-      } else if (course.status === "Failed") {
-        await queueNotification(db, req.user, { type: "remedial", driverId: req.user.driver_id, courseId: course.testId });
-      }
+    if (result.passed) {
+      await queueNotification(db, req.user, { type: "completion", assignmentId });
+      await cancelPendingReminders(db, assignmentId);
+    } else if (course.status === "Failed") {
+      await queueNotification(db, req.user, { type: "remedial", assignmentId });
+      await cancelPendingReminders(db, assignmentId);
     }
     return res.json({ result, course });
   }

@@ -21,18 +21,30 @@ export function renderTemplate(subject, body, values) {
   return { subject: renderedSubject, body: renderedBody };
 }
 
-async function deliverWithSes({ recipient, subject, body }) {
+export async function deliverWithSes({ recipient, subject, body }) {
+  if (config.sesTestRecipient && String(recipient).trim().toLowerCase() !== config.sesTestRecipient)
+    throw new Error("SES sandbox test: recipient is outside the configured single-address test restriction.");
+  if (Boolean(config.sesAccessKeyId) !== Boolean(config.sesSecretAccessKey))
+    throw new Error("Both SES access keys must be configured together.");
   const { SESClient, SendEmailCommand } = await import("@aws-sdk/client-ses");
-  const client = new SESClient({ region: config.awsRegion });
-  await client.send(new SendEmailCommand({
-    Source: config.sesFromEmail,
-    Destination: { ToAddresses: [recipient] },
-    Message: {
-      Subject: { Data: subject, Charset: "UTF-8" },
-      Body: { Text: { Data: body, Charset: "UTF-8" } }
-    },
-    ...(config.sesConfigurationSet ? { ConfigurationSetName: config.sesConfigurationSet } : {})
-  }));
+  const client = new SESClient({
+    region: config.sesRegion, maxAttempts: 1,
+    ...(config.sesAccessKeyId ? { credentials: { accessKeyId: config.sesAccessKeyId, secretAccessKey: config.sesSecretAccessKey } } : {})
+  });
+  try {
+    const response = await client.send(new SendEmailCommand({
+      Source: config.sesFromEmail,
+      Destination: { ToAddresses: [recipient] },
+      Message: {
+        Subject: { Data: subject, Charset: "UTF-8" },
+        Body: { Text: { Data: body, Charset: "UTF-8" } }
+      },
+      ...(config.sesConfigurationSet ? { ConfigurationSetName: config.sesConfigurationSet } : {})
+    }), { abortSignal: AbortSignal.timeout(20000) });
+    return response.MessageId || null;
+  } finally {
+    client.destroy();
+  }
 }
 
 /**

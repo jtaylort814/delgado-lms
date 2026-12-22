@@ -32,6 +32,12 @@ export const config = {
   cognitoRedirectUri: process.env.COGNITO_REDIRECT_URI || "",
   s3Bucket: process.env.S3_BUCKET || "",
   awsRegion: process.env.AWS_REGION || "us-east-1",
+  sesRegion: process.env.SES_REGION || process.env.AWS_REGION || "us-east-1",
+  sesAccessKeyId: process.env.SES_ACCESS_KEY_ID || "",
+  sesSecretAccessKey: process.env.SES_SECRET_ACCESS_KEY || "",
+  sesTestRecipient: (process.env.SES_TEST_RECIPIENT || "").trim().toLowerCase(),
+  trainingRemindersEnabled: process.env.TRAINING_REMINDERS_ENABLED === "true",
+  trainingTimeZone: process.env.TRAINING_TIME_ZONE || "America/Chicago",
   emailDeliveryEnabled: process.env.EMAIL_DELIVERY_ENABLED === "true",
   sesFromEmail: process.env.SES_FROM_EMAIL || "",
   sesConfigurationSet: process.env.SES_CONFIGURATION_SET || "",
@@ -48,6 +54,16 @@ export const config = {
 };
 
 export function validateConfig() {
+  if (config.emailDeliveryEnabled) {
+    if (!config.sesFromEmail) throw new Error("SES_FROM_EMAIL is required for live email delivery.");
+    if (Boolean(config.sesAccessKeyId) !== Boolean(config.sesSecretAccessKey))
+      throw new Error("Supply both SES-specific access keys or neither.");
+    let url;
+    try { url = new URL(process.env.PUBLIC_LMS_URL || ""); } catch {}
+    if (!url || (isProduction && url.protocol !== "https:") || !["http:", "https:"].includes(url.protocol))
+      throw new Error("PUBLIC_LMS_URL must be a valid LMS URL (HTTPS in production).");
+  }
+  new Intl.DateTimeFormat("en-US", { timeZone: config.trainingTimeZone });
   if (!config.databaseUrl) throw new Error("DATABASE_URL is required.");
   if (config.authMode === "local") {
     if (process.env.NODE_ENV === "production") throw new Error("Local authentication is disabled in production.");
