@@ -96,10 +96,11 @@ import {
 } from "./learning.js";
 
 import { emailDeliveryConfigured } from "./mailer.js";
+import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-22.2";
+export const API_VERSION = "2026-12-22.3";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -164,12 +165,19 @@ const enforceAccountLinkRateLimit = createRateLimit(new Map(), Number(process.en
 
 async function findUser(db, identity) {
   const result = identity.source === "local"
-    ? await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE id=$1", [identity.userId])
-    : await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+    ? await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, cognito_auth_not_before, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE id=$1", [identity.userId])
+    : await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, cognito_auth_not_before, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
   const user = result.rows[0] || null;
   // Suspended accounts lose access immediately, even with a valid session cookie.
-  if (user && isBlockedStatus(user.account_status)) return null;
+  if (user && (isBlockedStatus(user.account_status) || user.account_status === "invited")) return null;
+  // Cognito JWT verification alone cannot detect restored access after suspension/reset. Require a
+  // genuinely fresh provider authentication, not a refreshed token from the old session.
+  if (user && identity.source === "cognito" && !cognitoSessionAllowed(user, identity.authTime)) return null;
   return user;
+}
+
+export function cognitoSessionAllowed(user, authTime) {
+  return !user.cognito_auth_not_before || (Number.isFinite(authTime) && authTime * 1000 > new Date(user.cognito_auth_not_before).getTime());
 }
 
 async function authenticatedUser(db, req) {
@@ -415,12 +423,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.get("/api/auth/cognito/callback", asyncRoute(async (req, res) => {
     if (config.authMode !== "cognito") return res.redirect("/?authError=sign-in-disabled");
     try {
-      const { token, cognitoSub } = await exchangeCognitoCode(
+      const { token, cognitoSub, authTime } = await exchangeCognitoCode(
         req.query.code,
         { state: req.query.state, cookie: req.headers.cookie || "" }
       );
-      const user = await findUser(db, { source: "cognito", cognitoSub });
-      if (!user) throw new Error("This Cognito account has not been granted LMS access.");
+      const user = await findUser(db, { source: "cognito", cognitoSub, authTime });
+      if (!user) throw new Error("This Cognito account is not authorized for LMS access or needs a fresh sign-in.");
+      await db.query("UPDATE users SET last_login_at=now() WHERE id=$1", [user.id]);
       res.setHeader("Set-Cookie", [
         `${config.sessionCookie}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`,
         `delgado_oauth=; Path=/api/auth/cognito; HttpOnly; SameSite=Lax; Max-Age=0${process.env.NODE_ENV === "production" ? "; Secure" : ""}`
@@ -443,6 +452,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.post("/api/auth/forgot-password", validateOrigin, enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
     if (!email) return sendError(res, new Error("Email address is required."), 400);
+    if (config.authMode === "cognito") return res.status(202).json({ message: "Use Forgot password on the company sign-in page." });
     const result = await issuePasswordReset(db, { email }, null, { baseUrl: publicBaseUrl(req) });
     res.status(202).json({
       message: "If an active account exists for that email, a password reset link has been sent.",
@@ -484,6 +494,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/auth/change-password - Change password (authenticated user)
   app.post("/api/auth/change-password", validateOrigin, asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Manage passwords through the company sign-in provider."), 409);
     const user = await authenticatedUser(db, req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
@@ -516,6 +527,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/users/:userId/mfa/setup - Setup MFA for user (admin or self)
   app.post("/api/users/:userId/mfa/setup", asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
     const user = await authenticatedUser(db, req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
@@ -539,6 +551,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/users/:userId/mfa/verify - Verify MFA setup
   app.post("/api/users/:userId/mfa/verify", asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
     const user = await authenticatedUser(db, req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
@@ -568,6 +581,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/users/:userId/deactivate - Deactivate user account (admin only)
   app.post("/api/users/:userId/deactivate", requireRole("developer"), asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     const admin = await authenticatedUser(db, req);
@@ -601,6 +615,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/users/:userId/reactivate - Reactivate user account (admin only)
   app.post("/api/users/:userId/reactivate", requireRole("developer"), asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     const admin = await authenticatedUser(db, req);
@@ -629,6 +644,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/admin/users - Create new user (admin only)
   app.post("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
+    if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
     const admin = await authenticatedUser(db, req);
     const email = String(req.body?.email || "").trim().toLowerCase();
     const userRole = String(req.body?.role || "").trim();
@@ -721,7 +737,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ apiVersion: API_VERSION, startedAt, database: "Connected", authMode: config.authMode,
       objectStorage: objectStore?.provider || "local", emailDeliveryEnabled: emailDeliveryConfigured(),
       reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
-      emailTestRestricted: Boolean(config.sesTestRecipient) });
+      emailTestRestricted: Boolean(config.sesTestRecipient), cognitoProvisioningEnabled: cognitoProvisioningEnabled() });
   }));
 
   // Administrator account management (invitation-based provisioning)
@@ -744,6 +760,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.get("/api/admin/accounts", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({
       accounts: await listAccounts(db),
+      authMode: config.authMode,
+      cognitoProvisioningEnabled: cognitoProvisioningEnabled(),
+      invitationsEnabled: config.authMode === "local" || (cognitoProvisioningEnabled() && emailDeliveryConfigured()),
       invitationExpiryHours: INVITATION_EXPIRY_HOURS,
       employeeLogins: employeeLoginsEnabled(),
       temporaryPasswords: config.authMode === "local",
@@ -755,7 +774,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const next = req.body?.access;
     if (!["admin", "none"].includes(next)) return sendError(res, new Error("Choose Administrator access or no staff access."), 400);
     const target = (await db.query(
-      `SELECT u.id, u.role, u.staff_access, u.account_status, u.cognito_sub,
+      `SELECT u.id, u.role, u.staff_access, u.account_status, u.cognito_sub, u.cognito_username, u.email,
               EXISTS (SELECT 1 FROM office_employees o WHERE o.id=u.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active
        FROM users u WHERE u.id=$1`, [req.params.userId])).rows[0];
     if (!target) return sendError(res, new Error("Account not found."), 404);
@@ -763,14 +782,19 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     if (next === "admin" && (!target.office_active || target.account_status !== "active" || (config.authMode === "cognito" && !target.cognito_sub))) {
       return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
     }
+    if (next === "admin" && config.authMode === "cognito") {
+      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email });
+    }
     // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
     await db.query(
       `WITH changed AS (
-         UPDATE users SET staff_access=$2, updated_at=now() WHERE id=$1 AND role='office_employee' AND staff_access=$3 RETURNING id
+         UPDATE users SET staff_access=$2, updated_at=now(), cognito_auth_not_before=CASE WHEN $9 AND $2='admin' THEN now() ELSE cognito_auth_not_before END
+         WHERE id=$1 AND role='office_employee' AND staff_access=$3
+           AND ($2='none' OR (account_status='active' AND EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL))) RETURNING id
        ) INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
          SELECT $4, $5, $6, 'Staff access changed', id, $7::jsonb, $8::jsonb FROM changed`,
       [target.id, next, target.staff_access, randomUUID(), req.user.id, req.user.email,
-        JSON.stringify({ staffAccess: target.staff_access }), JSON.stringify({ staffAccess: next })]
+        JSON.stringify({ staffAccess: target.staff_access }), JSON.stringify({ staffAccess: next }), config.authMode === "cognito"]
     );
     res.json({ account: await getAccount(db, target.id) });
   }));

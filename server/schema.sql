@@ -19,6 +19,10 @@ CREATE TABLE IF NOT EXISTS users (
   CHECK ((role = 'driver' AND driver_id IS NOT NULL) OR (role = 'office_employee' AND office_employee_id IS NOT NULL) OR role = 'admin')
 );
 
+-- Store the provider-returned username only for accounts created by LMS activation.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cognito_username TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cognito_auth_not_before TIMESTAMPTZ;
+
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email));
 
 -- Additive staff access preserves existing personnel links and the base role.

@@ -146,7 +146,7 @@ export class AuthenticationSystem {
    */
   async openWorkspace() {
     this.currentView = "workspace";
-    const { initializeApp } = await import("./app.js?v=20261222-role-permissions");
+    const { initializeApp } = await import("./app.js?v=20261222-cognito-provisioning");
     await initializeApp({
       onAuthenticationRequired: () => {
         this.auth.stopSessionCheck();

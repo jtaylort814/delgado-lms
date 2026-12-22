@@ -13,16 +13,12 @@ if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
 } else {
   const db = createPool(config.databaseUrl);
   try {
-    const existing = await db.query("SELECT id, cognito_sub FROM users WHERE lower(email)=lower($1)", [email]);
-    if (existing.rows[0]?.cognito_sub && existing.rows[0].cognito_sub !== cognitoSub) {
-      throw new Error("This email is already linked to a different Cognito subject.");
-    }
+    const existing = await db.query("SELECT id, cognito_sub, role, driver_id, office_employee_id FROM users WHERE lower(email)=lower($1)", [email]);
     if (existing.rows.length) {
-      await db.query(
-        `UPDATE users SET role=$2, driver_id=$3, cognito_sub=$4, password_hash=NULL
-         WHERE id=$1`,
-        [existing.rows[0].id, role, role === "driver" ? driverId.trim() : null, cognitoSub]
-      );
+      const user = existing.rows[0];
+      if (user.cognito_sub !== cognitoSub || user.role !== role || user.office_employee_id || (user.driver_id || null) !== (role === "driver" ? driverId.trim() : null))
+        throw new Error("Existing account differs. Use Account Management; this legacy script will not change or link existing accounts.");
+      console.log("Existing matching Cognito account preserved.");
     } else {
       await db.query(
         `INSERT INTO users (id, email, role, driver_id, cognito_sub)

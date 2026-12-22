@@ -50,7 +50,7 @@ export async function verifySession(token) {
     return { userId: String(payload.sub), source: "local" };
   }
   const claims = await cognitoVerifier.verify(token);
-  return { cognitoSub: claims.sub, source: "cognito" };
+  return { cognitoSub: claims.sub, authTime: claims.auth_time, source: "cognito" };
 }
 
 export async function createCognitoLogin(res) {
@@ -97,6 +97,6 @@ export async function exchangeCognitoCode(code, oauthState) {
   if (!response.ok) throw new Error(`Cognito token exchange failed (${response.status}).`);
   const tokens = await response.json();
   const claims = await cognitoVerifier.verify(tokens.access_token);
-  return { token: tokens.access_token, cognitoSub: claims.sub };
+  return { token: tokens.access_token, cognitoSub: claims.sub, authTime: claims.auth_time };
 }
 

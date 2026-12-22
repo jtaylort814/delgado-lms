@@ -590,12 +590,12 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
   
   // Setup event handlers for dashboard buttons
   setupDashboardHandlers({
-    onAdminUsers: () => setView("drivers"),
+    onAdminUsers: () => setView(backendMode && isDeveloperWorkspace() ? "accounts" : "drivers"),
     onAdminReports: () => setView("reports"),
     onCreateCourse: () => (backendMode ? backendCourseForm() : courseForm()),
     onAssignTraining: () => setView("assignments"),
     onViewReports: () => setView("reports"),
-    onManageUsers: () => setView("drivers"),
+    onManageUsers: () => setView(backendMode && isDeveloperWorkspace() ? "accounts" : "drivers"),
     onAuditLog: () => setView("audit-log"),
     onQuestionBank: () => setView("question-bank")
   });
@@ -1494,10 +1494,10 @@ const ACCOUNT_STATUS_LABELS = {
   suspended: "Suspended"
 };
 let accountDirectory = [];
-let accountFeatures = { employeeLogins: false, temporaryPasswords: false };
+let accountFeatures = { employeeLogins: false, temporaryPasswords: false, invitationsEnabled: false, cognitoProvisioningEnabled: false };
 
 function invitationCheckbox(existingRecord) {
-  if (!backendMode || existingRecord) return "";
+  if (!backendMode || !isDeveloperWorkspace() || existingRecord) return "";
   return `<div class="field full"><label class="checkbox"><input id="send-account-invitation" name="sendInvitation" type="checkbox"> Send account invitation (the person signs in with the email entered above)</label></div>`;
 }
 
@@ -1557,7 +1557,7 @@ function showInvitationResult(result) {
     : result.email?.deliveryStatus === "Failed"
       ? `Email delivery failed: ${result.email.lastError}`
       : "The invitation email has been sent.";
-  openDialog(result.resent ? "Invitation re-sent" : "Invitation sent", `
+  openDialog(result.email?.deliveryStatus === "Failed" ? "Invitation delivery failed" : result.resent ? "Invitation re-sent" : "Invitation sent", `
     <div class="notice">${escapeHtml(result.account.email)} has been invited as ${escapeHtml(result.account.roleName)}. The activation link can be used once and expires in ${result.invitation.expiresInHours} hours.</div>
     <p class="section">${escapeHtml(delivery)}</p>
     ${result.activationUrl ? `<div class="field full section"><label for="invitation-link">Development activation link</label><input id="invitation-link" class="mailbox-link" readonly value="${escapeHtml(result.activationUrl)}"><div class="actions"><button class="btn secondary small" type="button" data-account-action="copy-link" data-link="${escapeHtml(result.activationUrl)}">Copy link</button></div></div>` : ""}
@@ -1586,14 +1586,14 @@ function accountActionButtons(account) {
   if (account.staffAccess === "developer") return '<span class="muted">Developer · managed in Cognito / server configuration</span>';
   if (account.role === "office_employee") {
     if (account.staffAccess === "admin") buttons.push(["revoke-admin", "Remove admin access", "btn secondary small"]);
-    else if (account.status === "active") buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
+    else if (account.status === "active" && (backendAuthMode !== "cognito" || (account.cognitoManaged && accountFeatures.cognitoProvisioningEnabled))) buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
   }
   if (account.status === "suspended") {
     buttons.push(["reactivate", "Reactivate account", "btn small"]);
   } else {
-    if (account.status !== "active" && account.status !== "password_change_required") buttons.push(["resend", "Resend invitation", "btn small"]);
+    if (accountFeatures.invitationsEnabled && account.status !== "active" && account.status !== "password_change_required") buttons.push(["resend", "Resend invitation", "btn small"]);
     if (account.status === "invited") buttons.push(["revoke", "Revoke invitation", "btn secondary small"]);
-    if (account.hasPassword) buttons.push(["reset-password", "Reset password", "btn secondary small"]);
+    if (backendAuthMode === "cognito" ? account.status === "active" && account.cognitoManaged && accountFeatures.cognitoProvisioningEnabled : account.hasPassword) buttons.push(["reset-password", "Reset password", "btn secondary small"]);
     if (accountFeatures.temporaryPasswords && account.hasPassword && !self) buttons.push(["temporary-password", "Issue temporary password", "btn secondary small"]);
     if (!self) buttons.push(["suspend", "Suspend account", "btn danger small"]);
   }
@@ -1648,7 +1648,7 @@ function renderInvitablePersonnel(personnel) {
       <td>${escapeHtml(person.employeeId || person.id)}</td>
       <td>${person.email ? escapeHtml(person.email) : '<span class="muted">No email on record</span>'}</td>
       <td>${escapeHtml(person.status)}</td>
-      <td><button class="btn small" type="button" data-account-action="invite-person" data-role="${escapeHtml(person.role)}" data-person-id="${escapeHtml(person.id)}" data-email="${escapeHtml(person.email)}" data-name="${escapeHtml(person.name)}" ${person.email && !person.emailInUse ? "" : "disabled"} title="${person.emailInUse ? "This email already belongs to an account" : ""}">Send invitation</button></td>
+      <td><button class="btn small" type="button" data-account-action="invite-person" data-role="${escapeHtml(person.role)}" data-person-id="${escapeHtml(person.id)}" data-email="${escapeHtml(person.email)}" data-name="${escapeHtml(person.name)}" ${accountFeatures.invitationsEnabled && person.email && !person.emailInUse && (backendAuthMode !== "cognito" || person.status === "Active") ? "" : "disabled"} title="${person.emailInUse ? "This email already belongs to an account" : ""}">Send invitation</button></td>
     </tr>`).join("")}</tbody></table></div>` : '<div class="card empty">Every personnel record with an email address already has an account.</div>';
 }
 
@@ -1670,7 +1670,7 @@ async function loadAccountTemplates() {
   if (!target) return;
   try {
     const { templates } = await apiRequest("/api/admin/account-email-templates");
-    target.innerHTML = `<div class="grid two">${templates.map((template) => `
+    target.innerHTML = `${backendAuthMode === "cognito" ? '<p class="muted">Cognito manages password recovery and MFA. The invitation template below is sent through SES.</p>' : ""}<div class="grid two">${templates.filter(template => backendAuthMode !== "cognito" || template.templateKey === "invitation").map((template) => `
       <form class="card account-template-form form-grid" data-template-key="${escapeHtml(template.templateKey)}">
         <h3 class="field full">${escapeHtml(template.name)}</h3>
         <div class="field full"><label for="account-template-subject-${escapeHtml(template.templateKey)}">Email subject</label><input id="account-template-subject-${escapeHtml(template.templateKey)}" name="subject" value="${escapeHtml(template.subject)}" required></div>
@@ -1686,10 +1686,11 @@ async function loadAccountTemplates() {
 async function renderAccountManagement() {
   main.innerHTML = `
     <div class="page-head">
-      <div><h1>Account management</h1><p class="lead">Invite drivers and office employees by email, track activation, and manage authentication accounts. Accounts sign in with their email address or their employee ID.</p></div>
-      <div class="actions"><button class="btn secondary" type="button" id="provision-employee-logins" hidden>Generate employee logins</button><button class="btn" type="button" data-account-action="open-bulk-invite">Invite personnel</button></div>
+      <div><h1>Account management</h1><p class="lead">Invite drivers and office employees by email, track activation, and manage authentication accounts. ${backendAuthMode === "cognito" ? "Production accounts sign in using their email address through Cognito." : "Accounts sign in with their email address or their employee ID."}</p></div>
+      <div class="actions"><button class="btn secondary" type="button" id="provision-employee-logins" hidden>Generate employee logins</button><button class="btn" type="button" data-account-action="open-bulk-invite" disabled>Invite personnel</button></div>
     </div>
     <div id="employee-logins-notice" class="notice" hidden>Development &amp; testing only: <strong>Generate employee logins</strong> creates an individual login for every existing driver and office employee record (username = employee ID) with a unique temporary password that must be changed at first sign-in. Records that already have an account are linked, never duplicated.</div>
+    <div id="account-provisioning-notice" class="notice" hidden>Enable Cognito provisioning and live email delivery before inviting personnel.</div>
     <div id="account-summary" class="grid cards"></div>
     <section class="section">
       <h2>Authentication accounts</h2>
@@ -1710,7 +1711,12 @@ async function renderAccountManagement() {
       apiRequest("/api/admin/accounts/mailbox")
     ]);
     accountDirectory = accounts.accounts;
-    accountFeatures = { employeeLogins: Boolean(accounts.employeeLogins), temporaryPasswords: Boolean(accounts.temporaryPasswords) };
+    accountFeatures = { employeeLogins: Boolean(accounts.employeeLogins), temporaryPasswords: Boolean(accounts.temporaryPasswords),
+      invitationsEnabled: Boolean(accounts.invitationsEnabled), cognitoProvisioningEnabled: Boolean(accounts.cognitoProvisioningEnabled) };
+    const inviteButton = document.querySelector('[data-account-action="open-bulk-invite"]');
+    if (inviteButton) inviteButton.disabled = !accountFeatures.invitationsEnabled;
+    const inviteNotice = document.querySelector("#account-provisioning-notice");
+    if (inviteNotice) inviteNotice.hidden = accountFeatures.invitationsEnabled;
     const provisionButton = document.querySelector("#provision-employee-logins");
     const provisionNotice = document.querySelector("#employee-logins-notice");
     if (provisionButton) provisionButton.hidden = !accountFeatures.employeeLogins;
@@ -1782,7 +1788,7 @@ async function openBulkInvite() {
     notify(error.message);
     return;
   }
-  const invitable = personnel.filter((person) => person.email && !person.emailInUse);
+  const invitable = personnel.filter((person) => person.email && !person.emailInUse && (backendAuthMode !== "cognito" || person.status === "Active"));
   openDialog("Invite personnel", `
     <form id="bulk-invite-form" class="form-grid">
       <div class="field full"><label for="bulk-invite-search">Search personnel</label><input id="bulk-invite-search" type="search" placeholder="Name, ID, or email"></div>
@@ -1859,8 +1865,13 @@ function handleAccountAction(target) {
     return;
   }
   if (action === "reset-password") {
-    if (!window.confirm(`Email a password reset link to ${target.dataset.email}?`)) return;
+    if (!window.confirm(backendAuthMode === "cognito" ? `Request a Cognito password reset for ${target.dataset.email}? They will need to use the company sign-in page to reset their password.` : `Email a password reset link to ${target.dataset.email}?`)) return;
     accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/reset-password`).then((result) => {
+      if (result.provider === "cognito") {
+        openDialog("Cognito password reset requested", `<div class="notice">Cognito accepted the reset request for ${escapeHtml(result.account.email)}. The employee must complete account recovery on the company sign-in page. Delivery of the recovery code depends on the user pool configuration.</div><div class="actions section"><button class="btn" type="button" data-close-dialog>Done</button></div>`);
+        renderAccountManagement();
+        return;
+      }
       openDialog("Password reset issued", `
         <div class="notice">A single-use password reset link was ${result.email.simulated ? "generated for" : "emailed to"} ${escapeHtml(result.email.recipient)}. It expires at ${escapeHtml(formatDateTime(result.expiresAt))}.</div>
         ${result.resetUrl ? `<div class="field full section"><label for="reset-link">Development reset link</label><input id="reset-link" class="mailbox-link" readonly value="${escapeHtml(result.resetUrl)}"><div class="actions"><button class="btn secondary small" type="button" data-account-action="copy-link" data-link="${escapeHtml(result.resetUrl)}">Copy link</button></div></div>` : ""}
@@ -1936,7 +1947,7 @@ async function renderDeveloperDiagnostics(settings = false) {
     const data = await apiRequest("/api/developer/diagnostics");
     if (view !== expectedView || !isDeveloperWorkspace()) return;
     const rows = settings
-      ? [["Authentication", data.authMode], ["Object storage", data.objectStorage], ["Live email delivery", data.emailDeliveryEnabled ? "Enabled" : "Disabled"], ["Scheduled reminders", data.reminderDeliveryEnabled ? "Enabled" : "Disabled"], ["Test-recipient restriction", data.emailTestRestricted ? "Enabled" : "Disabled"]]
+      ? [["Authentication", data.authMode], ["Object storage", data.objectStorage], ["Live email delivery", data.emailDeliveryEnabled ? "Enabled" : "Disabled"], ["Scheduled reminders", data.reminderDeliveryEnabled ? "Enabled" : "Disabled"], ["Test-recipient restriction", data.emailTestRestricted ? "Enabled" : "Disabled"], ["Cognito employee provisioning", data.cognitoProvisioningEnabled ? "Enabled" : "Disabled"]]
       : [["Database check", data.database], ["API version", data.apiVersion], ["Backend started", formatDateTime(data.startedAt)], ["Authentication", data.authMode], ["Object storage", data.objectStorage]];
     document.querySelector("#developer-status").outerHTML = `<div class="grid two">${rows.map(([label, value]) => `<article class="card"><h2>${escapeHtml(label)}</h2><p>${escapeHtml(value)}</p></article>`).join("")}</div>`;
   } catch (error) {

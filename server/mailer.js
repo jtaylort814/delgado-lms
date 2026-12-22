@@ -57,6 +57,7 @@ export async function sendAccountEmail(db, { type, recipient, subject, body, dri
   let deliveryStatus = "Simulated";
   let lastError = "";
   let storedBody = body;
+  let storedSubject = subject;
   if (emailDeliveryConfigured()) {
     try {
       await deliverWithSes({ recipient, subject, body });
@@ -65,16 +66,20 @@ export async function sendAccountEmail(db, { type, recipient, subject, body, dri
       deliveryStatus = "Failed";
       lastError = error.message || "Email delivery failed.";
     }
-    // Real delivery means the recipient alone should hold the secret link.
-    for (const secret of secrets) {
-      if (secret) storedBody = storedBody.split(secret).join("[redacted]");
+  }
+  // Never persist activation/reset secrets in production, even after a misconfigured or failed send.
+  if (config.authMode !== "local" || process.env.NODE_ENV === "production" || emailDeliveryConfigured()) {
+    for (const secret of secrets) if (secret) {
+      storedBody = storedBody.split(secret).join("[redacted]");
+      storedSubject = storedSubject.split(secret).join("[redacted]");
+      lastError = lastError.split(secret).join("[redacted]");
     }
   }
   await db.query(
     `INSERT INTO notification_outbox
      (id, notification_type, driver_id, office_employee_id, recipient, subject, body, delivery_status, attempts, last_error, notification_key, sent_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$10,$11)`,
-    [id, type, driverId, officeEmployeeId, recipient, subject, storedBody, deliveryStatus, lastError, key,
+    [id, type, driverId, officeEmployeeId, recipient, storedSubject, storedBody, deliveryStatus, lastError, key,
       deliveryStatus === "Sent" ? new Date().toISOString() : null]
   );
   return { id, deliveryStatus, lastError, simulated: deliveryStatus === "Simulated" };
