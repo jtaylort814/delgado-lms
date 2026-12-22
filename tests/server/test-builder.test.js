@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { after, before, test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { createApp } from "../../server/app.js";
-import { initializeDatabase } from "../../server/database.js";
+import { initializeDatabase, hashPassword } from "../../server/database.js";
 
 let db;
 let server;
@@ -108,6 +108,51 @@ test("office employee management, audience assignments, dashboard, and role perm
 
   const deleted = await request(`/api/office-employees/${employeeId}`, { method: "DELETE" });
   assert.equal(deleted.response.status, 204);
+});
+
+test("removing office employees preserves invitation history and suspends linked accounts", async () => {
+  for (const [suffix, status] of [["sent", "invited"], ["activated", "active"], ["outbox-only", null]]) {
+    const email = `remove-${suffix}@example.com`;
+    const created = await request("/api/office-employees", {
+      method: "POST",
+      body: JSON.stringify({ employeeId: `REMOVE-${suffix}`, firstName: "Removal", lastName: "Test", email })
+    });
+    assert.equal(created.response.status, 201);
+    const employeeId = created.body.employee.id;
+    const userId = `removal-account-${suffix}`;
+    let cookie;
+    if (status) {
+      await db.query(
+        "INSERT INTO users (id,email,role,office_employee_id,account_status,password_hash,cognito_sub,cognito_username) VALUES ($1,$2,'office_employee',$3,$4,$5,$6,$7)",
+        [userId, email, employeeId, status, status === "active" ? await hashPassword("RemovalTest123!") : null,
+          status === "active" ? "removal-provider-sub" : null, status === "active" ? "removal-provider-user" : null]
+      );
+      await db.query("INSERT INTO account_invitations (id,user_id,token_hash,sent_to,expires_at) VALUES ($1,$2,$3,$4,now()+interval '1 day')",
+        [`remove-invite-${suffix}`, userId, `hash-${suffix}`, email]);
+      if (status === "active") cookie = await signIn({ email, password: "RemovalTest123!" });
+    }
+    await db.query(
+      "INSERT INTO notification_outbox (id,notification_type,office_employee_id,recipient,subject,body,delivery_status,notification_key) VALUES ($1,'invitation',$2,$3,'Invitation','[redacted]','Sent',$1)",
+      [`remove-mail-${suffix}`, employeeId, email]);
+    const forbidden = await request(`/api/office-employees/${employeeId}`, { method: "DELETE", cookie: driverCookie });
+    assert.equal(forbidden.response.status, 403);
+    const removed = await request(`/api/office-employees/${employeeId}`, { method: "DELETE" });
+    assert.equal(removed.response.status, 200, JSON.stringify(removed.body));
+    assert.equal(removed.body.archived, true);
+    const preserved = (await db.query("SELECT employment_status, deleted_at FROM office_employees WHERE id=$1", [employeeId])).rows[0];
+    assert.equal(preserved.employment_status, "Inactive");
+    assert.ok(preserved.deleted_at);
+    assert.equal((await db.query("SELECT count(*)::int AS count FROM notification_outbox WHERE office_employee_id=$1", [employeeId])).rows[0].count, 1);
+    const directory = (await request("/api/office-employees")).body.employees;
+    assert.ok(!directory.some(item => item.id === employeeId));
+    if (status) {
+      const user = (await db.query("SELECT account_status, cognito_sub FROM users WHERE id=$1", [userId])).rows[0];
+      assert.equal(user.account_status, "suspended");
+      assert.equal(user.cognito_sub, status === "active" ? "removal-provider-sub" : null);
+      assert.ok((await db.query("SELECT revoked_at FROM account_invitations WHERE user_id=$1", [userId])).rows[0].revoked_at);
+    }
+    if (cookie) assert.equal((await request("/api/session", { cookie })).response.status, 401);
+  }
 });
 
 test("admin-only question bank and question management includes validation, filters, import and archive", async () => {

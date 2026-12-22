@@ -169,7 +169,7 @@ async function findUser(db, identity) {
     : await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, cognito_auth_not_before, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
   const user = result.rows[0] || null;
   // Suspended accounts lose access immediately, even with a valid session cookie.
-  if (user && (isBlockedStatus(user.account_status) || user.account_status === "invited")) return null;
+  if (user && (isBlockedStatus(user.account_status) || user.account_status === "invited" || (user.role === "office_employee" && !user.office_active))) return null;
   // Cognito JWT verification alone cannot detect restored access after suspension/reset. Require a
   // genuinely fresh provider authentication, not a refreshed token from the old session.
   if (user && identity.source === "cognito" && !cognitoSessionAllowed(user, identity.authTime)) return null;
@@ -404,7 +404,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     if (!user || !user.password_hash || !await verifyPassword(password, user.password_hash)) {
       return sendError(res, new Error("Email or password is incorrect."), 401);
     }
-    if (isBlockedStatus(user.account_status)) {
+    if (isBlockedStatus(user.account_status) || (user.role === "office_employee" && !user.office_active)) {
       return sendError(res, new Error("This account has been suspended. Contact an administrator."), 403);
     }
     if (user.account_status === "invited") {
@@ -948,29 +948,62 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.delete("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
-    const privileged = await db.query(
-      "SELECT 1 FROM users u JOIN office_employees o ON o.id=u.office_employee_id WHERE (o.id=$1 OR o.employee_id=$1) AND (u.staff_access<>'none' OR u.role='admin')",
-      [req.params.employeeId]
-    );
-    if (privileged.rows.length) return sendError(res, new Error("Revoke staff access in Account Management before modifying or removing a privileged employee record."), 403);
-    const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
-    if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
-    const assignmentCount = await db.query(
-      "SELECT count(*)::int AS count FROM training_assignments WHERE office_employee_id=$1",
-      [existing.rows[0].id]
-    );
-    if (assignmentCount.rows[0].count > 0) {
-      await db.query(
-        "UPDATE office_employees SET employment_status='Inactive', deleted_at=now(), updated_at=now() WHERE id=$1",
-        [existing.rows[0].id]
-      );
-      await recordAudit(db, req.user, "Office employee removal prevented; record preserved", existing.rows[0].id,
-        mapOfficeEmployee(existing.rows[0]), { status: "Inactive", deletedAt: "Preserved for historical records" });
-      return res.status(409).json({ error: "Required training history exists. The employee was deactivated and retained.", employee: mapOfficeEmployee({ ...existing.rows[0], employment_status: "Inactive" }) });
+    const removeEmployee = async (client) => {
+      const existing = await client.query("SELECT * FROM office_employees WHERE (id=$1 OR employee_id=$1) AND deleted_at IS NULL", [req.params.employeeId]);
+      const employee = existing.rows[0];
+      if (!employee) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+      // Lock accounts first, consistent with invitation activation/suspension.
+      const linked = (await client.query("SELECT id, role, staff_access, account_status FROM users WHERE office_employee_id=$1 FOR UPDATE", [employee.id])).rows;
+      if (linked.some(user => user.staff_access !== "none" || user.role === "admin" || user.id === req.user.id))
+        throw Object.assign(new Error("Revoke staff access in Account Management before removing a privileged employee record."), { status: 403 });
+      const current = (await client.query("SELECT * FROM office_employees WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", [employee.id])).rows[0];
+      if (!current) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+      const references = (await client.query(
+        `SELECT EXISTS(SELECT 1 FROM training_assignments WHERE office_employee_id=$1)
+          OR EXISTS(SELECT 1 FROM notification_reminders WHERE office_employee_id=$1)
+          OR EXISTS(SELECT 1 FROM notification_outbox WHERE office_employee_id=$1) AS has_history`, [employee.id]
+      )).rows[0].has_history;
+      if (linked.length || references) {
+        // Preserve all account identities, invitation/delivery records, and training history.
+        // A removed employee cannot activate an old invitation or continue using an LMS session.
+        await client.query("UPDATE office_employees SET employment_status='Inactive', deleted_at=now(), updated_at=now() WHERE id=$1", [employee.id]);
+        await client.query(
+          `UPDATE users SET account_status='suspended', disabled_at=COALESCE(disabled_at, now()),
+           disabled_reason='Office employee removed', disabled_by=$2, cognito_auth_not_before=now(), updated_at=now()
+           WHERE office_employee_id=$1`, [employee.id, req.user.id]);
+        await client.query(
+          "UPDATE account_invitations SET revoked_at=now(), revoked_by=$2 WHERE user_id IN (SELECT id FROM users WHERE office_employee_id=$1) AND accepted_at IS NULL AND revoked_at IS NULL",
+          [employee.id, req.user.id]);
+        await client.query(
+          "UPDATE user_sessions SET revoked_at=now(), revoked_reason='Office employee removed' WHERE user_id IN (SELECT id FROM users WHERE office_employee_id=$1) AND revoked_at IS NULL",
+          [employee.id]);
+        await client.query(
+          "UPDATE password_reset_tokens SET used_at=now() WHERE user_id IN (SELECT id FROM users WHERE office_employee_id=$1) AND used_at IS NULL",
+          [employee.id]);
+        await client.query("UPDATE notification_reminders SET status='Canceled', updated_at=now() WHERE office_employee_id=$1 AND status='Pending'", [employee.id]);
+        await recordAudit(client, req.user, "Office employee archived", employee.id, mapOfficeEmployee(current),
+          { status: "Inactive", deletedAt: "Preserved for historical records", suspendedAccounts: linked.map(user => user.id) });
+        return { archived: true };
+      }
+      // A pristine personnel record can still be permanently removed.
+      await client.query("DELETE FROM office_employees WHERE id=$1", [employee.id]);
+      await recordAudit(client, req.user, "Office employee deleted", employee.id, mapOfficeEmployee(current), null);
+      return { archived: false };
+    };
+    let result;
+    if (typeof db.transaction === "function") result = await db.transaction(removeEmployee);
+    else {
+      const client = await db.connect();
+      try {
+        await client.query("BEGIN");
+        result = await removeEmployee(client);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally { client.release(); }
     }
-    await db.query("DELETE FROM users WHERE office_employee_id=$1", [existing.rows[0].id]);
-    await db.query("DELETE FROM office_employees WHERE id=$1", [existing.rows[0].id]);
-    await recordAudit(db, req.user, "Office employee deleted", existing.rows[0].id, mapOfficeEmployee(existing.rows[0]), null);
+    if (result.archived) return res.json({ archived: true, message: "Office employee removed from the directory. Account access is suspended and history retained." });
     res.status(204).end();
   }));
 
