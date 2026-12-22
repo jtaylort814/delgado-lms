@@ -82,6 +82,11 @@ let selectedRole = "admin";
 let backendMode = false;
 let backendAuthMode = "local";
 let backendUser = null;
+let personalWorkspace = false;
+const hasStaffAccess = () => ["admin", "developer"].includes(backendUser?.staffAccess);
+const isStaffWorkspace = () => backendMode && hasStaffAccess() && !personalWorkspace;
+const isDeveloperWorkspace = () => isStaffWorkspace() && backendUser?.staffAccess === "developer";
+const canSwitchWorkspace = () => hasStaffAccess() && backendUser?.role === "office_employee";
 // Supplied by the authentication system so sign-out returns to the branded login page
 let onAuthenticationRequired = null;
 let toastTimer;
@@ -169,7 +174,11 @@ const navigationIcons = {
   "certificate": "🏆",
   "question-bank": "❓",
   "test-builder": "🔨",
-  "accounts": "🔐"
+  "accounts": "🔐",
+  "developer-tools": "🛠",
+  "system-settings": "⚙",
+  "personal-workspace": "📚",
+  "staff-workspace": "↔"
 };
 
 // The copyright year is taken from the clock at load time, so the notice never goes stale.
@@ -238,6 +247,13 @@ function notify(message) {
 }
 
 function setView(nextView) {
+  if (backendMode && ["personal-workspace", "staff-workspace"].includes(nextView)) {
+    if (!canSwitchWorkspace()) return;
+    personalWorkspace = nextView === "personal-workspace";
+    if (dialog.open) dialog.close();
+    dialog.innerHTML = "";
+    nextView = "dashboard";
+  }
   view = nextView;
   render();
   main.focus({ preventScroll: true });
@@ -248,9 +264,9 @@ function renderRoleOptions() {
   if (backendMode) {
     roleSelect.hidden = true;
     document.querySelector("#backend-logout").hidden = !backendUser;
-    renderProfileAvatar(backendUser?.role || null);
+    renderProfileAvatar(isStaffWorkspace() ? backendUser.staffAccess : backendUser?.role || null);
     document.querySelector(".workspace").innerHTML = backendUser
-      ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
+      ? `<span class="status-dot"></span> ${escapeHtml(isDeveloperWorkspace() ? "Developer" : isStaffWorkspace() ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
       : '<span class="status-dot"></span> Sign-in required';
     document.querySelector(".footer-note").textContent = backendUser
       ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
@@ -275,6 +291,10 @@ const PROFILE_ICONS = {
   admin: {
     label: "Administrator",
     svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 20v-1.2c0-3 2.6-5.3 6.5-5.3 1 0 1.9.1 2.7.4"/><path d="M17.5 11.5l4 1.6v3.2c0 2.6-1.7 4.4-4 5.2-2.3-.8-4-2.6-4-5.2v-3.2z"/><path d="M15.8 16.3l1.3 1.3 2.3-2.4"/></svg>'
+  },
+  developer: {
+    label: "Developer",
+    svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m7 6-5 6 5 6m10-12 5 6-5 6m-3-15-4 18"/></svg>'
   },
   driver: {
     label: "Driver",
@@ -307,7 +327,7 @@ function renderProfileAvatar(role) {
 const participantViews = (trainingLabel) => [["dashboard", trainingLabel], ["my-tests", "My tests"], ["certificate", "My certificates"]];
 
 function isParticipantNavigation() {
-  return backendMode ? backendUser?.role !== "admin" : selectedRole !== "admin";
+  return backendMode ? !isStaffWorkspace() : selectedRole !== "admin";
 }
 
 // The participant dashboard is "My training", so it uses the training icon rather than the admin chart.
@@ -316,14 +336,22 @@ function navigationIcon(id) {
   return navigationIcons[id] || "•";
 }
 
+function availableViews() {
+  if (!backendMode) return selectedRole === "admin" ? adminViews : [["dashboard", "My training"], ["certificate", "My certificates"]];
+  if (isStaffWorkspace()) {
+    const items = isDeveloperWorkspace()
+      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
+      : adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id));
+    if (canSwitchWorkspace()) items.push(["personal-workspace", "My office training"]);
+    return items;
+  }
+  const items = participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training");
+  if (canSwitchWorkspace()) items.push(["staff-workspace", "Administrator workspace"]);
+  return items;
+}
+
 function renderNav() {
-  const items = backendMode
-    ? backendUser?.role === "admin"
-      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"]]
-      : participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training")
-    : selectedRole === "admin"
-      ? adminViews
-      : [["dashboard", "My training"], ["certificate", "My certificates"]];
+  const items = availableViews();
   nav.innerHTML = items.map(([id, label]) =>
     `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon" aria-hidden="true">${navigationIcon(id)}</span><span class="nav-label">${label}</span></button>`
   ).join("");
@@ -392,7 +420,7 @@ function notifyPersonnelChanged() {
 }
 
 function refreshDashboardIfVisible() {
-  const isAdminDashboard = view === "dashboard" && (backendMode ? backendUser?.role === "admin" : selectedRole === "admin");
+  const isAdminDashboard = view === "dashboard" && (backendMode ? isStaffWorkspace() : selectedRole === "admin");
   if (!isAdminDashboard || dashboardRefreshPending) return;
   dashboardRefreshPending = true;
   queueMicrotask(() => {
@@ -412,7 +440,7 @@ async function renderBackendAdminDashboard() {
   main.innerHTML = '<div class="card empty">Loading dashboard…</div>';
   try {
     const { stats } = await apiRequest("/api/admin/dashboard");
-    if (view !== "dashboard" || !backendMode) return;
+    if (view !== "dashboard" || !isStaffWorkspace()) return;
     renderAdminDashboardUI(stats, stats.recentActivity);
   } catch (error) {
     main.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
@@ -423,7 +451,7 @@ async function renderBackendAdminDashboard() {
 async function refreshBackendAdminDashboard() {
   try {
     const { stats } = await apiRequest("/api/admin/dashboard");
-    if (view !== "dashboard" || !backendMode) return;
+    if (view !== "dashboard" || !isStaffWorkspace()) return;
     renderAdminDashboardUI(stats, stats.recentActivity);
   } catch {
     /* keep the current dashboard; the next navigation reloads it */
@@ -471,7 +499,7 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
   const html = `
     <div class="dashboard-header">
       <div class="dashboard-title">
-        <h1>Administrator Dashboard</h1>
+        <h1>${isDeveloperWorkspace() ? "Developer" : "Administrator"} Dashboard</h1>
         <p class="lead">Fleet Training & Compliance Management</p>
       </div>
       <div class="dashboard-actions">
@@ -522,10 +550,10 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
       <div class="section">
         <h2>Quick Actions</h2>
         <div class="actions-grid">
-          <button class="action-card" id="admin-action-create-course">
+          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-create-course">
             <span class="action-icon">📖</span>
             <span class="action-label">Create Course</span>
-          </button>
+          </button>` : ""}
           <button class="action-card" id="admin-action-assign-training">
             <span class="action-icon">🎯</span>
             <span class="action-label">Assign Training</span>
@@ -538,23 +566,23 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
             <span class="action-icon">👤</span>
             <span class="action-label">Manage Users</span>
           </button>
-          <button class="action-card" id="admin-action-audit-log">
+          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-audit-log">
             <span class="action-icon">🔍</span>
             <span class="action-label">Audit Log</span>
-          </button>
-          <button class="action-card" id="admin-action-question-bank">
+          </button>` : ""}
+          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-question-bank">
             <span class="action-icon">❓</span>
             <span class="action-label">Question Bank</span>
-          </button>
+          </button>` : ""}
         </div>
       </div>
 
-      <div class="section">
+      ${(!backendMode || isDeveloperWorkspace()) ? `<div class="section">
         <h2>Recent Activity</h2>
         <div id="admin-recent-activity" class="activity-list">
           <p class="text-muted">Loading activity...</p>
         </div>
-      </div>
+      </div>` : ""}
     </div>
   `;
   
@@ -578,7 +606,7 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
 }
 
 function renderDashboard() {
-  if (backendMode && backendUser && backendUser.role !== "admin") return renderBackendPortal();
+  if (backendMode && backendUser && !isStaffWorkspace()) return renderBackendPortal();
   if (selectedRole !== "admin") {
     if (state.officeEmployees?.some((employee) => employee.id === selectedRole)) return renderOfficeEmployeeDashboard();
     return renderDriverDashboard();
@@ -602,7 +630,7 @@ async function renderBackendPortal() {
   } catch (error) {
     loadError = error;
   }
-  if (backendUser !== user || view !== "dashboard") return;
+  if (backendUser !== user || view !== "dashboard" || isStaffWorkspace()) return;
   const stats = { ...courseStats(courses), department: user.department || "—" };
   main.innerHTML = isOffice ? await renderOfficePortal(user, stats) : await renderDriverPortal(user, stats);
   const list = document.querySelector(isOffice ? "#office-courses-list" : "#driver-courses-list");
@@ -995,9 +1023,9 @@ async function renderBackendDrivers() {
     const rows = document.querySelector("#backend-driver-rows");
     if (!rows) return;
     rows.innerHTML = backendDrivers.length ? backendDrivers.map((driver) => {
-      const assignments = assignmentResponse.assignments.filter((item) => item.driver_id === driver.id);
+      const assignments = assignmentResponse.assignments.filter((item) => item.driver_id === driver.id && item.status !== "Canceled");
       const completed = assignments.filter((item) => item.status === "Completed").length;
-      return `<tr data-driver-row="${escapeHtml(driver.employeeId)}"><td>${escapeHtml(driver.employeeId)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button><button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
+      return `<tr data-driver-row="${escapeHtml(driver.employeeId)}"><td>${escapeHtml(driver.employeeId)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button>${isDeveloperWorkspace() ? `<button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
     }).join("") : '<tr><td colspan="9" class="muted">No drivers on record. Add a driver to get started.</td></tr>';
   } catch (error) {
     const rows = document.querySelector("#backend-driver-rows");
@@ -1013,7 +1041,7 @@ async function renderBackendOfficeEmployees() {
     ({ employees: backendOfficeEmployees } = await apiRequest("/api/office-employees"));
     const rows = document.querySelector("#backend-office-rows");
     if (!rows) return;
-    rows.innerHTML = backendOfficeEmployees.length ? backendOfficeEmployees.map((employee) => `<tr data-office-row="${escapeHtml(employee.employeeId)}"><td>${escapeHtml(employee.employeeId)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button><button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`).join("")
+    rows.innerHTML = backendOfficeEmployees.length ? backendOfficeEmployees.map((employee) => `<tr data-office-row="${escapeHtml(employee.employeeId)}"><td>${escapeHtml(employee.employeeId)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button>${isDeveloperWorkspace() ? `<button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`).join("")
       : '<tr><td colspan="9" class="muted">No office employees on record.</td></tr>';
   } catch (error) {
     const rows = document.querySelector("#backend-office-rows");
@@ -1117,6 +1145,7 @@ function backendAssignmentStatus(record) {
   if (record.status === "Completed") return "Completed";
   if (record.status === "Failed") return "Failed";
   if (record.status === "Expired") return "Expired";
+  if (record.status === "Canceled") return "Canceled";
   if (record.due_date && String(record.due_date).slice(0, 10) < new Date().toISOString().slice(0, 10)) return "Overdue";
   if (Number(record.progress_percent) > 0 || Number(record.graded_attempts) > 0) return "In progress";
   return "Open";
@@ -1142,7 +1171,7 @@ function backendAssignmentRows(records) {
       <td>${record.graded_attempts ?? record.attempt_count ?? 0}${record.max_attempts ? ` / ${record.max_attempts}` : ""}</td>
       <td>${record.score == null ? "—" : `${record.score}%`}${record.last_attempt_passed == null ? "" : `<br><span class="muted">${record.last_attempt_passed ? "Passed" : "Failed"}${record.passing_score ? ` · ${record.passing_score}% required` : ""}</span>`}</td>
       <td>${record.completed_at ? formatDate(String(record.completed_at).slice(0, 10)) : "—"}</td>
-      <td>${record.status === "Open" ? `<button class="btn secondary small" data-assignment-due="${escapeHtml(record.id)}">Change due date</button>` : "—"}</td>
+      <td>${record.status === "Open" ? `<button class="btn secondary small" data-assignment-due="${escapeHtml(record.id)}">Change due date</button>${!record.started_at && !progress && !Number(record.graded_attempts) ? `<button class="btn danger small" data-cancel-assignment="${escapeHtml(record.id)}">Cancel assignment</button>` : ""}` : "—"}</td>
     </tr>`;
   }).join("");
 }
@@ -1165,7 +1194,7 @@ async function renderBackendAssignments() {
     </div>
     <div class="toolbar">
       <label class="sr-only" for="assignment-filter">Filter assignments</label>
-      <select id="assignment-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}">${status}</option>`).join("")}</select>
+      <select id="assignment-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired", "Canceled"].map((status) => `<option value="${status}">${status}</option>`).join("")}</select>
     </div>
     <div id="assignment-table"><div class="card empty">Loading training records…</div></div>`;
   try {
@@ -1179,6 +1208,7 @@ async function renderBackendAssignments() {
 }
 
 function backendReportSummary(records) {
+  records = records.filter(record => record.status !== "Canceled");
   const completed = records.filter((record) => record.status === "Completed").length;
   const failed = records.filter((record) => record.status === "Failed").length;
   const overdue = records.filter((record) => backendAssignmentStatus(record) === "Overdue").length;
@@ -1227,7 +1257,7 @@ function renderBackendReportBody() {
       <label for="report-course-filter">Course</label>
       <select id="report-course-filter"><option value="all">All courses</option>${[...courses].map(([id, label]) => `<option value="${escapeHtml(id)}" ${backendReportFilters.courseId === id ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
       <label for="report-status-filter">Training status</label>
-      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}" ${backendReportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
+      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired", "Canceled"].map((status) => `<option value="${status}" ${backendReportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
     </div>
     <div class="grid cards section">
       ${metric("Completion rate", `${summary.completionRate}%`, `${summary.completed} of ${summary.total} assignments completed`)}
@@ -1259,7 +1289,7 @@ async function backendAssignmentForm() {
   let employees = [];
   let tests = [];
   try {
-    [{ drivers }, { employees }, { tests }] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/office-employees"), apiRequest("/api/tests")]);
+    [{ drivers }, { employees }, { tests }] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/office-employees"), apiRequest(isDeveloperWorkspace() ? "/api/tests" : "/api/assignable-tests")]);
   } catch (error) {
     notify(error.message);
     return;
@@ -1315,7 +1345,7 @@ async function openBulkAssignment() {
     try {
       const [driverResponse, testResponse] = await Promise.all([
         apiRequest("/api/drivers"),
-        apiRequest("/api/tests")
+        apiRequest(isDeveloperWorkspace() ? "/api/tests" : "/api/assignable-tests")
       ]);
       drivers = driverResponse.drivers.filter((driver) => driver.status === "Active");
       courses = testResponse.tests.map((test) => ({ id: test.id, title: test.title }));
@@ -1553,6 +1583,11 @@ function accountStatusDetail(account) {
 function accountActionButtons(account) {
   const self = backendUser?.id === account.id;
   const buttons = [];
+  if (account.staffAccess === "developer") return '<span class="muted">Developer · managed in Cognito / server configuration</span>';
+  if (account.role === "office_employee") {
+    if (account.staffAccess === "admin") buttons.push(["revoke-admin", "Remove admin access", "btn secondary small"]);
+    else if (account.status === "active") buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
+  }
   if (account.status === "suspended") {
     buttons.push(["reactivate", "Reactivate account", "btn small"]);
   } else {
@@ -1798,6 +1833,13 @@ function handleAccountAction(target) {
   const action = target.dataset.accountAction;
   const userId = target.dataset.userId;
   const refresh = (message) => () => { notify(message); renderAccountManagement(); };
+  if (action === "grant-admin" || action === "revoke-admin") {
+    const grant = action === "grant-admin";
+    if (!window.confirm(`${grant ? "Grant Administrator access to" : "Remove Administrator access from"} ${target.dataset.email}? Their employee training account remains unchanged.`)) return;
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/staff-access`, { access: grant ? "admin" : "none" }, "PATCH")
+      .then(refresh(grant ? "Administrator access granted." : "Administrator access removed.")).catch(() => {});
+    return;
+  }
   if (action === "open-bulk-invite") openBulkInvite();
   if (action === "invite-person") {
     const role = target.dataset.role;
@@ -1886,6 +1928,23 @@ async function loadAuditEvents() {
   }
 }
 
+async function renderDeveloperDiagnostics(settings = false) {
+  if (!isDeveloperWorkspace()) return;
+  const expectedView = settings ? "system-settings" : "developer-tools";
+  main.innerHTML = `<div class="page-head"><div><h1>${settings ? "System settings" : "Developer tools"}</h1><p class="lead">${settings ? "Current configuration status. Hosting and identity settings are managed securely outside the LMS." : "Check backend availability and integration health."}</p></div><button class="btn secondary" data-view="${expectedView}">Refresh</button></div><div id="developer-status" class="card empty">Checking the server…</div>`;
+  try {
+    const data = await apiRequest("/api/developer/diagnostics");
+    if (view !== expectedView || !isDeveloperWorkspace()) return;
+    const rows = settings
+      ? [["Authentication", data.authMode], ["Object storage", data.objectStorage], ["Live email delivery", data.emailDeliveryEnabled ? "Enabled" : "Disabled"], ["Scheduled reminders", data.reminderDeliveryEnabled ? "Enabled" : "Disabled"], ["Test-recipient restriction", data.emailTestRestricted ? "Enabled" : "Disabled"]]
+      : [["Database check", data.database], ["API version", data.apiVersion], ["Backend started", formatDateTime(data.startedAt)], ["Authentication", data.authMode], ["Object storage", data.objectStorage]];
+    document.querySelector("#developer-status").outerHTML = `<div class="grid two">${rows.map(([label, value]) => `<article class="card"><h2>${escapeHtml(label)}</h2><p>${escapeHtml(value)}</p></article>`).join("")}</div>`;
+  } catch (error) {
+    const target = document.querySelector("#developer-status");
+    if (target && view === expectedView) target.textContent = error.message;
+  }
+}
+
 function renderIntegrations() {
   main.innerHTML = `
     <div class="page-head"><div><h1>Integration readiness</h1><p class="lead">The static prototype has deliberate backend boundaries.</p></div></div>
@@ -1941,6 +2000,7 @@ async function renderBackendCertificates() {
 }
 
 function render() {
+  if (!canSwitchWorkspace()) personalWorkspace = false;
   renderRoleOptions();
   if (backendMode && !backendUser) {
     nav.innerHTML = "";
@@ -1976,14 +2036,14 @@ function render() {
   }
   if (backendMode && backendUser) {
     setParticipantRole(backendUser.role);
-    selectedRole = backendUser.role === "admin" ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
+    selectedRole = isStaffWorkspace() ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
     // Initialize session manager for authenticated users
     if (!getSessionManager()) {
       initializeSessionManager();
     }
   }
+  if (!availableViews().some(([id]) => id === view) && !(backendMode && !isStaffWorkspace() && view === "my-course")) view = "dashboard";
   renderNav();
-  if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests", "my-course"] : [])].includes(view)) view = "dashboard";
   const renderers = {
     dashboard: renderDashboard,
     courses: renderCourses,
@@ -1992,6 +2052,8 @@ function render() {
     assignments: renderAssignments,
     reports: renderReports,
     integrations: renderIntegrations,
+    "developer-tools": () => renderDeveloperDiagnostics(false),
+    "system-settings": () => renderDeveloperDiagnostics(true),
     notifications: renderNotifications,
     "audit-log": renderAuditLog,
     certificate: renderCertificate,
@@ -2685,7 +2747,7 @@ document.addEventListener("click", (event) => {
     setNavigationOpen(event.detail === 0 ? sidebarBrandToggle.getAttribute("aria-expanded") !== "true" : true);
     return;
   }
-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #provision-employee-logins, #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-cancel-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #provision-employee-logins, #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
   if (target?.hasAttribute("data-view")) {
     setView(target.dataset.view);
     // Selecting a destination always closes whichever menu is open
@@ -2699,6 +2761,7 @@ document.addEventListener("click", (event) => {
       .then(() => apiRequest("/api/auth/logout", { method: "POST" }))
       .then(() => {
         backendUser = null;
+        personalWorkspace = false;
         view = "dashboard";
         render();
       }).catch((error) => {
@@ -2894,6 +2957,13 @@ document.addEventListener("click", (event) => {
       render();
       notify("Assigned training deleted.");
     }
+  }
+  if (target?.hasAttribute("data-cancel-assignment") && backendMode) {
+    if (window.confirm("Cancel this unstarted assignment? It will be removed from the employee's training portal, but the historical record will remain.")) {
+      apiRequest(`/api/training-assignments/${encodeURIComponent(target.dataset.cancelAssignment)}/cancel`, { method: "POST" })
+        .then(() => { notify("Training assignment canceled."); render(); }).catch(error => notify(error.message));
+    }
+    return;
   }
   if (target?.hasAttribute("data-assignment-due") && backendMode) changeBackendAssignmentDueDate(target.dataset.assignmentDue);
   if (target?.hasAttribute("data-close-dialog")) dialog.close();
@@ -3107,6 +3177,7 @@ document.addEventListener("submit", (event) => {
       body: Object.fromEntries(new FormData(form))
     }).then(({ user }) => {
       backendUser = user;
+      personalWorkspace = false;
       AuditLogger.logLogin(user.id, user.role);
       view = "dashboard";
       render();

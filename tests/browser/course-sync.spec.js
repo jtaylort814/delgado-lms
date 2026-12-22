@@ -49,7 +49,7 @@ test.describe.serial("course data synchronization", () => {
       localStorage.setItem(key, JSON.stringify(state));
     }, { customId, customTitle });
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Administrator Dashboard" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Developer Dashboard" })).toBeVisible();
 
     await clickNavigation(page, "Course library");
     const notice = page.locator("#course-import-pending");

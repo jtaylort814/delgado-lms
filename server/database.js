@@ -3,6 +3,7 @@ import { randomUUID, scrypt as callbackScrypt, timingSafeEqual } from "node:cryp
 import { promisify } from "node:util";
 import pg from "pg";
 import { config } from "./config.js";
+import { bootstrapDeveloper } from "./staff-access.js";
 import { migrateLegacyCourses } from "./courses.js";
 
 const { Pool } = pg;
@@ -37,7 +38,10 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
   if (typeof db.exec === "function") await db.exec(schema);
   else await db.query(schema);
   await migrateLegacyCourses(db);
-  if (authMode !== "local") return;
+  if (authMode !== "local") {
+    if (authMode === "cognito") await bootstrapDeveloper(db, config.bootstrapDeveloperEmail);
+    return;
+  }
   await seedDemoAccounts(db);
 }
 
@@ -107,6 +111,14 @@ export async function seedDemoAccounts(db) {
         [user.email, personnelId]
       );
     }
+  }
+  // The existing development admin fixture is the developer fixture; never run this in Cognito mode.
+  if (config.demoAccountsEnabled) {
+    await db.query(
+      `UPDATE users SET staff_access='developer' WHERE lower(email)=lower($1) AND role='admin'
+       AND NOT EXISTS (SELECT 1 FROM users WHERE staff_access='developer')`,
+      [config.localAdminEmail]
+    );
   }
   return { driverRecordId, officeRecordId };
 }

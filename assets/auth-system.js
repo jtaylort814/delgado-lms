@@ -146,7 +146,7 @@ export class AuthenticationSystem {
    */
   async openWorkspace() {
     this.currentView = "workspace";
-    const { initializeApp } = await import("./app.js?v=20261219");
+    const { initializeApp } = await import("./app.js?v=20261222-role-permissions");
     await initializeApp({
       onAuthenticationRequired: () => {
         this.auth.stopSessionCheck();

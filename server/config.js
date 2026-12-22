@@ -25,6 +25,7 @@ export const config = {
   localOfficeEmployeeId: process.env.LOCAL_OFFICE_EMPLOYEE_ID || "",
   // Demo accounts and employee-ID logins with temporary passwords exist only for development and testing.
   demoAccountsEnabled: (process.env.AUTH_MODE || (isProduction ? "cognito" : "local")) === "local" && !isProduction,
+  bootstrapDeveloperEmail: (process.env.LMS_DEVELOPER_EMAIL || "").trim().toLowerCase(),
   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
   cognitoClientId: process.env.COGNITO_CLIENT_ID || "",
   cognitoClientSecret: process.env.COGNITO_CLIENT_SECRET || "",

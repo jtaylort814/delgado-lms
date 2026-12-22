@@ -5,8 +5,8 @@ test("admin login succeeds and shows admin dashboard", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("h1")).toContainText("Sign in");
   await signIn(page, accounts.admin);
-  await expect(page.locator("text='Administrator Dashboard'")).toBeVisible();
-  await expectProfileIcon(page, "admin", "Administrator");
+  await expect(page.locator("text='Developer Dashboard'")).toBeVisible();
+  await expectProfileIcon(page, "developer", "Developer");
   await expectTextOnlySignOut(page);
   await expectShieldFavicon(page);
   // Statistics cards and Quick Actions are part of the admin dashboard.

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { accounts, signIn } from "./helpers.js";
 
-// The administrator menu has the most destinations (ending with Account management), so it is the one that
+// The administrator menu has the most destinations (ending with System settings), so it is the one that
 // must stay reachable when the browser is short. Each scenario opens the menu, checks the brand/header stays
 // put, scrolls the list to its end, and verifies the page behind never moves or resizes.
 const scenarios = [
@@ -70,10 +70,10 @@ for (const scenario of scenarios) {
     expect(metrics.overflowX).toBe("hidden");
     expect(metrics.overflowY).toBe("auto");
     expect(metrics.overscroll).toBe("contain");
-    expect(await page.locator(items).count()).toBe(12);
+    expect(await page.locator(items).count()).toBe(14);
 
     const lastItem = page.locator(items).last();
-    await expect(lastItem).toHaveText(/Account management/);
+    await expect(lastItem).toHaveText(/System settings/);
     const menuBox = await menu.boundingBox();
     const fitsWithoutScrolling = !metrics.scrollable;
     if (!fitsWithoutScrolling) {
@@ -100,7 +100,7 @@ for (const scenario of scenarios) {
 
     // Every destination remains usable: the last one navigates and closes the menu.
     await lastItem.click();
-    await expect(page.getByRole("heading", { name: /Account management/i })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /System settings/i })).toBeVisible();
     if (scenario.compact) await expect(page.locator("#dropdown-nav")).not.toHaveClass(/is-open/);
     else await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
     const mainAfterNavigation = await rect(page.locator("#main"));

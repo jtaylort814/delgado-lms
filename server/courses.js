@@ -657,7 +657,7 @@ export async function dashboardStatistics(db) {
        count(*) FILTER (WHERE status='Open')::int AS pending,
        count(*) FILTER (WHERE status='Open' AND due_date < CURRENT_DATE)::int AS overdue,
        count(*) FILTER (WHERE status='Completed')::int AS completed
-       FROM training_assignments`),
+       FROM training_assignments WHERE status <> 'Canceled'`),
     recentActivity(db, 10)
   ]);
   const totalAssignments = assignments.rows[0].total;

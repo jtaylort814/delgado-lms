@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email));
 
+-- Additive staff access preserves existing personnel links and the base role.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_access TEXT NOT NULL DEFAULT 'none'
+  CHECK ((staff_access = 'none') OR (staff_access = 'admin' AND role = 'office_employee')
+         OR (staff_access = 'developer' AND role = 'admin'));
+CREATE UNIQUE INDEX IF NOT EXISTS users_single_developer ON users (staff_access) WHERE staff_access = 'developer';
+
+
 -- Password reset tokens for password reset flow
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
   id TEXT PRIMARY KEY,
@@ -331,7 +338,7 @@ ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS best_score INTEGER;
 -- 'Failed' records an assignment whose attempts were exhausted without a passing score.
 ALTER TABLE training_assignments DROP CONSTRAINT IF EXISTS training_assignments_status_check;
 ALTER TABLE training_assignments ADD CONSTRAINT training_assignments_status_check
-  CHECK (status IN ('Open', 'Completed', 'Expired', 'Failed'));
+  CHECK (status IN ('Open', 'Completed', 'Expired', 'Failed', 'Canceled'));
 UPDATE training_assignments SET progress_percent=100 WHERE status='Completed' AND progress_percent < 100;
 
 ALTER TABLE test_attempts ADD COLUMN IF NOT EXISTS assignment_id TEXT REFERENCES training_assignments(id) ON DELETE SET NULL;

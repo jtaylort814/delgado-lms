@@ -18,7 +18,7 @@ export async function clickNavigation(page, label) {
 }
 
 export const accounts = {
-  admin: { email: "admin@delgado.local", password: "local-only-change-me", heading: "Administrator Dashboard" },
+  admin: { email: "admin@delgado.local", password: "local-only-change-me", heading: "Developer Dashboard" },
   driver: { email: "driver@delgado.local", password: "local-only-change-me", heading: "Driver Training Portal" },
   office: { email: "office@delgado.local", password: "local-only-change-me", heading: "Office Employee Training Portal" }
 };

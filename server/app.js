@@ -42,7 +42,7 @@ import {
   validatePassword,
   generateTemporaryPassword
 } from "./account-management.js";
-import { hasPermission, checkPermission, ROLES } from "./permissions.js";
+import { roleAllowed, staffAccess } from "./staff-access.js";
 import { listDrivers, listOfficeEmployees, mapDriver, mapOfficeEmployee, normalizePhone } from "./personnel.js";
 import {
   addCourseContent,
@@ -99,7 +99,7 @@ import { emailDeliveryConfigured } from "./mailer.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-22.1";
+export const API_VERSION = "2026-12-22.2";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -126,7 +126,7 @@ function sendError(res, error, status = 400) {
 function requireRole(...roles) {
   return (req, res, next) => {
     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
-    if (!roles.includes(req.user.role)) return sendError(res, new Error("You are not authorized to perform this action."), 403);
+    if (!roleAllowed(req.user, ...roles)) return sendError(res, new Error("You are not authorized to perform this action."), 403);
     next();
   };
 }
@@ -164,8 +164,8 @@ const enforceAccountLinkRateLimit = createRateLimit(new Map(), Number(process.en
 
 async function findUser(db, identity) {
   const result = identity.source === "local"
-    ? await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE id=$1", [identity.userId])
-    : await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+    ? await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE id=$1", [identity.userId])
+    : await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
   const user = result.rows[0] || null;
   // Suspended accounts lose access immediately, even with a valid session cookie.
   if (user && isBlockedStatus(user.account_status)) return null;
@@ -186,7 +186,7 @@ async function authenticatedUser(db, req) {
 
 function mapUser(user) {
   return {
-    id: user.id, email: user.email, username: user.username || null, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id,
+    id: user.id, email: user.email, username: user.username || null, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id, staffAccess: staffAccess(user),
     mustChangePassword: user.account_status === "requires_password_change"
   };
 }
@@ -263,6 +263,16 @@ async function recordAudit(db, user, action, affectedRecord, previousValues = nu
       previousValues ? JSON.stringify(previousValues) : null,
       updatedValues ? JSON.stringify(updatedValues) : null]
   );
+}
+
+async function assertStaffAssignable(db, user, testId, audience) {
+  if (roleAllowed(user, "developer")) return;
+  const test = (await db.query(
+    `SELECT t.published, t.audience, c.archived_at FROM tests t LEFT JOIN courses c ON c.id=t.course_id WHERE t.id=$1`, [testId]
+  )).rows[0];
+  if (!test?.published || test.archived_at || ![audience, "Both"].includes(test.audience || "Both")) {
+    throw Object.assign(new Error("Choose a published, available training course for this employee type."), { status: 400 });
+  }
 }
 
 function interpolateNotificationTemplate(subject, body, values) {
@@ -378,7 +388,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const login = String(req.body?.email || req.body?.username || "").trim();
     const password = String(req.body?.password || "");
     const result = await db.query(
-      `SELECT id, email, username, role, driver_id, office_employee_id, password_hash, account_status FROM users
+      `SELECT id, email, username, role, staff_access, driver_id, office_employee_id, password_hash, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users
        WHERE lower(email)=lower($1) OR lower(username)=lower($1) LIMIT 1`,
       [login]
     );
@@ -515,7 +525,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const method = String(req.body?.method || "totp");
 
     // User can setup their own MFA or admin can setup for others
-    if (user.id !== userId && user.role !== "admin") {
+    if (user.id !== userId && !roleAllowed(user, "developer")) {
       return sendError(res, new Error("You are not authorized to perform this action."), 403);
     }
 
@@ -538,7 +548,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const verified = req.body?.verified === true;
 
     // User can verify their own MFA or admin can verify for others
-    if (user.id !== userId && user.role !== "admin") {
+    if (user.id !== userId && !roleAllowed(user, "developer")) {
       return sendError(res, new Error("You are not authorized to perform this action."), 403);
     }
 
@@ -557,7 +567,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   // POST /api/users/:userId/deactivate - Deactivate user account (admin only)
-  app.post("/api/users/:userId/deactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/users/:userId/deactivate", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     const admin = await authenticatedUser(db, req);
     const userId = String(req.params.userId || "");
     const reason = String(req.body?.reason || "").trim();
@@ -588,7 +600,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   // POST /api/users/:userId/reactivate - Reactivate user account (admin only)
-  app.post("/api/users/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/users/:userId/reactivate", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     const admin = await authenticatedUser(db, req);
     const userId = String(req.params.userId || "");
 
@@ -614,7 +628,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   // POST /api/admin/users - Create new user (admin only)
-  app.post("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
     const admin = await authenticatedUser(db, req);
     const email = String(req.body?.email || "").trim().toLowerCase();
     const userRole = String(req.body?.role || "").trim();
@@ -652,7 +666,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   // GET /api/admin/users - List users with filtering (admin only)
-  app.get("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
     const status = req.query.status || "active"; // "active", "disabled", or "all"
     let query = "SELECT id, email, role, driver_id, office_employee_id, account_status, created_at FROM users";
     const params = [];
@@ -702,10 +716,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     next();
   }));
 
+  app.get("/api/developer/diagnostics", requireRole("developer"), asyncRoute(async (req, res) => {
+    await db.query("SELECT 1");
+    res.json({ apiVersion: API_VERSION, startedAt, database: "Connected", authMode: config.authMode,
+      objectStorage: objectStore?.provider || "local", emailDeliveryEnabled: emailDeliveryConfigured(),
+      reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
+      emailTestRestricted: Boolean(config.sesTestRecipient) });
+  }));
+
   // Administrator account management (invitation-based provisioning)
   // Development/test only: individual employee logins (employee ID + temporary password) for every
   // existing personnel record. Passwords are returned once and stored only as hashes.
-  app.post("/api/admin/employee-accounts/provision", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/employee-accounts/provision", requireRole("developer"), asyncRoute(async (req, res) => {
     const summary = await provisionEmployeeAccounts(db, req.user);
     await recordAudit(db, req.user, "Employee logins provisioned", "users", null, {
       created: summary.created.map((item) => item.username), linked: summary.linked.map((item) => item.username), unchanged: summary.unchanged.length
@@ -713,11 +735,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.status(201).json({ summary });
   }));
 
-  app.post("/api/admin/accounts/:userId/temporary-password", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/temporary-password", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 409);
     res.json({ credentials: await issueTemporaryPassword(db, req.params.userId, req.user) });
   }));
 
-  app.get("/api/admin/accounts", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/admin/accounts", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({
       accounts: await listAccounts(db),
       invitationExpiryHours: INVITATION_EXPIRY_HOURS,
@@ -727,60 +751,94 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     });
   }));
 
-  app.get("/api/admin/accounts/invitable", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/admin/accounts/:userId/staff-access", requireRole("developer"), asyncRoute(async (req, res) => {
+    const next = req.body?.access;
+    if (!["admin", "none"].includes(next)) return sendError(res, new Error("Choose Administrator access or no staff access."), 400);
+    const target = (await db.query(
+      `SELECT u.id, u.role, u.staff_access, u.account_status, u.cognito_sub,
+              EXISTS (SELECT 1 FROM office_employees o WHERE o.id=u.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active
+       FROM users u WHERE u.id=$1`, [req.params.userId])).rows[0];
+    if (!target) return sendError(res, new Error("Account not found."), 404);
+    if (target.role !== "office_employee" || target.id === req.user.id) return sendError(res, new Error("Only existing office employee accounts can receive additional Administrator access."), 409);
+    if (next === "admin" && (!target.office_active || target.account_status !== "active" || (config.authMode === "cognito" && !target.cognito_sub))) {
+      return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
+    }
+    // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
+    await db.query(
+      `WITH changed AS (
+         UPDATE users SET staff_access=$2, updated_at=now() WHERE id=$1 AND role='office_employee' AND staff_access=$3 RETURNING id
+       ) INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
+         SELECT $4, $5, $6, 'Staff access changed', id, $7::jsonb, $8::jsonb FROM changed`,
+      [target.id, next, target.staff_access, randomUUID(), req.user.id, req.user.email,
+        JSON.stringify({ staffAccess: target.staff_access }), JSON.stringify({ staffAccess: next })]
+    );
+    res.json({ account: await getAccount(db, target.id) });
+  }));
+
+  app.get("/api/admin/accounts/invitable", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ personnel: await listInvitablePersonnel(db) });
   }));
 
-  app.get("/api/admin/accounts/mailbox", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/admin/accounts/mailbox", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ messages: await listAccountMailbox(db), developmentMailbox: canExposeLinks() });
   }));
 
-  app.post("/api/admin/invitations", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/invitations", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await inviteAccount(db, req.body || {}, req.user, { baseUrl: publicBaseUrl(req) });
     res.status(result.resent ? 200 : 201).json(result);
   }));
 
-  app.post("/api/admin/invitations/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/invitations/bulk", requireRole("developer"), asyncRoute(async (req, res) => {
     const items = Array.isArray(req.body?.invitations) ? req.body.invitations : [];
     if (!items.length) return sendError(res, new Error("Select at least one person to invite."), 400);
     if (items.length > 200) return sendError(res, new Error("Invite at most 200 people at a time."), 400);
     res.status(201).json(await bulkInvite(db, items, req.user, { baseUrl: publicBaseUrl(req) }));
   }));
 
-  app.post("/api/admin/accounts/:userId/resend-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/resend-invitation", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     res.json(await resendInvitation(db, req.params.userId, req.user, { baseUrl: publicBaseUrl(req) }));
   }));
 
-  app.post("/api/admin/accounts/:userId/revoke-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/revoke-invitation", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     res.json(await revokeInvitation(db, req.params.userId, req.user));
   }));
 
-  app.post("/api/admin/accounts/:userId/reset-password", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/reset-password", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     const result = await issuePasswordReset(db, { userId: req.params.userId }, req.user, { baseUrl: publicBaseUrl(req), byAdministrator: true });
     res.json(result);
   }));
 
-  app.post("/api/admin/accounts/:userId/suspend", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/suspend", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 409);
     res.json({ account: await suspendAccount(db, req.params.userId, req.user, req.body?.reason) });
   }));
 
-  app.post("/api/admin/accounts/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/accounts/:userId/reactivate", requireRole("developer"), asyncRoute(async (req, res) => {
+    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
     res.json({ account: await reactivateAccount(db, req.params.userId, req.user) });
   }));
 
-  app.get("/api/admin/accounts/:userId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/admin/accounts/:userId", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ account: await getAccount(db, req.params.userId) });
   }));
 
-  app.get("/api/admin/account-email-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/admin/account-email-templates", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ templates: await listEmailTemplates(db) });
   }));
 
-  app.put("/api/admin/account-email-templates/:templateKey", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.put("/api/admin/account-email-templates/:templateKey", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ template: await updateEmailTemplate(db, req.params.templateKey, req.body || {}, req.user) });
   }));
 
-  app.post("/api/admin/account-email-templates/:templateKey/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/admin/account-email-templates/:templateKey/preview", requireRole("developer"), asyncRoute(async (req, res) => {
     const templates = await listEmailTemplates(db);
     const saved = templates.find((template) => template.templateKey === req.params.templateKey);
     if (!saved) return sendError(res, new Error("Email template not found."), 404);
@@ -840,6 +898,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.patch("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const privileged = await db.query(
+      "SELECT 1 FROM users u JOIN office_employees o ON o.id=u.office_employee_id WHERE (o.id=$1 OR o.employee_id=$1) AND (u.staff_access<>'none' OR u.role='admin')",
+      [req.params.employeeId]
+    );
+    if (privileged.rows.length) return sendError(res, new Error("Revoke staff access in Account Management before modifying or removing a privileged employee record."), 403);
     const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
     if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
     const previous = mapOfficeEmployee(existing.rows[0]);
@@ -861,6 +924,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.delete("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const privileged = await db.query(
+      "SELECT 1 FROM users u JOIN office_employees o ON o.id=u.office_employee_id WHERE (o.id=$1 OR o.employee_id=$1) AND (u.staff_access<>'none' OR u.role='admin')",
+      [req.params.employeeId]
+    );
+    if (privileged.rows.length) return sendError(res, new Error("Revoke staff access in Account Management before modifying or removing a privileged employee record."), 403);
     const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
     if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
     const assignmentCount = await db.query(
@@ -888,6 +956,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
        FROM training_assignments ta
        JOIN office_employees oe ON oe.id=ta.office_employee_id
        JOIN tests t ON t.id=ta.test_id
+       WHERE ta.status <> 'Canceled'
        ORDER BY ta.created_at DESC`
     );
     const completed = assignments.rows.filter((item) => item.status === "Completed").length;
@@ -933,6 +1002,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       const testId = String(req.body?.testId || req.body?.courseId || "").trim();
       const dueDate = String(req.body?.dueDate || "").trim();
       if (!testId || !dueDate) throw Object.assign(new Error("Office employee, course, and deadline are required."), { status: 400 });
+      await assertStaffAssignable(db, req.user, testId, "Office Employees");
       const employee = await db.query("SELECT id, employment_status, deleted_at FROM office_employees WHERE id=$1 OR employee_id=$1", [officeEmployeeId]);
       if (!employee.rows[0] || employee.rows[0].employment_status !== "Active" || employee.rows[0].deleted_at) throw Object.assign(new Error("Choose an active office employee."), { status: 400 });
       const test = await db.query("SELECT id, audience FROM tests WHERE id=$1", [testId]);
@@ -958,6 +1028,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     const testId = String(req.body?.testId || req.body?.courseId || "").trim();
     const dueDate = String(req.body?.dueDate || "").trim();
     if (!driverId || !testId || !dueDate) throw Object.assign(new Error("Driver, course, and deadline are required."), { status: 400 });
+    await assertStaffAssignable(db, req.user, testId, "Drivers");
     const duplicate = await db.query(
       "SELECT id FROM training_assignments WHERE driver_id=$1 AND test_id=$2 AND status='Open'",
       [driverId, testId]
@@ -978,6 +1049,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.patch("/api/training-assignments/:assignmentId", requireRole("admin"), asyncRoute(async (req, res) => {
     const existing = await db.query("SELECT * FROM training_assignments WHERE id=$1", [req.params.assignmentId]);
     if (!existing.rows[0]) throw Object.assign(new Error("Training assignment not found."), { status: 404 });
+    if (existing.rows[0].status === "Canceled") return sendError(res, new Error("Canceled training cannot be rescheduled."), 409);
     const dueDate = String(req.body?.dueDate || existing.rows[0].due_date).trim();
     if (!dueDate) throw Object.assign(new Error("Choose a training deadline."), { status: 400 });
     const previous = existing.rows[0];
@@ -997,6 +1069,30 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     await recordAudit(db, req.user, "Training assignment due date changed", req.params.assignmentId,
       { dueDate: previous.due_date }, { dueDate });
     res.json({ assignment: result.rows[0] });
+  }));
+
+  // Cancel only an unstarted assignment. Keep the record and audit trail; never delete scores,
+  // progress, certificates, or sent email history.
+  app.post("/api/training-assignments/:assignmentId/cancel", requireRole("admin"), asyncRoute(async (req, res) => {
+    const id = req.params.assignmentId;
+    const result = await db.query(
+      `WITH canceled AS (
+         UPDATE training_assignments ta SET status='Canceled', updated_at=now()
+         WHERE ta.id=$1 AND ta.status='Open' AND ta.started_at IS NULL AND ta.progress_percent=0 AND ta.attempt_count=0
+           AND NOT EXISTS (SELECT 1 FROM test_attempts a WHERE a.assignment_id=ta.id)
+           AND NOT EXISTS (SELECT 1 FROM course_progress p WHERE p.assignment_id=ta.id AND p.percent>0)
+         RETURNING ta.id
+       ), reminders AS (
+         UPDATE notification_reminders SET status='Canceled', updated_at=now()
+         WHERE assignment_id IN (SELECT id FROM canceled) AND status='Pending' RETURNING id
+       )
+       INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
+       SELECT $2, $3, $4, 'Training assignment canceled', id, '{"status":"Open"}'::jsonb, '{"status":"Canceled"}'::jsonb
+       FROM canceled RETURNING affected_record`,
+      [id, randomUUID(), req.user.id, req.user.email]
+    );
+    if (!result.rows.length) return sendError(res, new Error("Only an open, unstarted assignment can be canceled. Existing training history must be retained."), 409);
+    res.status(204).end();
   }));
 
   app.post("/api/training-assignments/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -1022,6 +1118,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       }
       for (const testId of testIds) {
         try {
+          await assertStaffAssignable(db, req.user, testId, "Drivers");
           const testResult = await db.query("SELECT id, title FROM tests WHERE id=$1", [testId]);
           if (!testResult.rows[0]) throw new Error("Training course not found");
           const duplicate = await db.query(
@@ -1087,6 +1184,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       }
       for (const testId of testIds) {
         try {
+          await assertStaffAssignable(db, req.user, testId, "Office Employees");
           const testResult = await db.query("SELECT id, title, audience FROM tests WHERE id=$1", [testId]);
           if (!testResult.rows[0]) throw new Error("Training course not found");
           if (!["Office Employees", "Both"].includes(testResult.rows[0].audience || "Both")) throw new Error("Course is not assigned to office employees");
@@ -1118,12 +1216,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } });
   }));
 
-  app.get("/api/notification-settings", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/notification-settings", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await db.query("SELECT * FROM notification_settings ORDER BY notification_type");
     res.json({ settings: result.rows });
   }));
 
-  app.put("/api/notification-settings/:notificationType", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.put("/api/notification-settings/:notificationType", requireRole("developer"), asyncRoute(async (req, res) => {
     const previous = await db.query("SELECT * FROM notification_settings WHERE notification_type=$1", [req.params.notificationType]);
     if (!previous.rows[0]) throw Object.assign(new Error("Notification type not found."), { status: 404 });
     const enabled = Boolean(req.body?.enabled);
@@ -1142,12 +1240,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ setting: result.rows[0] });
   }));
 
-  app.get("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/notification-templates", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await db.query("SELECT * FROM notification_templates ORDER BY notification_type, name");
     res.json({ templates: result.rows });
   }));
 
-  app.post("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/notification-templates", requireRole("developer"), asyncRoute(async (req, res) => {
     const notificationType = String(req.body?.notificationType || "").trim();
     const name = String(req.body?.name || "").trim();
     const subject = String(req.body?.subject || "").trim();
@@ -1167,7 +1265,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.status(201).json({ template: result.rows[0] });
   }));
 
-  app.patch("/api/notification-templates/:templateId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/notification-templates/:templateId", requireRole("developer"), asyncRoute(async (req, res) => {
     const previous = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
     if (!previous.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
     const notificationType = String(req.body?.notificationType || previous.rows[0].notification_type).trim();
@@ -1188,7 +1286,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ template: result.rows[0] });
   }));
 
-  app.post("/api/notification-templates/:templateId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/notification-templates/:templateId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
     if (!result.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
     const template = result.rows[0];
@@ -1204,7 +1302,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.json({ preview: interpolateNotificationTemplate(template.subject, template.body, values), placeholders: Object.keys(values) });
   }));
 
-  app.post("/api/notifications/test", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/notifications/test", requireRole("developer"), asyncRoute(async (req, res) => {
     const recipient = String(req.body?.recipient || "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) throw Object.assign(new Error("Enter a valid test recipient email."), { status: 400 });
     const templateId = String(req.body?.templateId || "").trim();
@@ -1234,7 +1332,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     } });
   }));
 
-  app.get("/api/notifications/outbox", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/notifications/outbox", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await db.query("SELECT * FROM notification_outbox ORDER BY created_at DESC LIMIT 250");
     res.json({
       notifications: result.rows.map(row => ({ ...row, retryable: emailDeliveryConfigured() && canRetryTraining(row) })),
@@ -1244,7 +1342,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     });
   }));
 
-  app.post("/api/notifications/:notificationId/retry", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/notifications/:notificationId/retry", requireRole("developer"), asyncRoute(async (req, res) => {
     const notification = await retryTrainingEmail(db, req.params.notificationId);
     await recordAudit(db, req.user, "Notification retry", req.params.notificationId, null,
       { deliveryStatus: notification.delivery_status, attempts: notification.attempts });
@@ -1254,7 +1352,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   // POST /api/audit-log - Record audit events (login, logout, inactivity)
   app.post("/api/audit-log", validateOrigin, asyncRoute(async (req, res) => {
     const user = await authenticatedUser(db, req);
-    const { eventType, userId, userRole, metadata } = req.body || {};
+    const { eventType } = req.body || {};
     
     // Map event types to audit action names
     const actionMap = {
@@ -1263,8 +1361,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       inactivity_logout: 'inactivity_timeout'
     };
     
-    const action = actionMap[eventType] || eventType;
-    const auditUserId = userId || (user?.id);
+    const action = Object.hasOwn(actionMap, eventType) ? actionMap[eventType] : null;
+    const auditUserId = user?.id;
     
     if (!auditUserId || !action) {
       return sendError(res, new Error("Invalid audit log request"), 400);
@@ -1293,7 +1391,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     }
   }));
 
-  app.get("/api/audit-events", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/audit-events", requireRole("developer"), asyncRoute(async (req, res) => {
     const action = String(req.query.action || "").trim();
     const search = String(req.query.search || "").trim();
     const driverId = String(req.query.driverId || "").trim();
@@ -1326,17 +1424,28 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   // Courses: each owns a dedicated question bank and an assessment generated only from that bank.
-  app.get("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/courses", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ courses: await listCourses(db, { includeArchived: req.query.includeArchived === "true" }) });
   }));
 
+  app.get("/api/assignable-tests", requireRole("admin"), asyncRoute(async (req, res) => {
+    const result = await db.query(
+      `SELECT t.id, t.title, t.audience, t.published FROM tests t LEFT JOIN courses c ON c.id=t.course_id
+       WHERE t.published=TRUE AND c.archived_at IS NULL ORDER BY t.title`
+    );
+    const tests = result.rows.map(({ id, title, audience, published }) => ({ id, title, audience: audience || "Both", published }));
+    res.json({ tests });
+  }));
+
   app.get("/api/admin/dashboard", requireRole("admin"), asyncRoute(async (req, res) => {
-    res.json({ stats: await dashboardStatistics(db) });
+    const stats = await dashboardStatistics(db);
+    if (!roleAllowed(req.user, "developer")) stats.recentActivity = [];
+    res.json({ stats });
   }));
 
   // One-time, idempotent import of browser-local prototype records (courses, questions, content metadata,
   // personnel, assignments, completions). Binary files follow through the content upload endpoint.
-  app.post("/api/courses/import", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/import", requireRole("developer"), asyncRoute(async (req, res) => {
     const summary = await importPrototypeWorkspace(db, req.body || {}, req.user.id);
     await recordAudit(db, req.user, "Prototype workspace imported", "courses", null, {
       courses: summary.courses, questions: summary.questions, content: { imported: summary.content.imported, existing: summary.content.existing },
@@ -1345,13 +1454,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.status(201).json({ summary });
   }));
 
-  app.post("/api/courses/:courseId/content", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/:courseId/content", requireRole("developer"), asyncRoute(async (req, res) => {
     const contentId = await addCourseContent(db, req.params.courseId, req.body || {});
     await recordAudit(db, req.user, "Course content added", req.params.courseId, null, { contentId, title: req.body?.title, fileName: req.body?.fileName });
     res.status(201).json({ contentId, course: await getCourse(db, req.params.courseId) });
   }));
 
-  app.put("/api/courses/:courseId/content/:contentId/file", requireRole("admin"), express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "300mb" }), asyncRoute(async (req, res) => {
+  app.put("/api/courses/:courseId/content/:contentId/file", requireRole("developer"), express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "300mb" }), asyncRoute(async (req, res) => {
     if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
     const fileName = decodeURIComponent(String(req.get("x-file-name") || ""));
     const course = await storeCourseContentFile(db, objectStore, req.params.courseId, req.params.contentId, {
@@ -1364,7 +1473,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   app.get("/api/courses/:courseId/content/:contentId/file", asyncRoute(async (req, res) => {
     if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
     const course = await getCourse(db, req.params.courseId);
-    if (req.user.role !== "admin") {
+    if (!roleAllowed(req.user, "developer")) {
       // Participants may only open content for courses that have been assigned to them.
       if (course.archived || !(await participantHasCourseAccess(db, req.user, course.id))) {
         return sendError(res, new Error("This training content is not available."), 403);
@@ -1392,68 +1501,68 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     res.send(file.body);
   }));
 
-  app.delete("/api/courses/:courseId/content/:contentId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.delete("/api/courses/:courseId/content/:contentId", requireRole("developer"), asyncRoute(async (req, res) => {
     const course = await removeCourseContent(db, objectStore || { delete: async () => {} }, req.params.courseId, req.params.contentId);
     await recordAudit(db, req.user, "Course content removed", req.params.courseId, null, { contentId: req.params.contentId });
     res.json({ course });
   }));
 
-  app.post("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await createCourse(db, req.body || {}, req.user.id);
     await recordAudit(db, req.user, "Course created", result.course.id, null, { title: result.course.title, questionBankId: result.course.questionBankId, assessment: result.course.assessment });
     res.status(201).json(result);
   }));
 
-  app.get("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/courses/:courseId", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ course: await getCourse(db, req.params.courseId) });
   }));
 
-  app.patch("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/courses/:courseId", requireRole("developer"), asyncRoute(async (req, res) => {
     const previous = await getCourse(db, req.params.courseId);
     const result = await updateCourse(db, req.params.courseId, req.body || {}, req.user.id);
     await recordAudit(db, req.user, "Course modified", req.params.courseId, { title: previous.title, assessment: previous.assessment }, { title: result.course.title, assessment: result.course.assessment });
     res.json(result);
   }));
 
-  app.post("/api/courses/:courseId/publish", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/:courseId/publish", requireRole("developer"), asyncRoute(async (req, res) => {
     const course = await publishCourse(db, req.params.courseId, req.user.id);
     await recordAudit(db, req.user, "Course assessment published", course.id, null, { title: course.title, activeQuestions: course.activeQuestionCount });
     res.json({ course });
   }));
 
-  app.post("/api/courses/:courseId/unpublish", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/:courseId/unpublish", requireRole("developer"), asyncRoute(async (req, res) => {
     const course = await unpublishCourse(db, req.params.courseId);
     await recordAudit(db, req.user, "Course assessment unpublished", course.id, null, { title: course.title });
     res.json({ course });
   }));
 
-  app.post("/api/courses/:courseId/archive", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/:courseId/archive", requireRole("developer"), asyncRoute(async (req, res) => {
     const archived = req.body?.archived !== false;
     const course = await archiveCourse(db, req.params.courseId, archived);
     await recordAudit(db, req.user, archived ? "Course archived" : "Course restored", course.id, null, { title: course.title });
     res.json({ course });
   }));
 
-  app.post("/api/courses/:courseId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/courses/:courseId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
     const test = await previewCourseAssessment(db, req.params.courseId);
     res.json({ test, questions: await testPreview(db, test) });
   }));
 
-  app.patch("/api/question-banks/:bankId/order", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/question-banks/:bankId/order", requireRole("developer"), asyncRoute(async (req, res) => {
     const questions = await reorderQuestions(db, req.params.bankId, req.body?.questionIds);
     await recordAudit(db, req.user, "Question order modified", req.params.bankId, null, { questionIds: req.body?.questionIds });
     res.json({ questions });
   }));
 
-  app.get("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/question-banks", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ banks: await listBanks(db) });
   }));
 
-  app.post("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/question-banks", requireRole("developer"), asyncRoute(async (req, res) => {
     res.status(201).json({ bank: await createBank(db, req.body || {}, req.user.id) });
   }));
 
-  app.get("/api/questions", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/questions", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({
       questions: await listQuestions(db, {
         bankId: req.query.bankId,
@@ -1466,68 +1575,68 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     });
   }));
 
-  app.post("/api/question-banks/:bankId/questions", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/question-banks/:bankId/questions", requireRole("developer"), asyncRoute(async (req, res) => {
     res.status(201).json({ question: await createQuestion(db, req.params.bankId, req.body || {}) });
   }));
 
-  app.post("/api/question-banks/:bankId/import", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/question-banks/:bankId/import", requireRole("developer"), asyncRoute(async (req, res) => {
     const count = await importQuestionsCsv(db, req.params.bankId, req.body?.csv);
     res.status(201).json({ imported: count });
   }));
 
-  app.patch("/api/questions/:questionId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/questions/:questionId", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ question: await updateQuestion(db, req.params.questionId, req.body || {}) });
   }));
 
-  app.post("/api/questions/:questionId/duplicate", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/questions/:questionId/duplicate", requireRole("developer"), asyncRoute(async (req, res) => {
     res.status(201).json({ question: await duplicateQuestion(db, req.params.questionId) });
   }));
 
-  app.post("/api/questions/:questionId/archive", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/questions/:questionId/archive", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ question: await archiveQuestion(db, req.params.questionId, req.body?.archived !== false) });
   }));
 
-  app.delete("/api/questions/:questionId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.delete("/api/questions/:questionId", requireRole("developer"), asyncRoute(async (req, res) => {
     await deleteQuestion(db, req.params.questionId);
     res.status(204).end();
   }));
 
-  app.get("/api/tests", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/tests", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ tests: await listTests(db) });
   }));
 
-  app.post("/api/tests", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/tests", requireRole("developer"), asyncRoute(async (req, res) => {
     res.status(201).json({ test: await saveTest(db, req.body || {}, req.user.id) });
   }));
 
-  app.patch("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.patch("/api/tests/:testId", requireRole("developer"), asyncRoute(async (req, res) => {
     const current = await getTest(db, req.params.testId);
     if (current.courseId) return sendError(res, new Error("This assessment is managed from its course. Edit the course's Assessment Settings instead."), 409);
     res.json({ test: await saveTest(db, req.body || {}, req.user.id, req.params.testId) });
   }));
 
-  app.post("/api/tests/:testId/duplicate", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/tests/:testId/duplicate", requireRole("developer"), asyncRoute(async (req, res) => {
     res.status(201).json({ test: await duplicateTest(db, req.params.testId, req.user.id) });
   }));
 
-  app.delete("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.delete("/api/tests/:testId", requireRole("developer"), asyncRoute(async (req, res) => {
     const current = await getTest(db, req.params.testId);
     if (current.courseId) return sendError(res, new Error("Course assessments cannot be deleted; archive the course instead to preserve training records."), 409);
     await deleteTest(db, req.params.testId);
     res.status(204).end();
   }));
 
-  app.post("/api/tests/:testId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/tests/:testId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
     const test = await getTest(db, req.params.testId);
     res.json({ test, questions: await testPreview(db, test) });
   }));
 
-  app.post("/api/tests/:testId/publish", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.post("/api/tests/:testId/publish", requireRole("developer"), asyncRoute(async (req, res) => {
     await publishTest(db, req.params.testId);
     res.json({ test: await getTest(db, req.params.testId) });
   }));
 
-  app.get("/api/tests/:testId/attempts", requireRole("admin"), asyncRoute(async (req, res) => {
+  app.get("/api/tests/:testId/attempts", requireRole("developer"), asyncRoute(async (req, res) => {
     res.json({ attempts: await listTestAttempts(db, req.params.testId) });
   }));
 
