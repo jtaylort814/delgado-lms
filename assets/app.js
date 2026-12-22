@@ -1349,8 +1349,8 @@ function renderNotificationOutbox(notifications) {
   const target = document.querySelector("#notification-outbox");
   if (!target) return;
   target.innerHTML = notifications.length
-    ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Attempts</th><th>Action</th></tr></thead><tbody>${notifications.map((item) => `<tr><td>${escapeHtml(new Date(item.created_at).toLocaleString())}</td><td>${escapeHtml(item.notification_type)}</td><td>${escapeHtml(item.recipient)}</td><td>${escapeHtml(item.subject)}</td><td>${escapeHtml(item.delivery_status)}</td><td>${item.attempts}</td><td>${item.delivery_status === "Failed" ? `<button class="btn secondary small" data-retry-notification="${escapeHtml(item.id)}">Retry</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
-    : '<div class="card empty">No simulated notifications have been queued.</div>';
+    ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Recipient</th><th>Subject</th><th>Status</th><th>Attempts</th><th>Action</th></tr></thead><tbody>${notifications.map((item) => `<tr><td>${escapeHtml(new Date(item.created_at).toLocaleString())}</td><td>${escapeHtml(item.notification_type)}</td><td>${escapeHtml(item.recipient)}</td><td>${escapeHtml(item.subject)}</td><td>${escapeHtml(item.delivery_status === "Sent" ? "Sent (SES accepted)" : item.delivery_status)}${item.last_error ? `<div class="meta">${escapeHtml(item.last_error)}</div>` : ""}</td><td>${item.attempts}</td><td>${item.retryable === true ? `<button class="btn secondary small" data-retry-notification="${escapeHtml(item.id)}">Retry</button>` : "—"}</td></tr>`).join("")}</tbody></table></div>`
+    : '<div class="card empty">No notifications have been recorded.</div>';
 }
 
 function renderNotificationTemplates(templates) {
@@ -1400,7 +1400,7 @@ function notificationTemplateForm(template = null) {
       <div class="field full"><label for="notification-template-subject">Email subject</label><input id="notification-template-subject" name="subject" value="${escapeHtml(template?.subject || "")}" required></div>
       <div class="field full"><label for="notification-template-body">Message body</label><textarea id="notification-template-body" name="body" rows="7" required>${escapeHtml(template?.body || "")}</textarea></div>
       <div class="field full"><label>Dynamic placeholders</label><div class="meta">{{driverName}} · {{courseName}} · {{assignmentDate}} · {{dueDate}} · {{companyName}} · {{lmsLoginLink}}</div></div>
-      <div class="field full"><label for="notification-template-reminders">Reminder schedule (one per line)</label><textarea id="notification-template-reminders" name="reminders" rows="4" placeholder="3 days&#10;24 hours&#10;1 days recurring">${escapeHtml(reminderText(template?.reminders))}</textarea><small class="muted">Use “amount unit” or “amount unit recurring”, for example “3 days” or “24 hours”.</small></div>
+      <div class="field full"><label for="notification-template-reminders">Reminder schedule (one per line)</label><textarea id="notification-template-reminders" name="reminders" rows="4" placeholder="3 days&#10;24 hours&#10;1 days recurring">${escapeHtml(reminderText(template?.reminders))}</textarea><small class="muted">Use “amount unit”, for example “3 days” or “24 hours”. Upcoming reminders are before the deadline; overdue reminders are after it. Add “recurring” to overdue reminders to repeat up to six times.</small></div>
       <div class="actions field full"><button class="btn" type="submit">${template ? "Save template" : "Create template"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
 }
@@ -1424,8 +1424,8 @@ function interpolateBrowserTemplate(template) {
 }
 
 async function renderNotifications() {
-  main.innerHTML = `<div class="page-head"><div><h1>Email notification settings</h1><p class="lead">Create templates, configure due-date reminders, and review the simulated delivery outbox.</p></div><div class="actions"><button class="btn" data-notification-action="create-template">Create template</button></div></div>
-    <div class="notice warning section">Actual email delivery is disabled. Amazon SES delivery must be enabled with secured credentials and AWS infrastructure.</div>
+  main.innerHTML = `<div class="page-head"><div><h1>Email notification settings</h1><p class="lead">Create templates, configure due-date reminders, and review email sending history.</p></div><div class="actions"><button class="btn" data-notification-action="create-template">Create template</button></div></div>
+    <div id="notification-delivery-status" class="notice warning section">Actual email delivery is disabled. Amazon SES delivery must be enabled with secured credentials and AWS infrastructure.</div>
     <section class="section"><h2>Email templates</h2><div id="notification-template-list">Loading…</div></section>
     <section class="section"><h2>Delivery history</h2><div id="notification-outbox">Loading…</div></section>
     <section class="section"><h2>Test email</h2><form id="notification-test-form" class="form-grid"><div class="field"><label for="notification-test-email">Recipient email</label><input id="notification-test-email" name="recipient" type="email" required></div><div class="field"><label for="notification-test-template">Template</label><select id="notification-test-template" name="templateId"><option value="">Default test template</option></select></div><div class="actions field full"><button class="btn" type="submit">Send test email</button></div></form></section>`;
@@ -1438,6 +1438,13 @@ async function renderNotifications() {
       apiRequest("/api/notification-templates"),
       apiRequest("/api/notifications/outbox")
     ]);
+    const deliveryStatus = document.querySelector("#notification-delivery-status");
+    if (deliveryStatus && outboxResponse.emailDeliveryEnabled) {
+      deliveryStatus.classList.remove("warning");
+      deliveryStatus.textContent = "Live Amazon SES sending is configured." +
+        (outboxResponse.emailTestRestricted ? " Sandbox testing: only the configured test recipient is permitted." : "") +
+        (outboxResponse.reminderDeliveryEnabled ? " Scheduled reminders enabled." : " Scheduled reminder worker is disabled.");
+    }
     renderNotificationTemplates(templateResponse.templates);
     renderNotificationOutbox(outboxResponse.notifications);
   } catch (error) {
@@ -2767,7 +2774,12 @@ document.addEventListener("click", (event) => {
   }
   if (target?.hasAttribute("data-retry-notification")) {
     apiRequest(`/api/notifications/${target.dataset.retryNotification}/retry`, { method: "POST" })
-      .then(() => { notify("Notification retry queued."); renderNotifications(); })
+      .then(({ notification }) => {
+        notify(notification.delivery_status === "Sent" ? "Email accepted by Amazon SES." :
+          notification.delivery_status === "Failed" ? "Email failed: " + (notification.last_error || "See delivery history.") :
+          "Notification status: " + notification.delivery_status);
+        renderNotifications();
+      })
       .catch((error) => notify(error.message));
   }
   if (target?.hasAttribute("data-preview")) previewCourse(target.dataset.preview);
@@ -3043,7 +3055,12 @@ document.addEventListener("submit", (event) => {
     const templateId = data.get("templateId");
     if (backendMode) {
       apiRequest("/api/notifications/test", { method: "POST", body: { recipient, templateId } })
-        .then(() => { notify("Test email queued in the simulated outbox."); renderNotifications(); })
+        .then(({ notification }) => {
+          notify(notification.deliveryStatus === "Sent" ? "Test email accepted by Amazon SES. Check your inbox." :
+            notification.deliveryStatus === "Failed" ? "Test email failed: " + (notification.lastError || "See delivery history.") :
+            "Test email queued in the simulated outbox.");
+          renderNotifications();
+        })
         .catch((error) => notify(error.message));
     } else {
       const template = state.notificationTemplates.find((item) => item.id === templateId);
