@@ -2887,9 +2887,9 @@ document.addEventListener("click", (event) => {
   }
   if (target?.hasAttribute("data-delete-office") && backendMode) {
     const employee = backendOfficeEmployees.find((item) => item.id === target.dataset.deleteOffice);
-    if (employee && window.confirm(`Delete ${employee.firstName} ${employee.lastName}? Training history will be preserved and the employee will be deactivated if required.`)) {
+    if (employee && window.confirm(`Remove ${employee.firstName} ${employee.lastName} from the directory? Linked accounts will be suspended and their history retained.`)) {
       apiRequest(`/api/office-employees/${encodeURIComponent(employee.id)}`, { method: "DELETE" })
-        .then(() => notify("Office employee deleted."))
+        .then((result) => notify(result?.archived ? result.message : "Office employee deleted."))
         .catch((error) => notify(error.message))
         .finally(() => { renderBackendOfficeEmployees(); notifyPersonnelChanged(); });
     }
