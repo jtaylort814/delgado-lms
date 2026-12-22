@@ -11,8 +11,48 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { config } from "./config.js";
 import { hashPassword } from "./database.js";
 import { ClientError, NotFoundError } from "./errors.js";
-import { renderTemplate, sendAccountEmail } from "./mailer.js";
+import { emailDeliveryConfigured, renderTemplate, sendAccountEmail } from "./mailer.js";
 import { validatePassword } from "./account-management.js";
+import { productionCognitoProvider, requireCognitoProvisioning, requireTestRecipient } from "./cognito-accounts.js";
+
+// Use a real transaction/row lock in production; the embedded test database exposes transaction().
+async function withAccountLock(db, userId, operation) {
+  const run = async client => {
+    await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [userId]);
+    return operation(client);
+  };
+  if (typeof db.transaction === "function") return db.transaction(run);
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await run(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally { client.release(); }
+}
+
+function checkCognitoInvite(email, role) {
+  if (config.authMode !== "cognito") return;
+  requireCognitoProvisioning();
+  if (!["driver", "office_employee"].includes(role))
+    throw new ClientError("Invite a driver or office employee. Grant Administrator access separately after activation.", 409);
+  if (!emailDeliveryConfigured()) throw new ClientError("Enable live email delivery before inviting personnel.", 503);
+  requireTestRecipient(email);
+}
+
+function requireActivePersonnel(personnel, email) {
+  if (!personnel || (personnel.status || personnel.employment_status) !== "Active" || personnel.deleted_at)
+    throw new ClientError("An active personnel record is required.", 409);
+  if (personnel.email && normalizeEmail(personnel.email) !== normalizeEmail(email))
+    throw new ClientError("The account email must match the personnel record. Update the personnel email first.", 409);
+}
+
+function providerIdentity(user) {
+  return { sub: user.cognito_sub, username: user.cognito_username, email: user.email };
+}
 
 export const ROLE_LABELS = { admin: "Administrator", driver: "Driver", office_employee: "Office Employee" };
 export const INVITATION_EXPIRY_HOURS = Math.max(1, Number(process.env.INVITATION_EXPIRY_HOURS || 24));
@@ -238,7 +278,9 @@ export async function inviteAccount(db, input, actor, { baseUrl }) {
   const role = String(input.role || "").trim();
   if (!ROLE_LABELS[role]) throw new ClientError("Choose a valid account role.");
   const email = requireEmail(input.email);
+  checkCognitoInvite(email, role);
   const personnel = await resolvePersonnel(db, { role, driverId: input.driverId, officeEmployeeId: input.officeEmployeeId, personnel: input.personnel || {} }, actor);
+  if (config.authMode === "cognito") requireActivePersonnel(personnel?.record, email);
   const displayName = String(input.displayName || "").trim() || displayNameFor(null, personnel?.record) || email.split("@")[0];
   const driverId = personnel?.kind === "driver" ? personnel.record.id : null;
   const officeEmployeeId = personnel?.kind === "office_employee" ? personnel.record.id : null;
@@ -283,6 +325,10 @@ export async function bulkInvite(db, items, actor, options) {
     const label = item.email || item.driverId || item.officeEmployeeId || "unknown";
     try {
       const outcome = await inviteAccount(db, item, actor, options);
+      if (outcome.email.deliveryStatus === "Failed") {
+        result.failed.push({ recipient: label, reason: outcome.email.lastError || "Email delivery failed. Resend the invitation after correcting the issue." });
+        continue;
+      }
       result.successful.push({ email: outcome.account.email, role: outcome.account.role, resent: outcome.resent, activationUrl: outcome.activationUrl });
     } catch (error) {
       if (error.status === 409) result.skipped.push({ recipient: label, reason: error.message });
@@ -293,18 +339,22 @@ export async function bulkInvite(db, items, actor, options) {
   return result;
 }
 
-export async function resendInvitation(db, userId, actor, { baseUrl }) {
+export async function resendInvitation(db, userId, actor, { baseUrl, locked = false }) {
+  if (config.authMode === "cognito" && !locked) return withAccountLock(db, userId, client => resendInvitation(client, userId, actor, { baseUrl, locked: true }));
   const user = await getUser(db, userId);
   if (isBlockedStatus(user.account_status)) throw new ClientError("Reactivate the account before resending an invitation.", 409);
   if (user.account_status !== "invited") throw new ClientError("This account has already been activated.", 409);
-  await db.query("UPDATE users SET invited_at=now(), invited_by=$2, updated_at=now() WHERE id=$1", [userId, actor?.id || null]);
   const personnel = await personnelFor(db, user);
+  checkCognitoInvite(user.email, user.role);
+  if (config.authMode === "cognito") requireActivePersonnel(personnel, user.email);
+  await db.query("UPDATE users SET invited_at=now(), invited_by=$2, updated_at=now() WHERE id=$1", [userId, actor?.id || null]);
   const issued = await issueInvitation(db, user, actor, { baseUrl, displayName: displayNameFor(user, personnel) });
   await recordAccountAudit(db, actor, "Account invitation resent", userId, null, { email: user.email, expiresAt: issued.invitation.expiresAt, deliveryStatus: issued.email.deliveryStatus });
   return { account: await getAccount(db, userId), ...issued };
 }
 
-export async function revokeInvitation(db, userId, actor) {
+export async function revokeInvitation(db, userId, actor, locked = false) {
+  if (config.authMode === "cognito" && !locked) return withAccountLock(db, userId, client => revokeInvitation(client, userId, actor, true));
   const user = await getUser(db, userId);
   const result = await db.query(
     `UPDATE account_invitations SET revoked_at=now(), revoked_by=$2
@@ -319,8 +369,8 @@ export async function revokeInvitation(db, userId, actor) {
 async function findInvitation(db, token) {
   if (!token) return null;
   const result = await db.query(
-    `SELECT i.*, u.email, u.role, u.display_name, u.account_status
-     FROM account_invitations i JOIN users u ON u.id=i.user_id
+    `SELECT i.*, u.email, u.role, u.display_name, u.account_status, n.delivery_status AS invitation_delivery_status
+     FROM account_invitations i JOIN users u ON u.id=i.user_id LEFT JOIN notification_outbox n ON n.id=i.outbox_id
      WHERE i.token_hash=$1`,
     [hashToken(token)]
   );
@@ -334,6 +384,7 @@ function invitationProblem(invitation) {
   if (new Date(invitation.expires_at).getTime() <= Date.now()) return "This activation link has expired. Ask your administrator to resend the invitation.";
   if (isBlockedStatus(invitation.account_status)) return "This account is suspended. Contact your administrator.";
   if (invitation.account_status !== "invited") return "This account has already been activated. Sign in with your email address.";
+  if (config.authMode === "cognito" && invitation.invitation_delivery_status !== "Sent") return "This invitation was not sent successfully. Ask the LMS Developer to resend it.";
   return null;
 }
 
@@ -351,13 +402,47 @@ export async function inspectInvitation(db, token) {
   };
 }
 
-export async function acceptInvitation(db, token, password, confirmPassword) {
+export async function acceptInvitation(db, token, password, confirmPassword, { provider } = {}) {
   const invitation = await findInvitation(db, token);
   const problem = invitationProblem(invitation);
   if (problem) throw new ClientError(problem, invitation && !invitation.accepted_at && !invitation.revoked_at && new Date(invitation.expires_at).getTime() <= Date.now() ? 410 : 400);
   if (String(password) !== String(confirmPassword)) throw new ClientError("Passwords do not match.");
   const validation = validatePassword(String(password));
   if (!validation.valid) throw new ClientError(`Password does not meet requirements: ${validation.errors.join(", ")}`);
+  if (config.authMode === "cognito") {
+    checkCognitoInvite(invitation.email, invitation.role);
+    const identityProvider = provider || productionCognitoProvider();
+    const checkLocked = async client => {
+      const current = await findInvitation(client, token);
+      const issue = invitationProblem(current);
+      if (issue) throw new ClientError(issue);
+      const user = await getUser(client, current.user_id);
+      checkCognitoInvite(user.email, user.role);
+      if (current.user_id !== invitation.user_id || normalizeEmail(current.sent_to) !== normalizeEmail(user.email) || user.staff_access !== "none")
+        throw new ClientError("The invitation no longer matches this account.", 409);
+      requireActivePersonnel(await personnelFor(client, user), user.email);
+      return { current, user };
+    };
+    // First durably link the newly created subject. If the password update later fails, the same
+    // valid link can retry against this exact verified identity, never an arbitrary email match.
+    await withAccountLock(db, invitation.user_id, async client => {
+      const { user } = await checkLocked(client);
+      if (user.cognito_sub || user.cognito_username) {
+        if (!user.cognito_sub || !user.cognito_username) throw new ClientError("An existing identity needs manual review.", 409);
+        return;
+      }
+      const created = await identityProvider.create(user.email);
+      await client.query("UPDATE users SET cognito_sub=$2, cognito_username=$3, password_hash=NULL, updated_at=now() WHERE id=$1", [user.id, created.sub, created.username]);
+    });
+    return withAccountLock(db, invitation.user_id, async client => {
+      const { current, user } = await checkLocked(client);
+      await identityProvider.setPassword(providerIdentity(user), String(password));
+      const updated = await client.query(`UPDATE users SET password_hash=NULL, account_status='active', activated_at=now(), password_changed_at=now(), updated_at=now() WHERE id=$1 AND account_status='invited' RETURNING *`, [user.id]);
+      if (!updated.rows[0]) throw new ClientError("Account activation could not be completed.", 409);
+      await markInvitationAccepted(client, current, updated.rows[0]);
+      return updated.rows[0];
+    });
+  }
   const passwordHash = await hashPassword(String(password));
   const updated = await db.query(
     `UPDATE users SET password_hash=$2, account_status='active', activated_at=now(), password_changed_at=now(), updated_at=now()
@@ -365,17 +450,22 @@ export async function acceptInvitation(db, token, password, confirmPassword) {
     [invitation.user_id, passwordHash]
   );
   if (!updated.rows[0]) throw new ClientError("This account has already been activated. Sign in with your email address.");
+  const user = updated.rows[0];
+  await markInvitationAccepted(db, invitation, user);
+  return user;
+}
+
+async function markInvitationAccepted(db, invitation, user) {
   await db.query("UPDATE account_invitations SET accepted_at=now() WHERE id=$1", [invitation.id]);
   await db.query(
     `UPDATE account_invitations SET revoked_at=now() WHERE user_id=$1 AND id<>$2 AND accepted_at IS NULL AND revoked_at IS NULL`,
     [invitation.user_id, invitation.id]
   );
-  const user = updated.rows[0];
   await recordAccountAudit(db, { id: user.id, email: user.email }, "Account activated", user.id, { account_status: "invited" }, { account_status: "active" });
-  return user;
 }
 
-export async function suspendAccount(db, userId, actor, reason) {
+export async function suspendAccount(db, userId, actor, reason, locked = false) {
+  if (config.authMode === "cognito" && !locked) return withAccountLock(db, userId, client => suspendAccount(client, userId, actor, reason, true));
   if (actor?.id === userId) throw new ClientError("You cannot suspend your own account.", 409);
   const user = await getUser(db, userId);
   if (isBlockedStatus(user.account_status)) throw new ClientError("This account is already suspended.", 409);
@@ -384,15 +474,26 @@ export async function suspendAccount(db, userId, actor, reason) {
     `UPDATE users SET account_status='suspended', disabled_at=now(), disabled_reason=$2, disabled_by=$3, updated_at=now() WHERE id=$1`,
     [userId, note, actor?.id || null]
   );
+  if (config.authMode === "cognito") {
+    await db.query("UPDATE users SET cognito_auth_not_before=now() WHERE id=$1", [userId]);
+    await db.query("UPDATE account_invitations SET revoked_at=now() WHERE user_id=$1 AND accepted_at IS NULL AND revoked_at IS NULL", [userId]);
+  }
   await db.query("UPDATE user_sessions SET revoked_at=now(), revoked_reason='Account suspended' WHERE user_id=$1 AND revoked_at IS NULL", [userId]);
   await recordAccountAudit(db, actor, "Account suspended", userId, { account_status: user.account_status }, { account_status: "suspended", reason: note });
   return getAccount(db, userId);
 }
 
-export async function reactivateAccount(db, userId, actor) {
+export async function reactivateAccount(db, userId, actor, locked = false) {
+  if (config.authMode === "cognito" && !locked) return withAccountLock(db, userId, client => reactivateAccount(client, userId, actor, true));
   const user = await getUser(db, userId);
   if (!isBlockedStatus(user.account_status)) throw new ClientError("This account is not suspended.", 409);
-  const nextStatus = user.password_hash ? "active" : "invited";
+  const nextStatus = config.authMode === "cognito"
+    ? user.cognito_sub && (!user.cognito_username || user.activated_at) ? "active" : "invited"
+    : user.password_hash ? "active" : "invited";
+  if (config.authMode === "cognito") {
+    requireActivePersonnel(await personnelFor(db, user), user.email);
+    await db.query("UPDATE users SET cognito_auth_not_before=now() WHERE id=$1", [userId]);
+  }
   await db.query(
     `UPDATE users SET account_status=$2, disabled_at=NULL, disabled_reason=NULL, disabled_by=NULL, updated_at=now() WHERE id=$1`,
     [userId, nextStatus]
@@ -405,7 +506,25 @@ export async function reactivateAccount(db, userId, actor) {
  * Issues a single-use password reset link. For self-service requests the result never reveals whether
  * the email exists; administrators receive explicit errors.
  */
-export async function issuePasswordReset(db, { email, userId }, actor, { baseUrl, byAdministrator = false }) {
+export async function issuePasswordReset(db, { email, userId }, actor, { baseUrl, byAdministrator = false, provider } = {}) {
+  if (config.authMode === "cognito") {
+    // Native account recovery retains Cognito MFA and password-policy enforcement. Do not issue a
+    // parallel LMS password token, and never reset an arbitrary or manually linked identity.
+    if (!byAdministrator) return { found: false, provider: "cognito" };
+    requireCognitoProvisioning();
+    const identityProvider = provider || productionCognitoProvider();
+    return withAccountLock(db, userId, async client => {
+      const user = await getUser(client, userId);
+      if (user.staff_access === "developer" || user.role === "admin" || user.account_status !== "active" || !user.cognito_sub || !user.cognito_username || !user.activated_at)
+        throw new ClientError("Reset this account through the identity provider or activate the invitation first.", 409);
+      requireTestRecipient(user.email);
+      requireActivePersonnel(await personnelFor(client, user), user.email);
+      await identityProvider.resetPassword(providerIdentity(user));
+      await client.query("UPDATE users SET cognito_auth_not_before=now(), updated_at=now() WHERE id=$1", [userId]);
+      await recordAccountAudit(client, actor, "Cognito password reset requested", userId);
+      return { found: true, provider: "cognito", account: await getAccount(client, userId) };
+    });
+  }
   const lookup = userId
     ? await db.query("SELECT * FROM users WHERE id=$1", [userId])
     : await db.query("SELECT * FROM users WHERE lower(email)=lower($1)", [normalizeEmail(email)]);
@@ -468,6 +587,7 @@ export async function issuePasswordReset(db, { email, userId }, actor, { baseUrl
 }
 
 export async function completePasswordReset(db, token, password, confirmPassword) {
+  if (config.authMode === "cognito") throw new ClientError("Use Forgot password on the Cognito sign-in page.", 409);
   if (!token) throw new ClientError("A password reset link is required.");
   if (confirmPassword !== undefined && String(password) !== String(confirmPassword)) throw new ClientError("Passwords do not match.");
   const validation = validatePassword(String(password));
@@ -502,6 +622,7 @@ const ACCOUNT_QUERY = `
   SELECT u.id, u.email, u.username, u.role, u.staff_access, u.driver_id, u.office_employee_id, u.account_status, u.display_name,
          u.invited_at, u.activated_at, u.last_login_at, u.created_at, u.disabled_at, u.disabled_reason,
          (u.password_hash IS NOT NULL) AS has_password,
+         (u.cognito_sub IS NOT NULL) AS cognito_linked, (u.cognito_username IS NOT NULL) AS cognito_managed,
          d.name AS driver_name, d.employee_id AS driver_employee_id,
          o.first_name AS office_first_name, o.last_name AS office_last_name, o.employee_id AS office_employee_code,
          li.expires_at AS invitation_expires_at, li.accepted_at AS invitation_accepted_at, li.revoked_at AS invitation_revoked_at, li.created_at AS invitation_sent_at
@@ -541,6 +662,8 @@ export function mapAccount(row) {
     accountStatus: row.account_status,
     status: deriveAccountStatus(row),
     hasPassword: Boolean(row.has_password),
+    cognitoLinked: Boolean(row.cognito_linked),
+    cognitoManaged: Boolean(row.cognito_managed),
     invitedAt: row.invited_at,
     activatedAt: row.activated_at,
     lastLoginAt: row.last_login_at,

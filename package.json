@@ -21,6 +21,7 @@
     "db:backup": "mkdir -p backups && docker compose exec -T postgres pg_dump -U delgado --no-owner delgado_lms > backups/delgado_lms-$(date +%Y%m%dT%H%M%S).sql"
   },
   "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "3.1195.0",
     "@aws-sdk/client-s3": "^3.900.0",
     "@aws-sdk/client-ses": "^3.1195.0",
     "aws-jwt-verify": "^5.1.1",
