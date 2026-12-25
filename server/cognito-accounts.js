@@ -65,9 +65,9 @@ export function createCognitoAccountProvider({ send, userPoolId }) {
       await verify(identity);
       await invoke(new AdminSetUserPasswordCommand({ UserPoolId: userPoolId, Username: identity.username, Password: password, Permanent: true }));
     },
-    async requireMfa(identity) {
+    async requireMfa(identity, { authenticatorOnly = false } = {}) {
       const current = await verify(identity);
-      if (!current.UserMFASettingList?.some(method => ["SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"].includes(method)))
+      if (authenticatorOnly ? !(current.UserMFASettingList?.includes("SOFTWARE_TOKEN_MFA") && current.PreferredMfaSetting === "SOFTWARE_TOKEN_MFA") : !current.UserMFASettingList?.some(method => ["SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"].includes(method)))
         throw new ClientError("The employee must enroll in Cognito MFA before receiving Administrator access.", 409);
     },
     async resetPassword(identity) {

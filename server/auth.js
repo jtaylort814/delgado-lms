@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { CognitoJwtVerifier } from "aws-jwt-verify";
 import { config } from "./config.js";
+import { COGNITO_SELF_SCOPE, mfaEnabled } from "./cognito-mfa.js";
 
 const issuer = config.cognitoUserPoolId
   ? `https://cognito-idp.${config.awsRegion}.amazonaws.com/${config.cognitoUserPoolId}`
@@ -50,7 +51,7 @@ export async function verifySession(token) {
     return { userId: String(payload.sub), source: "local" };
   }
   const claims = await cognitoVerifier.verify(token);
-  return { cognitoSub: claims.sub, authTime: claims.auth_time, source: "cognito" };
+  return { cognitoSub: claims.sub, authTime: claims.auth_time, scope: claims.scope || "", source: "cognito" };
 }
 
 export async function createCognitoLogin(res) {
@@ -63,7 +64,8 @@ export async function createCognitoLogin(res) {
     response_type: "code",
     client_id: config.cognitoClientId,
     redirect_uri: config.cognitoRedirectUri,
-    scope: "openid email",
+    scope: mfaEnabled() ? `openid email ${COGNITO_SELF_SCOPE}` : "openid email",
+    prompt: "login",
     state,
     code_challenge_method: "S256",
     code_challenge: challenge
@@ -100,3 +102,20 @@ export async function exchangeCognitoCode(code, oauthState) {
   return { token: tokens.access_token, cognitoSub: claims.sub, authTime: claims.auth_time };
 }
 
+
+// Cognito requires navigation in the browser, not a back-end fetch, to clear its login cookie.
+// The return URL is derived from our configured callback origin, never request input.
+export function cognitoLogoutUrl() {
+  const url = new URL("/logout", config.cognitoDomain);
+  url.search = new URLSearchParams({
+    client_id: config.cognitoClientId,
+    logout_uri: new URL("/", config.cognitoRedirectUri).toString()
+  });
+  return url.toString();
+}
+
+export function clearCognitoCookies(res) {
+  clearSessionCookie(res);
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  res.append("Set-Cookie", `delgado_oauth=; Path=/api/auth/cognito; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
+}

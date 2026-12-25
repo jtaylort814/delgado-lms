@@ -81,6 +81,8 @@ let view = "dashboard";
 let selectedRole = "admin";
 let backendMode = false;
 let backendAuthMode = "local";
+let cognitoMfaEnrollmentEnabled = false;
+let signOutInProgress = false;
 let backendUser = null;
 let personalWorkspace = false;
 const hasStaffAccess = () => ["admin", "developer"].includes(backendUser?.staffAccess);
@@ -178,7 +180,8 @@ const navigationIcons = {
   "developer-tools": "🛠",
   "system-settings": "⚙",
   "personal-workspace": "📚",
-  "staff-workspace": "↔"
+  "staff-workspace": "↔",
+  "security-settings": "🔒"
 };
 
 // The copyright year is taken from the clock at load time, so the notice never goes stale.
@@ -338,15 +341,18 @@ function navigationIcon(id) {
 
 function availableViews() {
   if (!backendMode) return selectedRole === "admin" ? adminViews : [["dashboard", "My training"], ["certificate", "My certificates"]];
+  if (backendUser?.mfaSetupRequired) return [["security-settings", "Security Settings"]];
   if (isStaffWorkspace()) {
     const items = isDeveloperWorkspace()
       ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
       : adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id));
     if (canSwitchWorkspace()) items.push(["personal-workspace", "My office training"]);
+    if (cognitoMfaEnrollmentEnabled) items.push(["security-settings", "Security Settings"]);
     return items;
   }
   const items = participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training");
   if (canSwitchWorkspace()) items.push(["staff-workspace", "Administrator workspace"]);
+  if (cognitoMfaEnrollmentEnabled) items.push(["security-settings", "Security Settings"]);
   return items;
 }
 
@@ -2010,7 +2016,73 @@ async function renderBackendCertificates() {
     })))}`;
 }
 
+async function renderSecuritySettings() {
+  const owner = backendUser;
+  main.innerHTML = `<div class="page-head"><div><h1>Security Settings</h1><p class="lead">Protect your account using an authenticator app.</p></div></div>
+    <section class="card" id="self-mfa-panel" aria-live="polite">Checking MFA status…</section>`;
+  const panel = document.querySelector("#self-mfa-panel");
+  const stillHere = () => panel.isConnected && backendUser === owner && view === "security-settings";
+  function showError(error) {
+    if (!stillHere()) return;
+    const box = panel.querySelector("#self-mfa-error");
+    if (box) box.textContent = error.message;
+    else {
+      panel.innerHTML = `<p class="notice error">${escapeHtml(error.message)}</p><button class="btn" id="mfa-retry" type="button">Retry</button> <a class="btn secondary" href="/api/auth/cognito/login">Sign in again</a>`;
+      panel.querySelector("#mfa-retry")?.addEventListener("click", renderSecuritySettings);
+    }
+  }
+  try {
+    const status = await apiRequest("/api/security/mfa");
+    if (!stillHere()) return;
+    if (status.enrolled) {
+      panel.innerHTML = `<h2>Authenticator app</h2><p>${status.preferred ? "MFA is enabled." : "An authenticator is enrolled, but it is not your preferred MFA method. Contact the LMS Developer."}</p>`;
+      return;
+    }
+    if (status.needsSignIn || !status.fresh) {
+      panel.innerHTML = '<h2>Confirm your identity</h2><p>For security, sign in again before setting up MFA. Then return to Security Settings.</p><a class="btn" href="/api/auth/cognito/login">Sign in again</a>';
+      return;
+    }
+    panel.innerHTML = `<h2>Set up an authenticator app</h2><p>Use Microsoft Authenticator, Google Authenticator, or another time-based code app. ${owner.mfaSetupRequired ? "MFA is required before accessing privileged tools." : "MFA protects your account and is required before receiving Administrator access."}</p><button class="btn" id="self-mfa-begin" type="button">Enable MFA</button><p id="self-mfa-error" role="alert"></p>`;
+    panel.querySelector("#self-mfa-begin").addEventListener("click", async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const { secret } = await apiRequest("/api/security/mfa/begin", { method: "POST" });
+        if (!stillHere()) return;
+        panel.innerHTML = `<h2>Connect your authenticator</h2><ol><li>Open your authenticator app and add an account using a setup key (time-based).</li><li>Name the account Delgado LMS and enter the key below. Keep it private.</li><li>Enter the current six-digit code to verify setup.</li></ol>
+          <div class="field"><label for="self-mfa-key">Setup key</label><input id="self-mfa-key" readonly value="${escapeHtml(secret)}" autocomplete="off" spellcheck="false"></div>
+          <button class="btn secondary section" id="self-mfa-copy" type="button">Copy setup key</button>
+          <form id="self-mfa-form" class="form-grid section">
+            <div class="field full"><label for="self-mfa-code">Authentication code</label><input id="self-mfa-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div>
+            <div class="actions field full"><button class="btn" type="submit">Verify and enable MFA</button><button id="self-mfa-cancel" class="btn secondary" type="button">Cancel setup</button></div>
+          </form><p id="self-mfa-error" role="alert"></p>`;
+        panel.querySelector("#self-mfa-copy").addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(panel.querySelector("#self-mfa-key").value); notify("Setup key copied. Keep it private."); }
+          catch { panel.querySelector("#self-mfa-key").select(); notify("Select and copy the key manually."); }
+        });
+        panel.querySelector("#self-mfa-cancel").addEventListener("click", renderSecuritySettings);
+        panel.querySelector("#self-mfa-form").addEventListener("submit", async e => {
+          e.preventDefault();
+          e.stopPropagation();
+          const form = e.currentTarget;
+          const submit = form.querySelector('[type="submit"]');
+          submit.disabled = true;
+          try {
+            const result = await apiRequest("/api/security/mfa/confirm", { method: "POST", body: { code: form.elements.code.value } });
+            // Clear pairing data even if the browser is slow to follow the logout redirect.
+            panel.textContent = "MFA enrolled. Sign in again using your authenticator.";
+            window.location.assign(result.logoutUrl);
+          } catch (error) {
+            if (form.isConnected) { form.elements.code.value = ""; submit.disabled = false; showError(error); }
+          }
+        });
+      } catch (error) { if (button.isConnected) button.disabled = false; showError(error); }
+    });
+  } catch (error) { showError(error); }
+}
+
 function render() {
+  if (backendUser?.mfaSetupRequired) { view = "security-settings"; personalWorkspace = false; }
   if (!canSwitchWorkspace()) personalWorkspace = false;
   renderRoleOptions();
   if (backendMode && !backendUser) {
@@ -2072,7 +2144,8 @@ function render() {
     "test-builder": renderTestBuilder,
     "my-tests": renderDriverTests,
     "my-course": () => (activeCourse() ? openCourse(activeCourse().assignmentId) : renderDashboard()),
-    accounts: renderAccountManagement
+    accounts: renderAccountManagement,
+    "security-settings": renderSecuritySettings
   };
   (renderers[view] || renderDashboard)();
 }
@@ -2087,6 +2160,7 @@ async function initializeBackendMode() {
     const configuration = await health.json();
     backendMode = true;
     backendAuthMode = configuration.authMode;
+    cognitoMfaEnrollmentEnabled = configuration.cognitoMfaEnrollmentEnabled === true;
     setBackendApiVersion(configuration.apiVersion);
     try {
       const session = await apiRequest("/api/session");
@@ -2765,19 +2839,7 @@ document.addEventListener("click", (event) => {
     closeAllNavigation();
   }
   if (target?.id === "backend-logout") {
-    const user = backendUser;
-    destroySessionManager();
-    // Record the audit event while the session is still valid, then end the session.
-    (user ? AuditLogger.logLogout(user.id, user.role) : Promise.resolve())
-      .then(() => apiRequest("/api/auth/logout", { method: "POST" }))
-      .then(() => {
-        backendUser = null;
-        personalWorkspace = false;
-        view = "dashboard";
-        render();
-      }).catch((error) => {
-        notify(`Could not sign out: ${error.message}`);
-      });
+    void signOut(false);
   }
   if (target?.hasAttribute("data-open")) {
     if (target.dataset.open === "course-form") (backendMode ? backendCourseForm() : courseForm());
@@ -3383,17 +3445,39 @@ if (dropdownNav) {
   }, { passive: false });
 }
 
-// Setup session timeout handler
-window.sessionTimeoutHandler = async function() {
+// Both explicit sign-out and timeout end the server session and Cognito browser session.
+async function signOut(inactivity) {
+  if (signOutInProgress) return;
+  signOutInProgress = true;
   const user = backendUser;
-  if (user) {
-    await AuditLogger.logInactivityLogout(user.id, user.role);
-  }
-  destroySessionManager();
-  backendUser = null;
-  view = "dashboard";
-  window.location.href = '/?sessionTimeout=true';
-};
+  try {
+    if (user) {
+      // A failed or slow best-effort audit must not prevent logout.
+      const audit = inactivity ? AuditLogger.logInactivityLogout(user.id, user.role) : AuditLogger.logLogout(user.id, user.role);
+      await Promise.race([audit, new Promise(resolve => setTimeout(resolve, 1500))]);
+    }
+    const result = await apiRequest("/api/auth/logout", { method: "POST" });
+    if (!inactivity) getSessionManager()?.notifyOtherTabs("logout", {});
+    destroySessionManager();
+    backendUser = null;
+    personalWorkspace = false;
+    view = "dashboard";
+    if (result?.logoutUrl) { window.location.assign(result.logoutUrl); return; }
+    if (inactivity) { window.location.assign("/?sessionTimeout=true"); return; }
+    render();
+  } catch (error) {
+    notify(`Could not complete sign-out: ${error.message}. Try again before leaving this device.`);
+    if (inactivity) {
+      // Hide sensitive data even if the network is unavailable. Do not falsely claim sign-out.
+      nav.innerHTML = "";
+      if (dropdownNav) dropdownNav.innerHTML = "";
+      if (dialog.open) dialog.close();
+      dialog.innerHTML = "";
+      main.innerHTML = '<div class="card notice error">Sign-out could not be completed. Reconnect to the network and use Sign Out before leaving this device.</div>';
+    }
+  } finally { signOutInProgress = false; }
+}
+window.sessionTimeoutHandler = () => signOut(true);
 
 export async function initializeApp({ onAuthenticationRequired: callback = null } = {}) {
   onAuthenticationRequired = callback;

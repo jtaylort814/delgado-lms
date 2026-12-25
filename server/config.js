@@ -27,6 +27,7 @@ export const config = {
   demoAccountsEnabled: (process.env.AUTH_MODE || (isProduction ? "cognito" : "local")) === "local" && !isProduction,
   bootstrapDeveloperEmail: (process.env.LMS_DEVELOPER_EMAIL || "").trim().toLowerCase(),
   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
+  cognitoMfaEnrollmentEnabled: process.env.COGNITO_MFA_ENROLLMENT_ENABLED === "true",
   cognitoProvisioningEnabled: process.env.COGNITO_PROVISIONING_ENABLED === "true",
   cognitoProvisioningAccessKeyId: process.env.COGNITO_PROVISIONING_ACCESS_KEY_ID || "",
   cognitoProvisioningSecretAccessKey: process.env.COGNITO_PROVISIONING_SECRET_ACCESS_KEY || "",
