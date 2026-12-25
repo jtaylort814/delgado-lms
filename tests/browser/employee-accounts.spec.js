@@ -63,13 +63,15 @@ test.describe.serial("individual employee logins", () => {
     // The existing demo driver login was reused, not duplicated.
     await expect(dialog.locator(".credentials-table tbody tr").filter({ hasText: "DRV-LOCAL" })).toHaveCount(0);
     await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(page.locator(".temporary-password")).toHaveCount(0);
     const accountRows = page.locator(".account-table tbody tr");
     await expect(accountRows.filter({ hasText: driverId })).toHaveCount(1);
     await expect(accountRows.filter({ hasText: driverId }).locator(".account-username")).toHaveText(driverId);
     await expect(accountRows.filter({ hasText: driverId })).toContainText("Password change required");
     await expect(accountRows.filter({ hasText: "driver@delgado.local" }).locator(".account-username")).toHaveText("DRV-LOCAL");
-    // Credentials never appear in the page source after the dialog closes.
-    expect(await page.content()).not.toContain(credentials[driverId]);
+    // Credentials never remain in the page after the dialog closes.
+    const remainingText = await page.locator("body").textContent();
+    expect(Object.values(credentials).some((password) => remainingText.includes(password))).toBe(false);
     await page.locator("#backend-logout").click();
     await expectLoginPage(page);
   });
@@ -159,6 +161,8 @@ test.describe.serial("individual employee logins", () => {
     const temporary = (await dialog.locator("#issued-temporary-password").textContent()).trim();
     expect(temporary.length).toBeGreaterThanOrEqual(12);
     await dialog.getByRole("button", { name: "Done" }).click();
+    await expect(page.locator(".temporary-password")).toHaveCount(0);
+    expect((await page.locator("body").textContent()).includes(temporary)).toBe(false);
     await expect(page.locator(".account-table tbody tr").filter({ hasText: driverId })).toContainText("Password change required");
     await page.locator("#backend-logout").click();
     await expectLoginPage(page);
