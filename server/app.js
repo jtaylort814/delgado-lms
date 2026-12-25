@@ -3,6 +3,8 @@ import express from "express";
 import { config } from "./config.js";
 import {
   clearSessionCookie,
+  clearCognitoCookies,
+  cognitoLogoutUrl,
   createCognitoLogin,
   createLocalSession,
   exchangeCognitoCode,
@@ -97,10 +99,11 @@ import {
 
 import { emailDeliveryConfigured } from "./mailer.js";
 import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
+import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-22.3";
+export const API_VERSION = "2026-12-24.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -180,16 +183,18 @@ export function cognitoSessionAllowed(user, authTime) {
   return !user.cognito_auth_not_before || (Number.isFinite(authTime) && authTime * 1000 > new Date(user.cognito_auth_not_before).getTime());
 }
 
-async function authenticatedUser(db, req) {
+async function authenticatedUser(db, req, sessionVerifier = verifySession) {
   const token = readCookie(req, config.sessionCookie);
   if (!token) return null;
   let identity;
   try {
-    identity = await verifySession(token);
+    identity = await sessionVerifier(token);
   } catch {
     return null;
   }
-  return findUser(db, identity);
+  const user = await findUser(db, identity);
+  if (user) user.sessionIdentity = identity;
+  return user;
 }
 
 function mapUser(user) {
@@ -356,9 +361,29 @@ async function updateDriverRecord(db, driverId, input, user = null) {
   return updated;
 }
 
-export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+export function createApp({ db, objectStore, staticPath = config.staticPath, sessionVerifier = verifySession, selfMfaProvider = productionSelfMfaProvider() }) {
   if (!db) throw new Error("A PostgreSQL-compatible database is required.");
   const app = express();
+  const currentUser = req => authenticatedUser(db, req, sessionVerifier);
+  const selfMfaPaths = new Set(["/security/mfa", "/security/mfa/begin", "/security/mfa/confirm"]);
+  const privileged = user => ["admin", "developer"].includes(staffAccess(user));
+  function hasSelfScope(user) {
+    return user.sessionIdentity?.source === "cognito" &&
+      String(user.sessionIdentity.scope || "").split(/\s+/).includes(COGNITO_SELF_SCOPE);
+  }
+  async function userMfaStatus(req, user) {
+    if (!hasSelfScope(user)) return { enrolled: false, preferred: false, needsSignIn: true, fresh: false };
+    const status = await selfMfaProvider.status(readCookie(req, config.sessionCookie), user.sessionIdentity.cognitoSub);
+    return { ...status, needsSignIn: false, fresh: isFreshAuthentication(user.sessionIdentity.authTime) };
+  }
+  function requireFreshMfaSession(req, res) {
+    if (!mfaEnabled()) { sendError(res, new Error("Cognito MFA enrollment is not enabled."), 404); return false; }
+    if (!hasSelfScope(req.user) || !isFreshAuthentication(req.user.sessionIdentity.authTime)) {
+      sendError(res, new Error("Sign in again before setting up your authenticator, then return to Security Settings."), 403);
+      return false;
+    }
+    return true;
+  }
   app.disable("x-powered-by");
   app.set("trust proxy", process.env.TRUST_PROXY === "true");
   app.use((req, res, next) => {
@@ -381,6 +406,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       startedAt,
       apiVersion: API_VERSION,
       authMode: config.authMode,
+      cognitoMfaEnrollmentEnabled: mfaEnabled(),
       objectStorage: objectStore?.provider || "local",
       emailProvider: emailDeliveryConfigured() ? "ses" : "simulated",
       emailDeliveryEnabled: emailDeliveryConfigured(),
@@ -436,12 +462,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       ]);
       res.redirect(303, "/");
     } catch (error) {
-      res.setHeader("Set-Cookie", "delgado_oauth=; Path=/api/auth/cognito; HttpOnly; SameSite=Lax; Max-Age=0");
-      res.redirect(303, `/?authError=${encodeURIComponent(error.message)}`);
+      clearCognitoCookies(res);
+      // Do not display provider payloads, tokens or callback details in the browser.
+      res.redirect(303, "/?authError=" + encodeURIComponent("Sign-in could not be completed. Select Sign In to start a new login. If it continues, contact the LMS Developer."));
     }
   }));
 
   app.post("/api/auth/logout", validateOrigin, (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (config.authMode === "cognito") {
+      clearCognitoCookies(res);
+      return res.json({ logoutUrl: cognitoLogoutUrl() });
+    }
     clearSessionCookie(res);
     res.status(204).end();
   });
@@ -495,7 +527,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   // POST /api/auth/change-password - Change password (authenticated user)
   app.post("/api/auth/change-password", validateOrigin, asyncRoute(async (req, res) => {
     if (config.authMode === "cognito") return sendError(res, new Error("Manage passwords through the company sign-in provider."), 409);
-    const user = await authenticatedUser(db, req);
+    const user = await currentUser(req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
     }
@@ -528,7 +560,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   // POST /api/users/:userId/mfa/setup - Setup MFA for user (admin or self)
   app.post("/api/users/:userId/mfa/setup", asyncRoute(async (req, res) => {
     if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
-    const user = await authenticatedUser(db, req);
+    const user = await currentUser(req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
     }
@@ -552,7 +584,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   // POST /api/users/:userId/mfa/verify - Verify MFA setup
   app.post("/api/users/:userId/mfa/verify", asyncRoute(async (req, res) => {
     if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
-    const user = await authenticatedUser(db, req);
+    const user = await currentUser(req);
     if (!user) {
       return sendError(res, new Error("Sign in to continue."), 401);
     }
@@ -584,7 +616,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
-    const admin = await authenticatedUser(db, req);
+    const admin = await currentUser(req);
     const userId = String(req.params.userId || "");
     const reason = String(req.body?.reason || "").trim();
 
@@ -618,7 +650,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
-    const admin = await authenticatedUser(db, req);
+    const admin = await currentUser(req);
     const userId = String(req.params.userId || "");
 
     try {
@@ -645,7 +677,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   // POST /api/admin/users - Create new user (admin only)
   app.post("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
-    const admin = await authenticatedUser(db, req);
+    const admin = await currentUser(req);
     const email = String(req.body?.email || "").trim().toLowerCase();
     const userRole = String(req.body?.role || "").trim();
     const driverId = String(req.body?.driver_id || "").trim() || null;
@@ -701,7 +733,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
   }));
 
   app.get("/api/session", asyncRoute(async (req, res) => {
-    const user = await authenticatedUser(db, req);
+    const user = await currentUser(req);
     if (!user) {
       clearSessionCookie(res);
       return sendError(res, new Error("Your session is invalid or has expired."), 401);
@@ -719,17 +751,61 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       department = person?.department || "";
       employeeId = person?.employee_id || user.office_employee_id;
     }
-    return res.json({ user: { ...mapUser(user), displayName, department, employeeId } });
+    let mfaSetupRequired = false;
+    if (mfaEnabled() && privileged(user)) {
+      try {
+        const state = await userMfaStatus(req, user);
+        mfaSetupRequired = !state.enrolled || !state.preferred;
+      } catch { mfaSetupRequired = true; }
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired } });
   }));
 
   app.use("/api", validateOrigin, asyncRoute(async (req, res, next) => {
     if (knownApiEndpoints.has(req.path)) return next();
-    req.user = await authenticatedUser(db, req);
+    req.user = await currentUser(req);
     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
     if (req.user.account_status === "requires_password_change" && !passwordChangeAllowlist.has(`/api${req.path}`)) {
       return sendError(res, new Error("Change your temporary password to continue."), 403);
     }
+    // Privileged accounts without a verified preferred authenticator may reach only security setup,
+    // session, and sign-out. Do not trust browser role switching or a locally stored MFA flag.
+    if (mfaEnabled() && privileged(req.user) && !selfMfaPaths.has(req.path)) {
+      const state = await userMfaStatus(req, req.user);
+      if (!state.enrolled || !state.preferred)
+        return sendError(res, new Error("Enroll in Cognito MFA and sign in again before using Administrator or Developer tools."), 403);
+    }
     next();
+  }));
+
+  app.get("/api/security/mfa", asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!mfaEnabled()) return sendError(res, new Error("Cognito MFA enrollment is not enabled."), 404);
+    res.json(await userMfaStatus(req, req.user));
+  }));
+  app.post("/api/security/mfa/begin", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!requireFreshMfaSession(req, res)) return;
+    const { secret } = await selfMfaProvider.begin(readCookie(req, config.sessionCookie), req.user.sessionIdentity.cognitoSub);
+    res.json({ secret });
+  }));
+  app.post("/api/security/mfa/confirm", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!requireFreshMfaSession(req, res)) return;
+    // A successful enrollment requires a subsequent genuinely fresh Cognito authentication.
+    // Reserve the cutoff before enabling the preference, so an old password-only session cannot
+    // become privileged if the DB write fails. Rejected codes never advance the cutoff.
+    if (typeof req.body?.code !== "string" || !/^\d{6}$/.test(req.body.code))
+      return sendError(res, new Error("Enter the current six-digit authenticator code."), 400);
+    const token = readCookie(req, config.sessionCookie);
+    const sub = req.user.sessionIdentity.cognitoSub;
+    await selfMfaProvider.complete(token, sub, req.body.code, async () => {
+      await db.query("UPDATE users SET cognito_auth_not_before=now(), updated_at=now() WHERE id=$1", [req.user.id]);
+    });
+    await recordAudit(db, req.user, "Authenticator MFA enrolled", req.user.id, null, { method: "TOTP" });
+    clearCognitoCookies(res);
+    res.json({ enrolled: true, logoutUrl: cognitoLogoutUrl() });
   }));
 
   app.get("/api/developer/diagnostics", requireRole("developer"), asyncRoute(async (req, res) => {
@@ -783,7 +859,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
       return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
     }
     if (next === "admin" && config.authMode === "cognito") {
-      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email });
+      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email }, { authenticatorOnly: mfaEnabled() });
     }
     // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
     await db.query(
@@ -1408,7 +1484,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
 
   // POST /api/audit-log - Record audit events (login, logout, inactivity)
   app.post("/api/audit-log", validateOrigin, asyncRoute(async (req, res) => {
-    const user = await authenticatedUser(db, req);
+    const user = await currentUser(req);
     const { eventType } = req.body || {};
     
     // Map event types to audit action names

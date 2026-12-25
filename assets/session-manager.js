@@ -127,11 +127,13 @@ class SessionManager {
     } else {
       // Fallback: Call API and redirect
       fetch('/api/auth/logout', { method: 'POST' })
-        .then(() => {
-          window.location.href = '/?sessionTimeout=true';
+        .then(async response => {
+          if (!response.ok) throw new Error("Sign-out failed.");
+          const result = response.status === 204 ? null : await response.json();
+          window.location.assign(result?.logoutUrl || "/?sessionTimeout=true");
         })
         .catch(() => {
-          window.location.href = '/?sessionTimeout=true';
+          alert("Sign-out could not be completed. Reconnect and use Sign Out before leaving this device.");
         });
     }
   }

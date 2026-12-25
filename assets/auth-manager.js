@@ -273,10 +273,13 @@ export class AuthManager {
    */
   async logout() {
     try {
-      await fetch("/api/auth/logout", {
+      const response = await fetch("/api/auth/logout", {
         method: "POST",
         credentials: "same-origin"
       });
+      if (!response.ok) throw new Error("Sign-out failed.");
+      const result = response.status === 204 ? null : await response.json();
+      if (result?.logoutUrl) window.location.assign(result.logoutUrl);
     } catch (error) {
       console.error("Logout error:", error);
     } finally {
