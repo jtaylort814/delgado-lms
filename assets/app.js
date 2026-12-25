@@ -2047,15 +2047,42 @@ async function renderSecuritySettings() {
       const button = event.currentTarget;
       button.disabled = true;
       try {
-        const { secret } = await apiRequest("/api/security/mfa/begin", { method: "POST" });
+        const { secret, qrCode } = await apiRequest("/api/security/mfa/begin", { method: "POST" });
         if (!stillHere()) return;
-        panel.innerHTML = `<h2>Connect your authenticator</h2><ol><li>Open your authenticator app and add an account using a setup key (time-based).</li><li>Name the account Delgado LMS and enter the key below. Keep it private.</li><li>Enter the current six-digit code to verify setup.</li></ol>
-          <div class="field"><label for="self-mfa-key">Setup key</label><input id="self-mfa-key" readonly value="${escapeHtml(secret)}" autocomplete="off" spellcheck="false"></div>
-          <button class="btn secondary section" id="self-mfa-copy" type="button">Copy setup key</button>
+        panel.innerHTML = `<h2>Connect your authenticator</h2>
+          <ol>
+            <li>Open Microsoft Authenticator, Google Authenticator, or another time-based authenticator app.</li>
+            <li>Add an account, select the QR scanning option (Other account in Microsoft Authenticator), and scan this image.</li>
+            <li>Enter the current six-digit code below to verify setup.</li>
+          </ol>
+          <p>Keep the QR code and setup key private. Anyone who has either could generate your authentication codes.</p>
+          <div id="self-mfa-qr-container" class="section" hidden>
+            <img id="self-mfa-qr" alt="Delgado LMS authenticator enrollment QR code" width="300" height="300" style="display:block;width:300px;max-width:100%;height:auto;background:#fff">
+          </div>
+          <p id="self-mfa-qr-fallback" class="notice" hidden>QR code unavailable. Use the manual setup key below.</p>
+          <details id="self-mfa-manual" class="section">
+            <summary>Can't scan the QR code? Enter a setup key manually.</summary>
+            <p>Choose time-based setup and name the account Delgado LMS in your authenticator.</p>
+            <div class="field"><label for="self-mfa-key">Setup key</label><input id="self-mfa-key" readonly value="${escapeHtml(secret)}" autocomplete="off" spellcheck="false"></div>
+            <button class="btn secondary section" id="self-mfa-copy" type="button">Copy setup key</button>
+          </details>
           <form id="self-mfa-form" class="form-grid section">
             <div class="field full"><label for="self-mfa-code">Authentication code</label><input id="self-mfa-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div>
             <div class="actions field full"><button class="btn" type="submit">Verify and enable MFA</button><button id="self-mfa-cancel" class="btn secondary" type="button">Cancel setup</button></div>
           </form><p id="self-mfa-error" role="alert"></p>`;
+        const qrContainer = panel.querySelector("#self-mfa-qr-container");
+        const qrImage = panel.querySelector("#self-mfa-qr");
+        const showManualSetup = () => {
+          qrContainer.hidden = true;
+          panel.querySelector("#self-mfa-qr-fallback").hidden = false;
+          panel.querySelector("#self-mfa-manual").open = true;
+        };
+        // Accept only the in-process PNG data URI, never a remote image URL.
+        if (typeof qrCode === "string" && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(qrCode)) {
+          qrImage.addEventListener("error", showManualSetup, { once: true });
+          qrContainer.hidden = false;
+          qrImage.src = qrCode;
+        } else showManualSetup();
         panel.querySelector("#self-mfa-copy").addEventListener("click", async () => {
           try { await navigator.clipboard.writeText(panel.querySelector("#self-mfa-key").value); notify("Setup key copied. Keep it private."); }
           catch { panel.querySelector("#self-mfa-key").select(); notify("Select and copy the key manually."); }
