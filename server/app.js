@@ -100,10 +100,11 @@ import {
 import { emailDeliveryConfigured } from "./mailer.js";
 import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
 import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
+import { authenticatorQr } from "./mfa-qr.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-24.1";
+export const API_VERSION = "2026-12-25.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -788,7 +789,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     res.setHeader("Cache-Control", "no-store");
     if (!requireFreshMfaSession(req, res)) return;
     const { secret } = await selfMfaProvider.begin(readCookie(req, config.sessionCookie), req.user.sessionIdentity.cognitoSub);
-    res.json({ secret });
+    // The existing, authenticated association is the sole source for both methods.
+    // If rendering fails, preserve manual enrollment without logging pairing data.
+    let qrCode = null;
+    try { qrCode = await authenticatorQr(secret, req.user.email); }
+    catch { /* Manual setup remains available. */ }
+    res.json({ secret, qrCode });
   }));
   app.post("/api/security/mfa/confirm", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");

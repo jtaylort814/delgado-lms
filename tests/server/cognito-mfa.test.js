@@ -1,5 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import jsQR from "jsqr";
+import { PNG } from "pngjs";
 import { once } from "node:events";
 import { PGlite } from "@electric-sql/pglite";
 import { config } from "../../server/config.js";
@@ -115,6 +117,16 @@ test("privileged routes fail closed while setup is incomplete; self-service is s
   assert.equal(setup.response.status, 200);
   assert.equal(setup.response.headers.get("cache-control"), "no-store");
   assert.ok(setup.body.secret);
+  assert.match(setup.body.qrCode, /^data:image\/png;base64,/);
+  const image = PNG.sync.read(Buffer.from(setup.body.qrCode.split(",")[1], "base64"));
+  const qr = jsQR(new Uint8ClampedArray(image.data), image.width, image.height);
+  assert.ok(qr, "The enrollment response contains a scannable QR");
+  const uri = new URL(qr.data);
+  assert.equal(uri.protocol, "otpauth:");
+  assert.equal(uri.hostname, "totp");
+  assert.equal(uri.searchParams.get("secret"), setup.body.secret);
+  assert.equal(decodeURIComponent(uri.pathname), "/Delgado LMS:boss@example.invalid");
+  assert.equal(uri.searchParams.get("issuer"), "Delgado LMS");
   assert.equal((await request("/api/security/mfa/confirm", "boss", "POST", { code: "12" })).response.status, 400);
   const confirmation = await request("/api/security/mfa/confirm", "boss", "POST", { code: "012345", userId: "dev" });
   assert.equal(confirmation.response.status, 200, JSON.stringify(confirmation.body));
