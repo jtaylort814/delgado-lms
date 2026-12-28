@@ -13,7 +13,7 @@ import {
   historyMarkup,
   resumeCandidate,
   resumeCardMarkup
-} from "./learning.js?v=20261228";
+} from "./learning.js?v=20261229";
 
 export async function renderAdminDashboard(user, stats) {
   return `

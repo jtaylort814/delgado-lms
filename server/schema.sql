@@ -520,3 +520,23 @@ DROP TRIGGER IF EXISTS audit_events_append_only_delete ON audit_events;
 CREATE TRIGGER audit_events_append_only_delete
 BEFORE DELETE ON audit_events
 FOR EACH ROW EXECUTE FUNCTION prevent_audit_event_changes();
+
+-- Developer-only "View as learner" previews. Each row binds a short-lived, read-only preview of one
+-- driver's or office employee's training portal to the Developer's own authenticated account. The
+-- learner's credentials and sign-in session are never involved; the preview is tracked here so the
+-- server can enforce expiry and read-only access on every request and audit the full lifecycle.
+CREATE TABLE IF NOT EXISTS learner_preview_sessions (
+  id TEXT PRIMARY KEY,
+  developer_user_id TEXT NOT NULL REFERENCES users(id),
+  learner_user_id TEXT NOT NULL REFERENCES users(id),
+  learner_role TEXT NOT NULL CHECK (learner_role IN ('driver', 'office_employee')),
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ,
+  end_reason TEXT,
+  ip_address TEXT,
+  user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS learner_preview_sessions_active
+  ON learner_preview_sessions (developer_user_id) WHERE ended_at IS NULL;

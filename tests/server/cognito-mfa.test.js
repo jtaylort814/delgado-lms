@@ -159,5 +159,7 @@ test("Cognito logout clears both cookies and returns a browser-navigation URL", 
   const { response, body } = await request("/api/auth/logout", "boss", "POST", { logoutUrl: "https://malicious.invalid" });
   assert.equal(response.status, 200);
   assert.equal(body.logoutUrl, cognitoLogoutUrl());
-  assert.equal(response.headers.getSetCookie().filter(v => /Max-Age=0/.test(v)).length, 2);
+  // The session, the OAuth state, and any Developer learner-preview cookie are all cleared.
+  const cleared = response.headers.getSetCookie().filter(v => /Max-Age=0/.test(v)).map(v => v.split("=")[0]).sort();
+  assert.deepEqual(cleared, ["delgado_oauth", "delgado_preview", "delgado_session"]);
 });

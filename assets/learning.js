@@ -6,10 +6,12 @@
 // the course's own question bank. Every record is read and written through /api/my/*, which the backend
 // scopes to the signed-in participant's own assignments.
 import * as pdfjs from "./vendor/pdf.mjs";
-import { apiRequest } from "./backend.js?v=20261219";
+import { apiRequest } from "./backend.js?v=20261229";
 
 const ASSESSMENT_ITEM = "assessment";
-let ui = { main: null, toast: null, onReturn: null };
+// `readOnly` is supplied by the shell for Developer "View as learner" previews: nothing is saved, no
+// assessment can be started, and the server independently refuses every write for the preview session.
+let ui = { main: null, toast: null, onReturn: null, readOnly: () => false };
 let courses = [];
 let active = null;
 let activeItemId = "";
@@ -24,6 +26,10 @@ let videoSaveTimer;
 
 export function configureLearningUi(elements) {
   ui = { ...ui, ...elements };
+}
+
+function isReadOnly() {
+  return typeof ui.readOnly === "function" ? Boolean(ui.readOnly()) : Boolean(ui.readOnly);
 }
 
 function escapeHtml(value) {
@@ -389,6 +395,7 @@ function viewerShell(course) {
       <span class="meta-chip">${course.attemptsUsed} of ${settings.maxAttempts} attempt${settings.maxAttempts === 1 ? "" : "s"} used</span>
       ${settings.timeLimitMinutes ? `<span class="meta-chip">${settings.timeLimitMinutes} minute time limit</span>` : ""}
     </div>
+    ${isReadOnly() ? '<div class="notice warning preview-readonly-notice" id="course-preview-notice">Learner preview is read-only. Reviewing this course does not save progress, and the assessment cannot be started on the learner\'s behalf.</div>' : ""}
     <div class="training-layout course-viewer-layout">
       <aside aria-label="Course outline">${course.lesson && !course.content.some((item) => item.type === "text") ? `<details class="course-intro" open><summary>Course introduction</summary>${String(course.lesson).split(/\n{2,}/).map((text) => `<p>${escapeHtml(text).replaceAll("\n", "<br>")}</p>`).join("")}</details>` : ""}${outlineHeadMarkup(course)}${outlineMarkup(course)}</aside>
       <section id="training-content" class="training-content" aria-live="polite"><div class="empty">Select training content.</div></section>
@@ -506,7 +513,7 @@ function navigationMarkup(item) {
 }
 
 function completeButton(item, label = "Mark as complete") {
-  if (active.status !== "Open") return "";
+  if (active.status !== "Open" || isReadOnly()) return "";
   return `<div class="actions"><button class="btn" type="button" data-learning-action="complete-item" data-item-id="${escapeHtml(item.id)}" ${item.completed ? "disabled" : ""}>${item.completed ? "Completed" : label}</button></div>`;
 }
 
@@ -627,7 +634,7 @@ async function drawPptxSlide(item) {
 function renderVideo(item, target) {
   target.insertAdjacentHTML("beforeend", `<video id="training-video" controls controlslist="nodownload" preload="metadata" playsinline src="${fileUrl(item)}"></video>
     <div class="viewer-controls"><span id="video-progress">${item.percent}% watched</span></div>
-    <p class="muted">${active.status === "Open" ? "Seeking ahead is disabled so required video content cannot be skipped." : ""}</p>${downloadMarkup(item, "Open video")}`);
+    <p class="muted">${active.status === "Open" && !isReadOnly() ? "Seeking ahead is disabled so required video content cannot be skipped." : ""}</p>${downloadMarkup(item, "Open video")}`);
   const video = document.querySelector("#training-video");
   let maxWatched = item.percent || 0;
   let pendingPercent = null;
@@ -662,7 +669,7 @@ function renderVideo(item, target) {
   });
   video.addEventListener("ended", () => queueSave(100));
   video.addEventListener("seeking", () => {
-    if (active.status === "Open" && video.duration && video.currentTime / video.duration * 100 > maxWatched + 1) {
+    if (active.status === "Open" && !isReadOnly() && video.duration && video.currentTime / video.duration * 100 > maxWatched + 1) {
       video.currentTime = video.duration * maxWatched / 100;
       announce("You cannot skip ahead in required video content.");
     }
@@ -670,7 +677,7 @@ function renderVideo(item, target) {
 }
 
 async function saveProgress(item, percent, position = null) {
-  if (!active || active.status !== "Open") return;
+  if (!active || active.status !== "Open" || isReadOnly()) return;
   const current = active.content.find((entry) => entry.id === item.id);
   if (!current || current.percent >= percent) return;
   try {
@@ -711,18 +718,23 @@ function renderAssessmentPanel(target) {
     return;
   }
   let notice = "";
-  if (course.archived) notice = '<div class="notice warning">This course has been archived by an administrator.</div>';
+  if (isReadOnly()) notice = '<div class="notice warning">Learner preview is read-only. The assessment cannot be started or submitted on this learner\'s behalf.</div>';
+  else if (course.archived) notice = '<div class="notice warning">This course has been archived by an administrator.</div>';
   else if (!settings.published) notice = '<div class="notice warning">The assessment for this course has not been published yet. Check back later.</div>';
   else if (!course.canStartAssessment) {
     const pending = course.content.filter((item) => item.required && !item.completed);
     notice = `<div class="notice warning">Complete all required training content before starting the assessment.${pending.length ? `<ul class="pending-list">${pending.map((item) => `<li><button class="link-button" type="button" data-learning-action="item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button></li>`).join("")}</ul>` : ""}</div>`;
   }
   target.innerHTML = `${header}${notice}
-    <div class="actions"><button class="btn" type="button" data-learning-action="start-assessment" ${course.canStartAssessment ? "" : "disabled"}>${course.hasInProgressAttempt ? "Resume assessment" : course.attemptsUsed ? "Retake assessment" : "Start assessment"}</button></div>
+    <div class="actions"><button class="btn" type="button" data-learning-action="start-assessment" ${course.canStartAssessment && !isReadOnly() ? "" : "disabled"}>${course.hasInProgressAttempt ? "Resume assessment" : course.attemptsUsed ? "Retake assessment" : "Start assessment"}</button></div>
     ${attemptsTable(course)}`;
 }
 
 async function startAssessment() {
+  if (isReadOnly()) {
+    announce("Learner preview is read-only. Assessments cannot be started.", true);
+    return;
+  }
   const button = document.querySelector("[data-learning-action='start-assessment']");
   if (button) button.disabled = true;
   try {

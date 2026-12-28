@@ -43,20 +43,21 @@ import {
   renderQuestionBank,
   renderTestBuilder,
   setBackendApiVersion,
+  setParticipantPreview,
   setParticipantRole
-} from "./backend.js?v=20261219";
+} from "./backend.js?v=20261229";
 import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
 import { AuditLogger } from "./audit-logger.js?v=20261217";
 import {
   renderLearnerPortal,
   setupDashboardHandlers
-} from "./dashboard-ui.js?v=20261228";
+} from "./dashboard-ui.js?v=20261229";
 import {
   activeCourse,
   configureLearningUi,
   loadMyCourses,
   openCourse
-} from "./learning.js?v=20261228";
+} from "./learning.js?v=20261229";
 import { certificateListMarkup } from "./certificate.js?v=20261220";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
@@ -82,10 +83,16 @@ let cognitoMfaEnrollmentEnabled = false;
 let signOutInProgress = false;
 let backendUser = null;
 let personalWorkspace = false;
+// Developer "View as learner": the server-issued preview (learner details + expiry). While set, the shell
+// renders the selected learner's portal read-only; the Developer's own session and identity are unchanged.
+let learnerPreview = null;
+let previewTimer;
 const hasStaffAccess = () => ["admin", "developer"].includes(backendUser?.staffAccess);
-const isStaffWorkspace = () => backendMode && hasStaffAccess() && !personalWorkspace;
+const isStaffWorkspace = () => backendMode && hasStaffAccess() && !personalWorkspace && !learnerPreview;
 const isDeveloperWorkspace = () => isStaffWorkspace() && backendUser?.staffAccess === "developer";
-const canSwitchWorkspace = () => hasStaffAccess() && backendUser?.role === "office_employee";
+const canSwitchWorkspace = () => hasStaffAccess() && backendUser?.role === "office_employee" && !learnerPreview;
+// The person whose learner portal is on screen: the previewed learner, otherwise the signed-in user.
+const portalUser = () => (learnerPreview ? { ...learnerPreview.learner, staffAccess: "none" } : backendUser);
 // Supplied by the authentication system so sign-out returns to the branded login page
 let onAuthenticationRequired = null;
 let toastTimer;
@@ -189,6 +196,7 @@ configureBackendUi({ main, dialog, toast });
 configureLearningUi({
   main,
   toast,
+  readOnly: () => Boolean(learnerPreview),
   onOpen: () => {
     view = "my-course";
     renderNav();
@@ -264,9 +272,11 @@ function renderRoleOptions() {
   if (backendMode) {
     roleSelect.hidden = true;
     document.querySelector("#backend-logout").hidden = !backendUser;
-    renderProfileAvatar(isStaffWorkspace() ? backendUser.staffAccess : backendUser?.role || null);
+    renderProfileAvatar(learnerPreview ? backendUser.staffAccess : isStaffWorkspace() ? backendUser.staffAccess : backendUser?.role || null);
     document.querySelector(".workspace").innerHTML = backendUser
-      ? `<span class="status-dot"></span> ${escapeHtml(isDeveloperWorkspace() ? "Developer" : isStaffWorkspace() ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
+      ? `<span class="status-dot"></span> ${learnerPreview
+        ? `Developer · previewing ${escapeHtml(learnerPreview.learner.displayName || learnerPreview.learner.email)}`
+        : `${escapeHtml(isDeveloperWorkspace() ? "Developer" : isStaffWorkspace() ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`}`
       : '<span class="status-dot"></span> Sign-in required';
     document.querySelector(".footer-note").textContent = backendUser
       ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
@@ -339,6 +349,8 @@ function navigationIcon(id) {
 function availableViews() {
   if (!backendMode) return selectedRole === "admin" ? adminViews : [["dashboard", "My training"], ["certificate", "My certificates"]];
   if (backendUser?.mfaSetupRequired) return [["security-settings", "Security Settings"]];
+  // A learner preview shows exactly the learner's three destinations; Developer tools return on exit.
+  if (learnerPreview) return participantViews(learnerPreview.learner.role === "office_employee" ? "My office training" : "My training");
   if (isStaffWorkspace()) {
     const items = isDeveloperWorkspace()
       ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
@@ -640,7 +652,8 @@ function renderDashboard() {
 // Authenticated driver / office employee portal: every course assigned to the signed-in employee, read
 // from the server with saved progress, scores, completion status, and the last saved resume position.
 async function renderBackendPortal() {
-  const user = backendUser;
+  const user = portalUser();
+  const preview = learnerPreview;
   main.innerHTML = '<div class="card empty">Loading your training portal…</div>';
   let courses = [];
   let loadError = null;
@@ -649,7 +662,7 @@ async function renderBackendPortal() {
   } catch (error) {
     loadError = error;
   }
-  if (backendUser !== user || view !== "dashboard" || isStaffWorkspace()) return;
+  if (learnerPreview !== preview || (!preview && backendUser !== user) || view !== "dashboard" || isStaffWorkspace()) return;
   try {
     main.innerHTML = renderLearnerPortal(user, { courses, loadError });
   } catch (error) {
@@ -1587,6 +1600,7 @@ function accountActionButtons(account) {
   const self = backendUser?.id === account.id;
   const buttons = [];
   if (account.staffAccess === "developer") return '<span class="muted">Developer · managed in Cognito / server configuration</span>';
+  if (["driver", "office_employee"].includes(account.role)) buttons.push(["view-as-learner", "View as learner", "btn secondary small"]);
   if (account.role === "office_employee") {
     if (account.staffAccess === "admin") buttons.push(["revoke-admin", "Remove admin access", "btn secondary small"]);
     else if (account.status === "active" && (backendAuthMode !== "cognito" || (account.cognitoManaged && accountFeatures.cognitoProvisioningEnabled))) buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
@@ -1695,6 +1709,11 @@ async function renderAccountManagement() {
     <div id="employee-logins-notice" class="notice" hidden>Development &amp; testing only: <strong>Generate employee logins</strong> creates an individual login for every existing driver and office employee record (username = employee ID) with a unique temporary password that must be changed at first sign-in. Records that already have an account are linked, never duplicated.</div>
     <div id="account-provisioning-notice" class="notice" hidden>Enable Cognito provisioning and live email delivery before inviting personnel.</div>
     <div id="account-summary" class="grid cards"></div>
+    <section class="section" id="learner-preview-section">
+      <h2>View as learner</h2>
+      <p class="muted">Developer only. Opens the selected driver's or office employee's actual training portal — their assigned courses, progress, assessment history, scores, and certificates — in a read-only, time-limited preview. You stay signed in as yourself: no password is used or reset and no learner session is created. The preview cannot change progress, submit assessments, generate certificates, alter accounts, or send notifications, and every preview is recorded in the audit log.</p>
+      <div id="learner-preview-picker">Loading accounts…</div>
+    </section>
     <section class="section">
       <h2>Authentication accounts</h2>
       <div class="toolbar section">
@@ -1726,6 +1745,7 @@ async function renderAccountManagement() {
     if (provisionNotice) provisionNotice.hidden = !accountFeatures.employeeLogins;
     renderAccountSummary();
     renderAccountTable();
+    renderLearnerPreviewPicker();
     renderInvitablePersonnel(invitable.personnel);
     const mailboxSection = document.querySelector("#account-mailbox-section");
     if (mailboxSection) {
@@ -1842,6 +1862,10 @@ function handleAccountAction(target) {
   const action = target.dataset.accountAction;
   const userId = target.dataset.userId;
   const refresh = (message) => () => { notify(message); renderAccountManagement(); };
+  if (action === "view-as-learner") {
+    void startLearnerPreview(userId);
+    return;
+  }
   if (action === "grant-admin" || action === "revoke-admin") {
     const grant = action === "grant-admin";
     if (!window.confirm(`${grant ? "Grant Administrator access to" : "Remove Administrator access from"} ${target.dataset.email}? Their employee training account remains unchanged.`)) return;
@@ -1988,8 +2012,9 @@ function renderCertificate() {
 
 // Authenticated mode: certificates come from the participant's completed server training records.
 async function renderBackendCertificates() {
-  const user = backendUser;
-  main.innerHTML = `<div class="page-head"><div><h1>My certificates</h1><p class="lead">Completion certificates for the courses you have passed.</p></div></div><div id="certificate-list" class="card empty">Loading your completions…</div>`;
+  const user = portalUser();
+  const preview = learnerPreview;
+  main.innerHTML = `<div class="page-head"><div><h1>My certificates</h1><p class="lead">Completion certificates for the courses you have passed.</p></div></div>${preview ? '<div class="notice warning preview-readonly-notice">Learner preview is read-only: certificates are shown as the learner sees them, but cannot be printed or downloaded on their behalf.</div>' : ""}<div id="certificate-list" class="card empty">Loading your completions…</div>`;
   let completed = [];
   try {
     completed = (await loadMyCourses()).filter((course) => course.status === "Completed");
@@ -1998,7 +2023,7 @@ async function renderBackendCertificates() {
     if (target) target.outerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
     return;
   }
-  if (backendUser !== user || view !== "certificate") return;
+  if (learnerPreview !== preview || (!preview && backendUser !== user) || view !== "certificate") return;
   const target = document.querySelector("#certificate-list");
   if (!target) return;
   if (!completed.length) {
@@ -2011,6 +2036,12 @@ async function renderBackendCertificates() {
     ${certificateListMarkup(completed.map((course) => ({
       id: course.assignmentId, recipient: name, employeeId, course: course.title, completedAt: course.completedAt, score: course.score
     })))}`;
+  if (preview) {
+    for (const button of main.querySelectorAll("[data-certificate-action]")) {
+      button.disabled = true;
+      button.title = "Certificates cannot be generated in learner preview";
+    }
+  }
 }
 
 async function renderSecuritySettings() {
@@ -2105,6 +2136,110 @@ async function renderSecuritySettings() {
   } catch (error) { showError(error); }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Developer "View as learner" preview
+// ---------------------------------------------------------------------------------------------
+const previewBanner = document.querySelector("#learner-preview-banner");
+
+function previewLearnerLabel(learner) {
+  const role = learner.role === "office_employee" ? "Office employee" : "Driver";
+  return `${learner.displayName || learner.email}${learner.employeeId ? ` · ${learner.employeeId}` : ""} · ${role}`;
+}
+
+function previewRemainingText() {
+  const remaining = Math.max(0, Math.ceil((new Date(learnerPreview.expiresAt).getTime() - Date.now()) / 1000));
+  const minutes = Math.floor(remaining / 60);
+  const seconds = remaining % 60;
+  return { remaining, text: `${minutes}:${String(seconds).padStart(2, "0")} remaining` };
+}
+
+function renderPreviewBanner() {
+  clearInterval(previewTimer);
+  if (!previewBanner) return;
+  if (!learnerPreview || !backendUser) {
+    previewBanner.hidden = true;
+    previewBanner.innerHTML = "";
+    document.body.classList.remove("learner-preview-active");
+    return;
+  }
+  const learner = learnerPreview.learner;
+  previewBanner.hidden = false;
+  document.body.classList.add("learner-preview-active");
+  previewBanner.innerHTML = `
+    <div class="preview-banner-copy">
+      <span class="preview-banner-tag">Developer preview</span>
+      <span>Viewing as <span class="preview-banner-learner" data-preview-learner="${escapeHtml(learner.id)}">${escapeHtml(previewLearnerLabel(learner))}</span></span>
+      <span class="preview-banner-meta">Read-only · signed in as ${escapeHtml(backendUser.email)}${learner.accountStatus && learner.accountStatus !== "active" ? ` · learner account ${escapeHtml(learner.accountStatus.replaceAll("_", " "))}` : ""}</span>
+    </div>
+    <div class="preview-banner-actions">
+      <span class="preview-banner-timer" id="preview-banner-timer" aria-label="Preview time remaining"></span>
+      <button class="btn small exit-preview" type="button" id="exit-learner-preview">Exit Preview</button>
+    </div>`;
+  const tick = () => {
+    if (!learnerPreview) return;
+    const timer = document.querySelector("#preview-banner-timer");
+    const { remaining, text } = previewRemainingText();
+    if (timer) {
+      timer.textContent = text;
+      timer.classList.toggle("ending", remaining <= 60);
+    }
+    if (!remaining) {
+      clearInterval(previewTimer);
+      void exitLearnerPreview("expired");
+    }
+  };
+  tick();
+  previewTimer = setInterval(tick, 1000);
+}
+
+async function startLearnerPreview(userId) {
+  try {
+    const { preview } = await apiRequest("/api/developer/learner-preview", { method: "POST", body: { userId } });
+    learnerPreview = preview;
+    if (dialog.open) dialog.close();
+    dialog.innerHTML = "";
+    view = "dashboard";
+    render();
+    notify(`Previewing the learner portal as ${preview.learner.displayName || preview.learner.email}. This view is read-only.`);
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+// Ends the preview on the server (also when it has already expired there) and returns to Account management.
+async function exitLearnerPreview(reason = "exit") {
+  const wasActive = Boolean(learnerPreview);
+  clearInterval(previewTimer);
+  learnerPreview = null;
+  try {
+    await apiRequest("/api/developer/learner-preview/exit", { method: "POST" });
+  } catch (error) {
+    if (!/sign in|session/i.test(error.message)) notify(error.message);
+  }
+  if (!backendUser) return;
+  if (dialog.open) dialog.close();
+  dialog.innerHTML = "";
+  view = "accounts";
+  render();
+  if (wasActive) notify(reason === "expired" ? "The learner preview expired and was closed." : "Learner preview ended.");
+}
+
+function learnerAccounts() {
+  return accountDirectory.filter((account) => ["driver", "office_employee"].includes(account.role) && account.staffAccess !== "developer");
+}
+
+function renderLearnerPreviewPicker() {
+  const target = document.querySelector("#learner-preview-picker");
+  if (!target) return;
+  const learners = learnerAccounts();
+  target.innerHTML = learners.length ? `<form class="account-preview-form" id="learner-preview-form">
+      <div class="field"><label for="learner-preview-select">Driver or office employee account</label>
+        <select id="learner-preview-select" name="userId" required><option value="">Choose a learner…</option>${learners.map((account) =>
+          `<option value="${escapeHtml(account.id)}">${escapeHtml(account.displayName)} · ${escapeHtml(account.personnelId || account.email)} · ${account.role === "office_employee" ? "Office employee" : "Driver"}</option>`).join("")}</select></div>
+      <button class="btn" type="submit">View as learner</button>
+    </form>` : '<p class="muted">No driver or office employee accounts exist yet.</p>';
+}
+
 function render() {
   if (backendUser?.mfaSetupRequired) { view = "security-settings"; personalWorkspace = false; }
   if (!canSwitchWorkspace()) personalWorkspace = false;
@@ -2114,6 +2249,8 @@ function render() {
     if (dropdownNav) dropdownNav.innerHTML = "";
     renderMobileNav([]);
     breadcrumb.textContent = "Sign in";
+    learnerPreview = null;
+    renderPreviewBanner();
     // Drop any dialog content (e.g. an administrator's assessment preview) once the session ends.
     if (dialog.open) dialog.close();
     dialog.innerHTML = "";
@@ -2143,13 +2280,15 @@ function render() {
     return;
   }
   if (backendMode && backendUser) {
-    setParticipantRole(backendUser.role);
-    selectedRole = isStaffWorkspace() ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
+    setParticipantRole(portalUser().role);
+    setParticipantPreview(Boolean(learnerPreview));
+    selectedRole = isStaffWorkspace() ? "admin" : (portalUser().officeEmployeeId || portalUser().driverId);
     // Initialize session manager for authenticated users
     if (!getSessionManager()) {
       initializeSessionManager();
     }
   }
+  renderPreviewBanner();
   if (!availableViews().some(([id]) => id === view) && !(backendMode && !isStaffWorkspace() && view === "my-course")) view = "dashboard";
   renderNav();
   const renderers = {
@@ -2190,9 +2329,11 @@ async function initializeBackendMode() {
     try {
       const session = await apiRequest("/api/session");
       backendUser = session.user;
+      learnerPreview = session.preview || null;
     } catch (error) {
       if (!/sign in|session is invalid|expired/i.test(error.message)) throw error;
       backendUser = null;
+      learnerPreview = null;
     }
     render();
     return true;
@@ -2845,7 +2986,20 @@ function certificateHtml(assignment) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Delgado LMS Certificate</title><style>body{font-family:Aptos,"Segoe UI",-apple-system,BlinkMacSystemFont,Arial,sans-serif;text-align:center;padding:10vh 8vw;color:#17324a;background:#f7fafc}.certificate{border:10px double #c6922c;padding:4rem;background:#fff}.name{font-size:2rem;font-weight:bold;margin:1.5rem;color:#174d78}small{color:#5e7182}</style></head><body><article class="certificate"><p>DELGADO LOGISTICS • TRAINING CENTER</p><h1 style="color:#174d78">Certificate of Completion</h1><p>This certifies that</p><div class="name">${escapeHtml(driver?.name)}</div><p>completed <strong>${escapeHtml(course?.title)}</strong></p><p>Employee ID ${escapeHtml(driver?.id)} · Completed ${formatDate(assignment.completedAt)} · Score ${assignment.score}%</p><small>Demonstration certificate — not an official compliance record</small></article></body></html>`;
 }
 
+// Certificates are never generated (printed or exported) on a learner's behalf during a preview. The capture
+// phase runs before certificate.js's document-level handler, so the action is stopped before it starts.
 document.addEventListener("click", (event) => {
+  if (!learnerPreview || !event.target.closest("[data-certificate-action]")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  notify("Learner preview is read-only. Certificates cannot be generated for this learner.");
+}, true);
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest("#exit-learner-preview")) {
+    void exitLearnerPreview("exit");
+    return;
+  }
   if (event.target.closest("#nav-toggle")) {
     // Compact widths: the brand button in the top bar toggles the white dropdown.
     setDropdownOpen(!dropdownNav?.classList.contains("is-open"));
@@ -3149,6 +3303,12 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("submit", (event) => {
+  if (event.target.id === "learner-preview-form") {
+    event.preventDefault();
+    const userId = new FormData(event.target).get("userId");
+    if (userId) void startLearnerPreview(String(userId));
+    return;
+  }
   if (event.target.id === "backend-course-form") {
     event.preventDefault();
     submitBackendCourseForm(event.target);
@@ -3486,6 +3646,8 @@ async function signOut(inactivity) {
     destroySessionManager();
     backendUser = null;
     personalWorkspace = false;
+    learnerPreview = null;
+    clearInterval(previewTimer);
     view = "dashboard";
     if (result?.logoutUrl) { window.location.assign(result.logoutUrl); return; }
     if (inactivity) { window.location.assign("/?sessionTimeout=true"); return; }

@@ -161,9 +161,11 @@ async function expireStaleAttempts(db, userId) {
   );
 }
 
-export async function listMyCourses(db, user) {
+// `readOnly` (Developer "View as learner" previews) skips the stale-attempt sweep so a preview never writes
+// to the learner's records; such attempts are still reported as in progress until the learner's own visit.
+export async function listMyCourses(db, user, { readOnly = false } = {}) {
   const scope = participantScope(user);
-  await expireStaleAttempts(db, user.id);
+  if (!readOnly) await expireStaleAttempts(db, user.id);
   const result = await db.query(
     `${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.status <> 'Canceled'
      ORDER BY (ta.status = 'Open') DESC, ta.due_date, COALESCE(c.title, t.title)`,
@@ -212,8 +214,8 @@ function mapAttempt(row) {
 }
 
 /** Full course record for the viewer: content with per-item progress, lesson text, and the attempt history. */
-export async function getMyCourse(db, user, assignmentId) {
-  await expireStaleAttempts(db, user.id);
+export async function getMyCourse(db, user, assignmentId, { readOnly = false } = {}) {
+  if (!readOnly) await expireStaleAttempts(db, user.id);
   const row = await assignmentRow(db, user, assignmentId);
   const summary = mapAssignment(row);
   const content = row.course_id
@@ -420,6 +422,6 @@ export function assessmentCard(course) {
 }
 
 /** Assessments visible in "My tests": only those attached to the participant's own training assignments. */
-export async function listAssignedAssessments(db, user) {
-  return (await listMyCourses(db, user)).map(assessmentCard);
+export async function listAssignedAssessments(db, user, options = {}) {
+  return (await listMyCourses(db, user, options)).map(assessmentCard);
 }

@@ -32,7 +32,7 @@ async function checkBackend() {
 
   // No backend, use prototype app
   console.log("Using prototype mode (no backend)");
-  const { initializeApp } = await import("./app.js?v=20261228");
+  const { initializeApp } = await import("./app.js?v=20261229");
   initializeApp();
   console.log("LMS initialized in prototype mode");
 }

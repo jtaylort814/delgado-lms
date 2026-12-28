@@ -66,6 +66,11 @@ let participantRole = "driver";
 export function setParticipantRole(role) {
   participantRole = role === "office_employee" ? "office_employee" : "driver";
 }
+// Developer "View as learner" preview: the server refuses every write, so the UI never offers to start a test.
+let participantPreview = false;
+export function setParticipantPreview(active) {
+  participantPreview = Boolean(active);
+}
 function participantApi() {
   return participantRole === "office_employee" ? "/api/office" : "/api/driver";
 }
@@ -345,7 +350,9 @@ function assessmentCard(test) {
     detail = `<p class="assessment-result failed">Latest score ${test.score}% · ${test.passingScore}% required.</p>`;
   }
   const button = test.status === "Open"
-    ? `<button class="btn" data-backend-action="start-test" data-id="${escapeHtml(test.id)}" ${locked ? "disabled" : ""}>${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button>`
+    ? (participantPreview
+      ? `<button class="btn" type="button" disabled title="Assessments cannot be started in learner preview">${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button>`
+      : `<button class="btn" data-backend-action="start-test" data-id="${escapeHtml(test.id)}" ${locked ? "disabled" : ""}>${test.hasInProgress ? "Resume test" : test.attemptsUsed ? "Retake test" : "Start test"}</button>`)
     : `<button class="btn secondary" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(test.assignmentId)}">Review course</button>`;
   return `<article class="card test-card" data-assignment-id="${escapeHtml(test.assignmentId)}" data-test-id="${escapeHtml(test.id)}">
     <span class="badge ${status.css}">${status.text}</span>
@@ -358,7 +365,7 @@ function assessmentCard(test) {
 
 export function renderDriverTests() {
   clearInterval(driverTimer);
-  backendUi.main.innerHTML = `<div class="page-head"><div><h1>My tests</h1><p class="lead">Assessments for the courses assigned to you. Each one unlocks after its training material is complete and is generated and graded by the Delgado LMS server.</p></div></div><div id="driver-test-content"><div class="card empty">Loading your assessments…</div></div>`;
+  backendUi.main.innerHTML = `<div class="page-head"><div><h1>My tests</h1><p class="lead">Assessments for the courses assigned to you. Each one unlocks after its training material is complete and is generated and graded by the Delgado LMS server.</p></div></div>${participantPreview ? '<div class="notice warning preview-readonly-notice">Learner preview is read-only: assessments cannot be started or submitted on this learner\'s behalf.</div>' : ""}<div id="driver-test-content"><div class="card empty">Loading your assessments…</div></div>`;
   apiRequest(`${participantApi()}/tests`).then(({ tests }) => {
     const target = document.querySelector("#driver-test-content");
     if (!target) return;
@@ -369,6 +376,10 @@ export function renderDriverTests() {
 }
 
 async function startDriverTest(testId) {
+  if (participantPreview) {
+    announce("Learner preview is read-only. Assessments cannot be started.", true);
+    return;
+  }
   const { attempt } = await apiRequest(`${participantApi()}/tests/${testId}/attempts`, { method: "POST" });
   activeAttempt = attempt;
   showDriverAttempt();

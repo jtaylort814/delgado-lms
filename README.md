@@ -119,6 +119,7 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 - **Editable email templates**: Invitation and password reset emails can be customized with dynamic placeholders
 - **Development mailbox**: Until production email delivery is configured, account emails are recorded as “Simulated” in the notification outbox and shown (with their secure links) in Account management
 - **Audit trail**: Every invitation, activation, suspension, reactivation, template change, and password reset is recorded in the append-only audit log
+- **View as learner (Developer only)**: From Account management the Developer can select any existing driver or office employee account and open that learner's *actual* portal — assigned courses, saved progress and resume position, assessment history, scores, and certificates — in a read-only preview. The Developer stays signed in as themselves: no learner password is read or reset, no Cognito session is impersonated, and the Developer's session cookie is unchanged. The preview is a separate server-side record (`learner_preview_sessions`) referenced by its own HttpOnly cookie, expires automatically (`LEARNER_PREVIEW_MINUTES`, default 30), and is ended by **Exit Preview**, sign-out, or starting another preview. While it is active the server refuses every non-read request (`403`, `previewReadOnly: true`) so the preview can never change course progress, submit assessments, generate certificates, alter accounts, or trigger notifications, and learner-portal reads skip the side effects a learner's own visit would cause. A persistent banner names the previewed learner, states the session is read-only, counts down to expiry, and offers Exit Preview. Administrators and learners are refused by the server (`403`, audited). Audit events: `Learner preview started`, `Learner preview ended` (exit / expired / replaced / signed_out), `Learner preview write blocked`, `Learner preview denied`.
 
 ### Core Features
 - **Branded Login Page**: Delgado Logistics branded authentication interface with a Forgot Password link
@@ -241,6 +242,9 @@ LOCAL_OFFICE_PASSWORD=local-only-change-me
 LOCAL_OFFICE_EMPLOYEE_ID=OFFICE-LOCAL
 
 SESSION_SECRET=local-only-session-signing-key-change-me
+
+# Developer "View as learner" previews expire after this many minutes (1-120, default 30)
+LEARNER_PREVIEW_MINUTES=30
 ```
 
 ### Production Configuration
@@ -312,6 +316,12 @@ AWS_REGION=us-east-1
 - `POST /api/my/courses/:assignmentId/attempts` - Start or resume the course assessment (409 until required materials are complete)
 - `POST /api/my/courses/:assignmentId/attempts/:attemptId/submit` - Submit answers (`{ "answers": { questionId: optionIndex }, "acknowledged": true }`); returns the graded result and the updated course record
 - `GET /api/courses/:courseId/content/:contentId/file` - Course material file (administrators, or employees assigned to the course)
+
+### View as learner (Developer only)
+- `POST /api/developer/learner-preview` - Start a read-only, time-limited preview of a driver or office employee account (`{ "userId": "…" }`); sets the `delgado_preview` cookie, returns `{ preview: { id, expiresAt, learner: {…} } }`. Administrators and learners receive 403 (audited)
+- `POST /api/developer/learner-preview/exit` - End the active preview and clear its cookie
+- `GET /api/session` - Includes `preview` (or `null`) so the banner survives reloads
+- While a preview is active, `GET /api/my/courses`, `GET /api/my/courses/:assignmentId` and `GET /api/driver|office/tests` return the previewed learner's records, and every non-read request is refused with `403 { previewReadOnly: true }`
 
 ### Audit & Monitoring
 - `GET /api/health` - Health check
