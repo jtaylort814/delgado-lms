@@ -28,7 +28,13 @@ const assignmentSelect = `
     (SELECT count(*)::int FROM course_progress cp JOIN course_content cc ON cc.id = cp.content_id
        WHERE cp.assignment_id = ta.id AND cc.course_id = c.id AND cc.required AND cp.percent >= 100) AS completed_required_count,
     (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status = 'in-progress') AS in_progress_attempts,
-    (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status <> 'in-progress') AS attempts_used
+    (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status <> 'in-progress') AS attempts_used,
+    (SELECT json_build_object('contentId', cp.content_id, 'title', cc.title, 'type', cc.content_type, 'percent', cp.percent,
+                              'position', cp.position, 'savedAt', cp.updated_at)
+       FROM course_progress cp JOIN course_content cc ON cc.id = cp.content_id
+       WHERE cp.assignment_id = ta.id AND cc.course_id = c.id AND cp.percent < 100
+       ORDER BY cp.updated_at DESC LIMIT 1) AS resume_point,
+    (SELECT max(cp.updated_at) FROM course_progress cp WHERE cp.assignment_id = ta.id) AS last_progress_at
   FROM training_assignments ta
   JOIN tests t ON t.id = ta.test_id
   LEFT JOIN courses c ON c.id = t.course_id`;
@@ -49,6 +55,43 @@ export function actionFor(summary) {
   if (summary.attemptsRemaining <= 0 && !summary.hasInProgressAttempt) return "review";
   if (summary.progressPercent > 0 || summary.startedAt || summary.attemptsUsed > 0 || summary.hasInProgressAttempt) return "continue";
   return "start";
+}
+
+const POSITION_KEY = /^[a-z][a-zA-Z0-9]{0,31}$/;
+
+/**
+ * A saved position is a small flat object of non-negative finite numbers keyed by the viewer that wrote it
+ * (for example { page, pageCount }, { slide, slideCount } or { seconds, duration }). Anything else is rejected
+ * so the record can never carry arbitrary client payloads.
+ */
+export function normalizePosition(input) {
+  if (input === undefined || input === null) return null;
+  if (typeof input !== "object" || Array.isArray(input)) throw new ClientError("Position must be an object of numeric values.");
+  const entries = Object.entries(input);
+  if (!entries.length) return null;
+  if (entries.length > 8) throw new ClientError("Position may contain at most 8 values.");
+  const position = {};
+  for (const [key, value] of entries) {
+    if (!POSITION_KEY.test(key)) throw new ClientError(`Position key "${key}" is not allowed.`);
+    const number = Number(value);
+    if (typeof value !== "number" || !Number.isFinite(number) || number < 0) throw new ClientError(`Position "${key}" must be a non-negative number.`);
+    position[key] = Math.round(number * 1000) / 1000;
+  }
+  return position;
+}
+
+/** The place Resume Course returns to: the most recently saved, still-unfinished content item (open assignments only). */
+function mapResumePoint(row) {
+  const point = row.resume_point;
+  if (!point || row.status !== "Open" || row.archived_at) return null;
+  return {
+    contentId: point.contentId,
+    title: point.title,
+    type: point.type,
+    percent: Number(point.percent || 0),
+    position: point.position || null,
+    savedAt: point.savedAt
+  };
 }
 
 export function mapAssignment(row) {
@@ -96,7 +139,9 @@ export function mapAssignment(row) {
     acknowledgmentRequired: Boolean(row.acknowledgment_required),
     requireContentBeforeAssessment: row.require_uploads !== false,
     resourceUrl: row.resource_url || "",
-    archived: Boolean(row.archived_at)
+    archived: Boolean(row.archived_at),
+    lastProgressAt: row.last_progress_at || null,
+    resume: mapResumePoint(row)
   };
   summary.action = actionFor(summary);
   summary.canStartAssessment = summary.status === "Open" && !summary.archived && summary.assessment.published
@@ -148,7 +193,8 @@ function mapContent(row) {
     hasFile: Boolean(row.object_key),
     percent: Number(row.percent || 0),
     completed: Number(row.percent || 0) >= 100,
-    completedAt: row.completed_at || null
+    completedAt: row.completed_at || null,
+    position: row.position || null
   };
 }
 
@@ -172,7 +218,7 @@ export async function getMyCourse(db, user, assignmentId) {
   const summary = mapAssignment(row);
   const content = row.course_id
     ? (await db.query(
-      `SELECT cc.*, cp.percent, cp.completed_at
+      `SELECT cc.*, cp.percent, cp.completed_at, cp.position
        FROM course_content cc
        LEFT JOIN course_progress cp ON cp.content_id = cc.id AND cp.assignment_id = $1
        WHERE cc.course_id = $2
@@ -221,24 +267,31 @@ export async function refreshAssignmentProgress(db, assignmentId) {
   return percent;
 }
 
-/** Saves progress for one content item; progress only ever moves forward. */
-export async function saveContentProgress(db, user, assignmentId, contentId, percentInput) {
+/**
+ * Saves progress for one content item; progress only ever moves forward. The optional position records
+ * where the participant is inside the item (page, slide, seconds) and follows the furthest point reached,
+ * so a later visit to an earlier page never moves the resume point backwards.
+ */
+export async function saveContentProgress(db, user, assignmentId, contentId, percentInput, positionInput) {
   const percent = Number(percentInput);
   if (!Number.isInteger(percent) || percent < 0 || percent > 100) throw new ClientError("Progress must be a whole number between 0 and 100.");
+  const position = normalizePosition(positionInput);
   const row = await assignmentRow(db, user, assignmentId);
   if (!row.course_id) throw new ClientError("This assignment has no training content.", 409);
   const content = (await db.query("SELECT id FROM course_content WHERE id = $1 AND course_id = $2", [contentId, row.course_id])).rows[0];
   if (!content) throw new NotFoundError("Training content not found.");
   if (row.status === "Open" && !row.archived_at) {
     await db.query(
-      `INSERT INTO course_progress (id, assignment_id, content_id, user_id, percent, completed_at)
-       VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 >= 100 THEN now() END)
+      `INSERT INTO course_progress (id, assignment_id, content_id, user_id, percent, completed_at, position)
+       VALUES ($1, $2, $3, $4, $5, CASE WHEN $5 >= 100 THEN now() END, $6::jsonb)
        ON CONFLICT (assignment_id, content_id) DO UPDATE SET
          percent = GREATEST(course_progress.percent, EXCLUDED.percent),
          completed_at = CASE WHEN GREATEST(course_progress.percent, EXCLUDED.percent) >= 100
            THEN COALESCE(course_progress.completed_at, now()) ELSE course_progress.completed_at END,
+         position = CASE WHEN EXCLUDED.percent >= course_progress.percent
+           THEN COALESCE(EXCLUDED.position, course_progress.position) ELSE course_progress.position END,
          updated_at = now()`,
-      [randomUUID(), assignmentId, contentId, user.id, percent]
+      [randomUUID(), assignmentId, contentId, user.id, percent, position ? JSON.stringify(position) : null]
     );
     await refreshAssignmentProgress(db, assignmentId);
   }

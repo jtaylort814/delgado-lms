@@ -20,7 +20,7 @@ async function checkBackend() {
       
       // Backend is available, initialize auth system
       console.log("Backend available, initializing auth system");
-      const { initializeAuth } = await import("./auth-system.js?v=20261219");
+      const { initializeAuth } = await import("./auth-system.js?v=20261228");
       await initializeAuth(data.authMode);
       console.log("Auth system initialized");
       return;
@@ -32,7 +32,7 @@ async function checkBackend() {
 
   // No backend, use prototype app
   console.log("Using prototype mode (no backend)");
-  const { initializeApp } = await import("./app.js?v=20261219");
+  const { initializeApp } = await import("./app.js?v=20261228");
   initializeApp();
   console.log("LMS initialized in prototype mode");
 }

@@ -360,6 +360,9 @@ CREATE TABLE IF NOT EXISTS course_progress (
   UNIQUE (assignment_id, content_id)
 );
 CREATE INDEX IF NOT EXISTS course_progress_user ON course_progress (user_id, assignment_id);
+-- Last saved position inside a content item (PDF page, slide, video seconds) so Resume Course can return the
+-- participant to the exact place they left off rather than an estimate derived from the percentage.
+ALTER TABLE course_progress ADD COLUMN IF NOT EXISTS position JSONB;
 
 CREATE TABLE IF NOT EXISTS notification_settings (
   notification_type TEXT PRIMARY KEY,

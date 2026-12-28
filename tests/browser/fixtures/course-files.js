@@ -1,18 +1,20 @@
 // Tiny, valid training files generated in-memory for the course delivery browser tests.
 import JSZip from "jszip";
 
-/** A two-page PDF that pdf.js can open and render. */
-export function samplePdf() {
+/** A small PDF (two pages unless specified) that pdf.js can open and render. */
+export function samplePdf(pageCount = 2) {
+  const pageIds = Array.from({ length: pageCount }, (_, index) => `${index + 3} 0 R`);
+  const contentId = pageCount + 3;
+  const fontId = pageCount + 4;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>",
+    `<< /Type /Pages /Kids [${pageIds.join(" ")}] /Count ${pageCount} >>`,
+    ...pageIds.map(() => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${contentId} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`),
     null,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
   ];
   const stream = "BT /F1 18 Tf 20 100 Td (Delgado training) Tj ET";
-  objects[4] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
+  objects[contentId - 1] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
   let body = "%PDF-1.4\n";
   const offsets = [];
   objects.forEach((object, index) => {

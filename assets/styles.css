@@ -1633,3 +1633,162 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
 .credential-list { display: grid; grid-template-columns: max-content 1fr; gap: .5rem 1rem; margin: 1rem 0 0; }
 .credential-list dt { font-weight: 700; color: var(--navy); }
 .credential-list dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ---------------------------------------------------------------------------------------------
+   Learner experience (driver / office employee portals)
+   Status is always shown three ways — label text, a shape glyph, and a colour from a palette that stays
+   distinct under deuteranopia / protanopia / tritanopia — so no state relies on colour alone.
+   --------------------------------------------------------------------------------------------- */
+:root {
+  --status-completed: #006d4e;
+  --status-completed-soft: #ddf3ea;
+  --status-progress: #7a4a00;
+  --status-progress-soft: #fff1cc;
+  --status-neutral: #3d5468;
+  --status-neutral-soft: #e9eef3;
+  --status-overdue: #a3290c;
+  --status-overdue-soft: #fde3d9;
+  --status-expired: #5f3b7a;
+  --status-expired-soft: #f1eafa;
+}
+
+.learner-header .learner-greeting strong { color: var(--navy); font-weight: 700; }
+.learner-header .user-info { align-self: center; }
+
+/* Overview: completion ring beside the statistic cards */
+.learner-overview { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1.5rem 2rem; align-items: center; margin-bottom: 1.5rem; padding: 1.5rem; }
+.overview-ring { display: grid; justify-items: center; gap: .55rem; }
+.overview-ring-caption { max-width: 170px; margin: 0; color: var(--muted); font-size: .85rem; font-weight: 600; line-height: 1.4; text-align: center; }
+.learner-stats { margin-bottom: 0; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 1rem; }
+.learner-stats .stat-card { gap: .9rem; padding: 1rem 1.1rem; }
+.learner-stats .stat-icon { font-size: 26px; color: var(--navy); }
+.learner-stats .stat-content h3 { margin-bottom: .45rem; font-size: 12px; }
+.learner-stats .stat-value { margin-bottom: .25rem; color: var(--navy); }
+
+/* Completion ring (SVG arc + repeated numeric value) */
+.completion-ring { position: relative; display: inline-grid; flex: 0 0 auto; place-items: center; width: var(--ring-size, 120px); height: var(--ring-size, 120px); }
+.completion-ring svg { display: block; width: 100%; height: 100%; }
+.completion-ring .ring-track { fill: none; stroke: #dbe4ec; }
+.completion-ring .ring-value { fill: none; stroke: var(--blue); stroke-linecap: round; transition: stroke-dashoffset .6s ease; }
+.completion-ring.completed .ring-value { stroke: var(--status-completed); }
+.completion-ring.in-progress .ring-value { stroke: var(--status-progress); }
+.completion-ring.overdue .ring-value, .completion-ring.failed .ring-value { stroke: var(--status-overdue); }
+.completion-ring.expired .ring-value { stroke: var(--status-expired); }
+.completion-ring .ring-text { position: absolute; inset: 0; display: grid; place-content: center; gap: .05rem; text-align: center; line-height: 1; pointer-events: none; }
+.completion-ring .ring-text strong { font-size: calc(var(--ring-size, 120px) * .24); font-weight: 800; color: var(--navy); letter-spacing: -.02em; }
+.completion-ring .ring-text span { color: var(--muted); font-size: calc(var(--ring-size, 120px) * .1); font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+
+/* "Continue where you left off" */
+.resume-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 1.25rem; align-items: center; margin-bottom: 1.5rem; border-left: 6px solid var(--gold); background: linear-gradient(135deg, #ffffff 0%, #f2f7fb 100%); }
+.resume-card .eyebrow { display: block; }
+.resume-card h2 { margin: .2rem 0 .3rem; font-size: 1.3rem; overflow-wrap: anywhere; }
+.resume-card-meta { margin: 0; color: var(--muted); font-size: .9rem; line-height: 1.5; }
+.resume-card-actions .btn { white-space: nowrap; }
+
+/* Course section header with filter chips. The chip row scrolls sideways; the grid track is pinned to the
+   column width so the row's intrinsic width can never widen the page on a phone. */
+.dashboard-sections { grid-template-columns: minmax(0, 1fr); }
+.dashboard-sections > .section { min-width: 0; }
+.section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; margin-bottom: 1.25rem; }
+.section-head h2 { margin: 0; }
+.course-filters { display: flex; gap: .4rem; min-width: 0; max-width: 100%; padding-bottom: .15rem; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.filter-chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .4rem; min-height: 36px; padding: .35rem .8rem; border: 1px solid #c5d3de; border-radius: 999px; background: #fff; color: var(--ink); font-size: .82rem; font-weight: 600; white-space: nowrap; transition: background-color .15s ease, color .15s ease; }
+.filter-chip:hover { background: var(--blue-soft); }
+.filter-chip.active { border-color: var(--navy); background: var(--navy); color: #fff; }
+.filter-count { display: inline-grid; place-items: center; min-width: 1.4rem; padding: 0 .35rem; border-radius: 999px; background: rgba(17, 39, 64, .08); font-size: .72rem; font-weight: 700; }
+.filter-chip.active .filter-count { background: rgba(255, 255, 255, .22); }
+.filter-empty { margin: 0; }
+.filter-empty[hidden] { display: none; }
+
+/* Course cards */
+.course-assignment { position: relative; border-left: 5px solid var(--status-neutral); }
+.course-assignment.in-progress { border-left-color: var(--status-progress); }
+.course-assignment.due-soon { border-left-color: var(--status-progress); }
+.course-assignment.overdue { border-left-color: var(--status-overdue); }
+.course-assignment.completed { border-left-color: var(--status-completed); }
+.course-assignment.closed { border-left-color: var(--status-expired); }
+.course-assignment[hidden] { display: none; }
+.course-facts { list-style: none; display: flex; flex-wrap: wrap; gap: .35rem .45rem; margin: 0; padding: 0; }
+.fact { display: inline-flex; align-items: center; gap: .3rem; padding: .22rem .55rem; border-radius: 6px; background: #f1f5f8; color: var(--status-neutral); font-size: .75rem; font-weight: 600; line-height: 1.3; }
+.fact::before { font-style: normal; font-weight: 400; }
+.fact.due::before { content: "📅" / ""; }
+.fact.duration::before { content: "⏱" / ""; }
+.fact.items::before { content: "📄" / ""; }
+.fact.assessment::before { content: "📝" / ""; }
+.fact.attempts::before { content: "🔁" / ""; }
+.fact.due.soon { background: var(--status-progress-soft); color: var(--status-progress); }
+.fact.due.overdue { border: 1px solid #e4a390; background: var(--status-overdue-soft); color: var(--status-overdue); }
+.course-assignment-progress { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .75rem; align-items: center; }
+.course-assignment-progress-text { display: grid; gap: .3rem; min-width: 0; }
+.course-assignment-progress .progress { min-width: 0; }
+.resume-hint { color: var(--blue-dark); font-weight: 700; overflow-wrap: anywhere; }
+
+/* Status badges on learner surfaces: glyph + label */
+.course-assignment .badge, .resume-card .badge, .training-history .badge, #course-viewer-meta .badge { gap: .32rem; padding: .28rem .6rem .28rem .5rem; }
+.course-assignment .badge::before, .resume-card .badge::before, .training-history .badge::before, #course-viewer-meta .badge::before { font-weight: 900; line-height: 1; }
+.course-assignment .badge.completed::before, .training-history .badge.completed::before, #course-viewer-meta .badge.completed::before { content: "✓" / ""; }
+.course-assignment .badge.in-progress::before, .training-history .badge.in-progress::before, #course-viewer-meta .badge.in-progress::before { content: "◐" / ""; }
+.course-assignment .badge.not-started::before, .training-history .badge.not-started::before, #course-viewer-meta .badge.not-started::before { content: "○" / ""; }
+.course-assignment .badge.overdue::before, .training-history .badge.overdue::before, #course-viewer-meta .badge.overdue::before { content: "!" / ""; }
+.course-assignment .badge.failed::before, .training-history .badge.failed::before, #course-viewer-meta .badge.failed::before { content: "✕" / ""; }
+.course-assignment .badge.expired::before, .training-history .badge.expired::before, #course-viewer-meta .badge.expired::before { content: "⏱" / ""; }
+.badge.completed { color: var(--status-completed); background: var(--status-completed-soft); }
+.badge.in-progress { color: var(--status-progress); background: var(--status-progress-soft); }
+.badge.not-started { color: var(--status-neutral); background: var(--status-neutral-soft); }
+.badge.overdue { color: var(--status-overdue); background: var(--status-overdue-soft); box-shadow: inset 0 0 0 1.5px var(--status-overdue); }
+.badge.failed { color: var(--status-overdue); background: var(--status-overdue-soft); }
+.badge.expired { color: var(--status-expired); background: var(--status-expired-soft); }
+
+/* Training history */
+.training-history { list-style: none; display: grid; gap: .6rem; margin: 0; padding: 0; }
+.training-history-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.history-main { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .75rem; min-width: 0; flex: 1 1 320px; }
+.history-main strong { overflow-wrap: anywhere; }
+.history-meta { flex-basis: 100%; color: var(--muted); font-size: .82rem; }
+.history-actions { display: flex; flex: 0 0 auto; gap: .4rem; }
+
+/* Course viewer outline header */
+.outline-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; font-size: .9rem; }
+.outline-head span { color: var(--muted); font-size: .78rem; font-weight: 600; white-space: nowrap; }
+
+/* Phones: participant bottom tab bar (the admin workspace keeps the dropdown only) */
+.mobile-nav, .mobile-nav[hidden] { display: none; }
+@media (max-width: 700px) and (min-height: 480px) {
+  .mobile-nav:not([hidden]) { position: fixed; right: 0; bottom: 0; left: 0; z-index: 40; display: flex; justify-content: space-around; gap: .25rem; padding: .35rem 1rem calc(.35rem + env(safe-area-inset-bottom)); border-top: 3px solid var(--gold); background: var(--navy); box-shadow: 0 -8px 24px rgba(17, 39, 64, .18); }
+  .mobile-nav-item { flex: 1 1 0; display: grid; justify-items: center; gap: .15rem; min-height: 56px; padding: .45rem .25rem; border: 0; border-radius: 10px; color: #c9d8e6; background: transparent; font-size: .7rem; font-weight: 600; line-height: 1.2; text-align: center; }
+  .mobile-nav-item.active { color: #fff; background: #1b3a57; box-shadow: inset 0 -3px 0 var(--gold); }
+  .mobile-nav-icon { font-size: 1.3rem; line-height: 1; }
+  .mobile-nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.has-mobile-nav .body { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  body.has-mobile-nav #toast { bottom: calc(88px + env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 1024px) {
+  .learner-header .user-info { align-self: start; }
+}
+
+@media (max-width: 700px) {
+  .learner-overview { grid-template-columns: minmax(0, 1fr); justify-items: center; padding: 1.2rem 1rem; }
+  .learner-stats { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+  .learner-stats .stat-card { grid-template-columns: 1fr; gap: .35rem; padding: .85rem .9rem; }
+  .learner-stats .stat-icon { font-size: 20px; }
+  .learner-stats .stat-value { font-size: 24px; }
+  .resume-card { grid-template-columns: auto minmax(0, 1fr); gap: .9rem 1rem; }
+  .resume-card-actions { grid-column: 1 / -1; }
+  .resume-card-actions .btn { width: 100%; }
+  .section-head { align-items: stretch; }
+  .course-filters { flex: 1 1 100%; }
+  .learner-header .user-info { flex-direction: column; gap: .5rem; width: 100%; }
+  .learner-header .info-block { display: flex; flex-wrap: wrap; gap: .25rem .5rem; }
+  .history-actions { width: 100%; }
+  .history-actions .btn { flex: 1 1 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .completion-ring .ring-value { transition: none; }
+}
+
+@media print {
+  .mobile-nav, .course-filters, .resume-card-actions, .history-actions { display: none !important; }
+  body.has-mobile-nav .body { padding-bottom: 0; }
+}

@@ -2,6 +2,18 @@
  * Dashboard UI Module
  * Handles rendering of dashboards for different user roles
  */
+import {
+  actionLabel,
+  completionRing,
+  courseListMarkup,
+  courseStats,
+  dueState,
+  formatDate,
+  groupCourses,
+  historyMarkup,
+  resumeCandidate,
+  resumeCardMarkup
+} from "./learning.js?v=20261228";
 
 export async function renderAdminDashboard(user, stats) {
   return `
@@ -95,150 +107,153 @@ export async function renderAdminDashboard(user, stats) {
   `;
 }
 
-export async function renderDriverDashboard(user, stats) {
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+}
+
+function plural(count, singular, pluralForm = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralForm}`;
+}
+
+// One sentence built only from the participant's own records; nothing is shown when there are none.
+function portalSummary(stats) {
+  if (!stats.assignedCourses) return "No training has been assigned to you yet. Assigned courses appear here automatically.";
+  if (stats.overdue) return `${plural(stats.overdue, "course is", "courses are")} overdue and need${stats.overdue === 1 ? "s" : ""} your attention.`;
+  if (stats.dueThisWeek) return `${plural(stats.dueThisWeek, "course is", "courses are")} due in the next 7 days.`;
+  if (stats.openCourses) return `${plural(stats.openCourses, "open course")} remaining · ${plural(stats.completedCourses, "course")} completed.`;
+  return "All of your assigned training is complete.";
+}
+
+function statCard(icon, title, value, detail) {
+  return `<div class="stat-card">
+    <div class="stat-icon" aria-hidden="true">${icon}</div>
+    <div class="stat-content">
+      <h3>${title}</h3>
+      <div class="stat-value">${value}</div>
+      <p class="stat-detail">${detail}</p>
+    </div>
+  </div>`;
+}
+
+function filterChip(filter, label, count, active = false) {
+  return `<button class="filter-chip ${active ? "active" : ""}" type="button" data-course-filter="${filter}" aria-pressed="${active}">${label} <span class="filter-count">${count}</span></button>`;
+}
+
+// Reminders are derived from due dates on the participant's own open assignments.
+function remindersMarkup(groups) {
+  const items = [
+    ...groups.overdue.map((course) => `<li class="notice error"><strong>${escapeHtml(course.title)}</strong> was due ${escapeHtml(formatDate(course.dueDate))}. <button class="link-button" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(course.assignmentId)}">${actionLabel(course)}</button></li>`),
+    ...groups.dueSoon.map((course) => `<li class="notice warning"><strong>${escapeHtml(course.title)}</strong> is ${escapeHtml(dueState(course)?.label.toLowerCase() || "due soon")}. <button class="link-button" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(course.assignmentId)}">${actionLabel(course)}</button></li>`)
+  ];
+  return items.length ? `<ul class="portal-notifications">${items.join("")}</ul>` : '<p class="text-muted">No reminders. Nothing is overdue or due in the next 7 days.</p>';
+}
+
+/**
+ * Driver / office employee portal. Everything on the page is derived from the participant's own training
+ * assignments as returned by the server (/api/my/courses): no placeholder counts or sample records.
+ */
+export function renderLearnerPortal(user, { courses = [], loadError = null } = {}) {
+  const isOffice = user.role === "office_employee";
+  const stats = courseStats(courses);
+  const groups = groupCourses(courses);
+  const resume = resumeCandidate(courses);
+  const name = user.displayName || "";
+  const employeeId = user.employeeId || (isOffice ? user.officeEmployeeId : user.driverId) || "—";
+  const chips = [
+    filterChip("all", "All", courses.length, true),
+    groups.overdue.length ? filterChip("overdue", "Overdue", groups.overdue.length) : "",
+    groups.dueSoon.length ? filterChip("due-soon", "Due soon", groups.dueSoon.length) : "",
+    groups.inProgress.length ? filterChip("in-progress", "In progress", groups.inProgress.length) : "",
+    groups.notStarted.length ? filterChip("not-started", "Not started", groups.notStarted.length) : "",
+    groups.completed.length ? filterChip("completed", "Completed", groups.completed.length) : ""
+  ].filter(Boolean).join("");
   return `
-    <div class="dashboard-header">
+    <div class="dashboard-header learner-header">
       <div class="dashboard-title">
-        <h1>Driver Training Portal</h1>
-        <p class="lead">Complete your required safety and compliance training</p>
+        <h1>${isOffice ? "Office Employee Training Portal" : "Driver Training Portal"}</h1>
+        <p class="lead learner-greeting">${name ? `Welcome back, <strong>${escapeHtml(name)}</strong>. ` : ""}${loadError ? "" : escapeHtml(portalSummary(stats))}</p>
       </div>
       <div class="user-info">
         <div class="info-block">
-          <label>Driver ID:</label>
-          <span>${user.employeeId || user.driverId || "—"}</span>
+          <label>${isOffice ? "Employee ID:" : "Driver ID:"}</label>
+          <span>${escapeHtml(employeeId)}</span>
         </div>
+        ${isOffice ? `<div class="info-block">
+          <label>Department:</label>
+          <span>${escapeHtml(user.department || "—")}</span>
+        </div>` : ""}
       </div>
     </div>
 
-    <div class="dashboard-grid">
-      <div class="stat-card">
-        <div class="stat-icon">📚</div>
-        <div class="stat-content">
-          <h3>Assigned Courses</h3>
-          <div class="stat-value">${stats?.assignedCourses || 0}</div>
-          <p class="stat-detail">${stats?.completedCourses || 0} completed</p>
-        </div>
-      </div>
+    ${loadError ? `<div class="notice error section">${escapeHtml(loadError.message)}</div>` : ""}
 
-      <div class="stat-card">
-        <div class="stat-icon">⏳</div>
-        <div class="stat-content">
-          <h3>Due This Week</h3>
-          <div class="stat-value">${stats?.dueThisWeek || 0}</div>
-          <p class="stat-detail">${stats?.overdue || 0} overdue</p>
-        </div>
+    <section class="card learner-overview" aria-label="Training overview">
+      <div class="overview-ring">
+        ${completionRing(stats.completionPercentage, { size: 136, stroke: 12, label: "Overall training completion", caption: "complete" })}
+        <p class="overview-ring-caption">${plural(stats.completedCourses, "course")} completed of ${stats.assignedCourses} assigned</p>
       </div>
+      <div class="dashboard-grid learner-stats">
+        ${statCard("📚", "Assigned Courses", stats.assignedCourses, `${stats.completedCourses} completed`)}
+        ${statCard("⏳", "Due This Week", stats.dueThisWeek, `${stats.overdue} overdue`)}
+        ${statCard("▶", "In Progress", stats.inProgress, stats.openCourses ? `${stats.averageProgress}% average progress` : "No open courses")}
+        ${statCard("🏆", "Certificates", stats.certificates, "Earned")}
+      </div>
+    </section>
 
-      <div class="stat-card">
-        <div class="stat-icon">🎯</div>
-        <div class="stat-content">
-          <h3>Progress</h3>
-          <div class="stat-value">${stats?.completionPercentage || 0}%</div>
-          <p class="stat-detail">Overall completion</p>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon">🏆</div>
-        <div class="stat-content">
-          <h3>Certificates</h3>
-          <div class="stat-value">${stats?.certificates || 0}</div>
-          <p class="stat-detail">Earned</p>
-        </div>
-      </div>
-    </div>
+    ${resumeCardMarkup(resume)}
 
     <div class="dashboard-sections">
-      <div class="section">
-        <h2>Your Assigned Courses</h2>
-        <div id="driver-courses-list" class="courses-list">
-          <p class="text-muted">Loading your courses...</p>
+      <section class="section learner-courses" aria-labelledby="learner-courses-title">
+        <div class="section-head">
+          <h2 id="learner-courses-title">Your Assigned Courses</h2>
+          <div class="course-filters" role="group" aria-label="Show courses">${chips}</div>
         </div>
-      </div>
+        <div id="learner-courses-list" class="courses-list">
+          ${loadError ? "" : courseListMarkup(groups.all, { emptyMessage: "No courses have been assigned to you yet. Assigned training appears here automatically." })}
+          <p class="card empty filter-empty" id="course-filter-empty" hidden>No courses match this filter.</p>
+        </div>
+      </section>
 
-      <div class="section">
-        <h2>Recent Notifications</h2>
-        <div id="driver-notifications" class="notifications-list">
-          <p class="text-muted">No new notifications</p>
-        </div>
-      </div>
+      <section class="section learner-history" aria-labelledby="learner-history-title">
+        <h2 id="learner-history-title">Training History</h2>
+        <div id="learner-history">${loadError ? "" : historyMarkup(groups.history)}</div>
+      </section>
+
+      <section class="section learner-reminders" aria-labelledby="learner-reminders-title">
+        <h2 id="learner-reminders-title">Reminders</h2>
+        <div id="learner-reminders">${loadError ? "" : remindersMarkup(groups)}</div>
+      </section>
     </div>
   `;
 }
 
-export async function renderOfficeDashboard(user, stats) {
-  return `
-    <div class="dashboard-header">
-      <div class="dashboard-title">
-        <h1>Office Employee Training Portal</h1>
-        <p class="lead">Complete your assigned training and development courses</p>
-      </div>
-      <div class="user-info">
-        <div class="info-block">
-          <label>Employee ID:</label>
-          <span>${user.employeeId || user.officeEmployeeId || "—"}</span>
-        </div>
-        <div class="info-block">
-          <label>Department:</label>
-          <span>${stats?.department || "—"}</span>
-        </div>
-      </div>
-    </div>
+// Course filter chips show/hide the rendered cards; the data never changes, only visibility.
+const courseFilters = {
+  all: () => true,
+  overdue: (card) => card.dataset.courseGroup === "overdue",
+  "due-soon": (card) => card.dataset.courseGroup === "due-soon",
+  "in-progress": (card) => card.dataset.courseStatus === "Open" && card.dataset.courseAction === "continue",
+  "not-started": (card) => card.dataset.courseStatus === "Open" && card.dataset.courseAction === "start",
+  completed: (card) => card.dataset.courseStatus === "Completed"
+};
 
-    <div class="dashboard-grid">
-      <div class="stat-card">
-        <div class="stat-icon">📚</div>
-        <div class="stat-content">
-          <h3>Assigned Courses</h3>
-          <div class="stat-value">${stats?.assignedCourses || 0}</div>
-          <p class="stat-detail">${stats?.completedCourses || 0} completed</p>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon">⏳</div>
-        <div class="stat-content">
-          <h3>Due This Week</h3>
-          <div class="stat-value">${stats?.dueThisWeek || 0}</div>
-          <p class="stat-detail">${stats?.overdue || 0} overdue</p>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon">🎯</div>
-        <div class="stat-content">
-          <h3>Progress</h3>
-          <div class="stat-value">${stats?.completionPercentage || 0}%</div>
-          <p class="stat-detail">Overall completion</p>
-        </div>
-      </div>
-
-      <div class="stat-card">
-        <div class="stat-icon">🏆</div>
-        <div class="stat-content">
-          <h3>Certificates</h3>
-          <div class="stat-value">${stats?.certificates || 0}</div>
-          <p class="stat-detail">Earned</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="dashboard-sections">
-      <div class="section">
-        <h2>Your Assigned Courses</h2>
-        <div id="office-courses-list" class="courses-list">
-          <p class="text-muted">Loading your courses...</p>
-        </div>
-      </div>
-
-      <div class="section">
-        <h2>Development Opportunities</h2>
-        <div id="office-dev-opportunities" class="opportunities-list">
-          <p class="text-muted">Loading opportunities...</p>
-        </div>
-      </div>
-    </div>
-  `;
+export function applyCourseFilter(filter) {
+  const predicate = courseFilters[filter] || courseFilters.all;
+  let visible = 0;
+  document.querySelectorAll("#learner-courses-list .course-assignment").forEach((card) => {
+    const show = predicate(card);
+    card.hidden = !show;
+    if (show) visible += 1;
+  });
+  document.querySelectorAll(".course-filters .filter-chip").forEach((chip) => {
+    const active = chip.dataset.courseFilter === filter;
+    chip.classList.toggle("active", active);
+    chip.setAttribute("aria-pressed", String(active));
+  });
+  const empty = document.querySelector("#course-filter-empty");
+  if (empty) empty.hidden = visible > 0 || !document.querySelector("#learner-courses-list .course-assignment");
 }
 
 export async function renderUserManagementPage() {
@@ -363,20 +378,9 @@ export function setupDashboardHandlers(handlers) {
   document.getElementById("user-role-filter")?.addEventListener("change", (e) => handlers.onUserRoleFilter?.(e.target.value));
   document.getElementById("user-status-filter")?.addEventListener("change", (e) => handlers.onUserStatusFilter?.(e.target.value));
 
-  // Driver dashboard
-  document.querySelectorAll(".course-card").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      const courseId = card.dataset.courseId;
-      handlers.onEnrollCourse?.(courseId);
-    });
-  });
-
-  // Office dashboard
-  document.querySelectorAll(".opportunity-card").forEach((card) => {
-    card.addEventListener("click", (e) => {
-      const opportunityId = card.dataset.opportunityId;
-      handlers.onViewOpportunity?.(opportunityId);
-    });
+  // Learner portal: course filter chips
+  document.querySelectorAll(".course-filters .filter-chip").forEach((chip) => {
+    chip.addEventListener("click", () => applyCourseFilter(chip.dataset.courseFilter));
   });
 
   // MFA management

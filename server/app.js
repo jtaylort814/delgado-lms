@@ -104,7 +104,7 @@ import { authenticatorQr } from "./mfa-qr.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-25.1";
+export const API_VERSION = "2026-12-28.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -1854,7 +1854,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
   }));
 
   app.put("/api/my/courses/:assignmentId/content/:contentId/progress", participant, asyncRoute(async (req, res) => {
-    const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent);
+    const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent, req.body?.position);
     res.json({ course });
   }));
 

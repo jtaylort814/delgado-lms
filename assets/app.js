@@ -48,18 +48,15 @@ import {
 import { initializeSessionManager, getSessionManager, destroySessionManager } from "./session-manager.js?v=20261217";
 import { AuditLogger } from "./audit-logger.js?v=20261217";
 import {
-  renderDriverDashboard as renderDriverPortal,
-  renderOfficeDashboard as renderOfficePortal,
+  renderLearnerPortal,
   setupDashboardHandlers
-} from "./dashboard-ui.js?v=20261219";
+} from "./dashboard-ui.js?v=20261228";
 import {
   activeCourse,
   configureLearningUi,
-  courseListMarkup,
-  courseStats,
   loadMyCourses,
   openCourse
-} from "./learning.js?v=20261220";
+} from "./learning.js?v=20261228";
 import { certificateListMarkup } from "./certificate.js?v=20261220";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
@@ -365,6 +362,23 @@ function renderNav() {
   
   // Also render the dropdown menu
   renderDropdownNav(items);
+  renderMobileNav(items);
+}
+
+// Phones: drivers and office employees get a thumb-reachable tab bar for their three destinations. The
+// admin workspace has too many destinations for a tab bar and keeps the dropdown only.
+const mobileNav = document.querySelector("#mobile-nav");
+function renderMobileNav(items) {
+  if (!mobileNav) return;
+  const tabs = isParticipantNavigation() && !backendUser?.mfaSetupRequired
+    ? items.filter(([id]) => ["dashboard", "my-tests", "certificate"].includes(id))
+    : [];
+  const activeView = view === "my-course" ? "dashboard" : view;
+  mobileNav.innerHTML = tabs.map(([id, label]) =>
+    `<button class="mobile-nav-item ${activeView === id ? "active" : ""}" type="button" data-view="${id}" ${activeView === id ? 'aria-current="page"' : ""}><span class="mobile-nav-icon" aria-hidden="true">${navigationIcon(id)}</span><span class="mobile-nav-label">${label}</span></button>`
+  ).join("");
+  mobileNav.hidden = !tabs.length;
+  document.body.classList.toggle("has-mobile-nav", tabs.length > 0);
 }
 
 function renderDropdownNav(items) {
@@ -624,10 +638,9 @@ function renderDashboard() {
 }
 
 // Authenticated driver / office employee portal: every course assigned to the signed-in employee, read
-// from the server with saved progress, scores, and completion status.
+// from the server with saved progress, scores, completion status, and the last saved resume position.
 async function renderBackendPortal() {
   const user = backendUser;
-  const isOffice = user.role === "office_employee";
   main.innerHTML = '<div class="card empty">Loading your training portal…</div>';
   let courses = [];
   let loadError = null;
@@ -637,28 +650,12 @@ async function renderBackendPortal() {
     loadError = error;
   }
   if (backendUser !== user || view !== "dashboard" || isStaffWorkspace()) return;
-  const stats = { ...courseStats(courses), department: user.department || "—" };
-  main.innerHTML = isOffice ? await renderOfficePortal(user, stats) : await renderDriverPortal(user, stats);
-  const list = document.querySelector(isOffice ? "#office-courses-list" : "#driver-courses-list");
-  if (list) {
-    if (loadError) {
-      list.innerHTML = `<div class="notice error">${escapeHtml(loadError.message)}</div>`;
-    } else {
-      list.innerHTML = courseListMarkup(courses, { emptyMessage: "No courses have been assigned to you yet. Assigned training appears here automatically." });
-    }
+  try {
+    main.innerHTML = renderLearnerPortal(user, { courses, loadError });
+  } catch (error) {
+    main.innerHTML = `<div class="notice error">The training portal could not be displayed: ${escapeHtml(error.message)}</div>`;
+    return;
   }
-  const notifications = document.querySelector("#driver-notifications");
-  if (notifications) {
-    const overdue = courses.filter((course) => course.overdue);
-    const dueSoon = courses.filter((course) => !course.overdue && course.status === "Open" && course.dueDate && (new Date(`${course.dueDate}T23:59:59`) - Date.now()) <= 7 * 24 * 60 * 60 * 1000);
-    const items = [
-      ...overdue.map((course) => `<li class="notice error">“${escapeHtml(course.title)}” was due ${formatDate(course.dueDate)}.</li>`),
-      ...dueSoon.map((course) => `<li class="notice warning">“${escapeHtml(course.title)}” is due ${formatDate(course.dueDate)}.</li>`)
-    ];
-    notifications.innerHTML = items.length ? `<ul class="portal-notifications">${items.join("")}</ul>` : '<p class="text-muted">No new notifications</p>';
-  }
-  const opportunities = document.querySelector("#office-dev-opportunities");
-  if (opportunities) opportunities.innerHTML = '<p class="text-muted">No development opportunities have been published yet.</p>';
   setupDashboardHandlers({});
 }
 
@@ -2115,6 +2112,7 @@ function render() {
   if (backendMode && !backendUser) {
     nav.innerHTML = "";
     if (dropdownNav) dropdownNav.innerHTML = "";
+    renderMobileNav([]);
     breadcrumb.textContent = "Sign in";
     // Drop any dialog content (e.g. an administrator's assessment preview) once the session ends.
     if (dialog.open) dialog.close();
@@ -3498,6 +3496,7 @@ async function signOut(inactivity) {
       // Hide sensitive data even if the network is unavailable. Do not falsely claim sign-out.
       nav.innerHTML = "";
       if (dropdownNav) dropdownNav.innerHTML = "";
+      renderMobileNav([]);
       if (dialog.open) dialog.close();
       dialog.innerHTML = "";
       main.innerHTML = '<div class="card notice error">Sign-out could not be completed. Reconnect to the network and use Sign Out before leaving this device.</div>';
