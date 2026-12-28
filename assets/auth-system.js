@@ -19,8 +19,6 @@ import {
 } from "./auth-ui.js";
 import {
   renderAdminDashboard,
-  renderDriverDashboard,
-  renderOfficeDashboard,
   renderUserManagementPage,
   renderMFAManagementPage,
   setupDashboardHandlers
@@ -146,7 +144,7 @@ export class AuthenticationSystem {
    */
   async openWorkspace() {
     this.currentView = "workspace";
-    const { initializeApp } = await import("./app.js?v=20261222-cognito-provisioning");
+    const { initializeApp } = await import("./app.js?v=20261229");
     await initializeApp({
       onAuthenticationRequired: () => {
         this.auth.stopSessionCheck();
@@ -346,42 +344,6 @@ export class AuthenticationSystem {
   }
 
   /**
-   * Render driver dashboard
-   */
-  async renderDriverDashboard() {
-    this.currentView = "driver-dashboard";
-    
-    try {
-      const stats = await this.loadDriverStats();
-      this.main.innerHTML = await renderDriverDashboard(this.auth.user, stats);
-      
-      setupDashboardHandlers({
-        onEnrollCourse: (courseId) => this.showToast("Course enrollment coming soon", false)
-      });
-    } catch (error) {
-      this.showToast("Error loading dashboard: " + error.message, true);
-    }
-  }
-
-  /**
-   * Render office employee dashboard
-   */
-  async renderOfficeDashboard() {
-    this.currentView = "office-dashboard";
-    
-    try {
-      const stats = await this.loadOfficeStats();
-      this.main.innerHTML = await renderOfficeDashboard(this.auth.user, stats);
-      
-      setupDashboardHandlers({
-        onViewOpportunity: (opportunityId) => this.showToast("Opportunity details coming soon", false)
-      });
-    } catch (error) {
-      this.showToast("Error loading dashboard: " + error.message, true);
-    }
-  }
-
-  /**
    * Render user management page
    */
   async renderUserManagement() {
@@ -432,35 +394,6 @@ export class AuthenticationSystem {
       console.error("Error loading admin stats:", error);
       return {};
     }
-  }
-
-  /**
-   * Load driver dashboard statistics
-   */
-  async loadDriverStats() {
-    return {
-      assignedCourses: 0,
-      completedCourses: 0,
-      dueThisWeek: 0,
-      overdue: 0,
-      completionPercentage: 0,
-      certificates: 0
-    };
-  }
-
-  /**
-   * Load office employee dashboard statistics
-   */
-  async loadOfficeStats() {
-    return {
-      assignedCourses: 0,
-      completedCourses: 0,
-      dueThisWeek: 0,
-      overdue: 0,
-      completionPercentage: 0,
-      certificates: 0,
-      department: "Sales"
-    };
   }
 
   /**

@@ -88,22 +88,25 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 - **Audit Log**: Track all system actions and changes
 
 #### Driver Portal
-- View every course assigned to the signed-in driver with saved progress, status, due date, and latest score
-- **Start Course / Continue Course / Review Course** buttons chosen from the saved training record
-- Responsive course viewer for uploaded PowerPoint presentations, PDFs, images, videos, documents, and lesson text
+- **Personalized dashboard** built only from the signed-in driver's own training records: a greeting with the driver's name, an overall **completion ring** (courses completed ÷ courses assigned), and statistic cards for Assigned Courses, Due This Week, In Progress, and Certificates. Nothing is shown that is not in the database (no sample statistics).
+- **Assigned / overdue / due soon / in progress / not started / completed** filter chips over the course cards; each card shows the category, a text + glyph status badge, due date wording ("Due in 3 days", "Overdue by 2 days"), the **estimated duration** when the course has one configured, materials reviewed, assessment settings, attempts remaining, a per-course progress ring and bar, and the latest score.
+- **Resume Course**: the exact place the driver left off (PDF page, slide, or video timestamp) is saved with the progress record. A "Continue where you left off" card and the course card's **Resume Course** button return to that saved position; the course viewer announces where it resumed. **Start Course / Continue Course / Review Course** are still chosen from the saved training record.
+- **Training history**: completed and closed assignments with completion date, score, attempt count, and Certificate / Review actions.
+- **Reminders** derived from due dates: overdue and due-within-7-days assignments with a direct open/resume link.
+- Responsive course viewer for uploaded PowerPoint presentations, PDFs, images, videos, documents, and lesson text, with a "Course outline · N of M steps complete" header
 - Take the course assessment (generated server-side from the course's own question bank) once required materials are complete
 - **My certificates**: Print Certificate (dedicated `@page` print styles: US Letter, landscape, 0.5in margins, exactly one page per certificate, navigation/buttons/footer hidden) and Download PDF (generated in the browser with pdf-lib on the same 8.5×11in landscape page, with the Delgado logo and certificate data)
-- Due-date and overdue notifications
-- Navigation: **My training · My tests · My certificates** (identical geometry on the desktop sidebar and the compact dropdown)
+- Navigation: **My training · My tests · My certificates** (identical geometry on the desktop sidebar and the compact dropdown); on phones a fixed **bottom tab bar** with the same three destinations sits within thumb reach (participants only; the administrator workspace keeps the dropdown)
+- **Accessible, colour-blind-safe status**: every status is a text label plus a shape glyph (✓ Completed, ◐ In progress, ○ Not started, ! Overdue, ✕ Failed, ⏱ Expired) on a palette chosen to stay distinct under deuteranopia, protanopia, and tritanopia; rings and progress bars repeat the percentage as text
 
 #### Office Employee Portal
-- Same course delivery experience as drivers (assigned courses, progress, viewer, assessments, certificates)
-- Department shown from the office employee record
-- Access professional development opportunities
+- Same learner experience as drivers (dashboard, course cards, Resume Course, history, viewer, assessments, certificates)
+- Employee ID and department shown from the office employee record
 
 #### Course delivery (drivers and office employees)
 - **Assigned courses only**: the portal lists the training assignments that belong to the signed-in employee; the backend (`/api/my/*`) resolves every request through the employee's own driver / office employee record, so another person's assignments, progress, attempts, or course files cannot be read or changed (unknown or foreign assignment ids return 404, content files for unassigned courses return 403, administrators are not participants).
 - **Progress saved to PostgreSQL**: each material is tracked in `course_progress` (per assignment and content item; progress never moves backwards). PDFs and PowerPoint decks complete when the last page/slide is reached, videos at 95% watched (seeking ahead is blocked), images once displayed, other documents and lesson text with a "Mark as reviewed/complete" button. The assignment's `progress_percent` counts every material plus the assessment as equal steps.
+- **Saved position (Resume Course)**: alongside the percentage, `course_progress.position` stores where the participant is inside the material (`{ page, pageCount }` for PDFs, `{ slide, slideCount }` for presentations, `{ seconds, duration }` for video). The position follows the furthest point reached, so re-reading an earlier page never moves it backwards. `/api/my/courses` returns `resume` (the most recently saved, still-unfinished material and its position) for open assignments; the viewer opens there, and falls back to the first unfinished material when nothing is saved.
 - **Assigned only**: the **My tests** page lists only assessments attached to the employee's own training assignments ("No assessments have been assigned to you." otherwise). Publishing a course assessment makes it *assignable* from the Assignments page; it never appears for anyone until assigned. The API enforces the same rule (`POST /api/driver|office/tests/:testId/attempts` returns 403 for unassigned assessments and 409 while required training material is incomplete, and these denials are audited).
 - **Assessment**: drawn from the course-specific question bank using the configured question count, random/fixed selection, question and answer shuffling, time limit, and attempt limit; graded on the server. Scores, pass/fail, attempt count, completion date, and best score are written to `training_assignments` (`Completed` when passed, `Failed` when the attempt limit is exhausted without a pass). Courses that require it gate the assessment behind the required materials and an acknowledgment checkbox.
 - **Administrator views update automatically**: Assignments and Reports read the same server records (status, progress %, items completed, attempts, latest score, completion date, CSV export), the Course library shows completed assignments and graded attempts, and completions appear in the audit log and the dashboard completion rate.
@@ -116,6 +119,7 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 - **Editable email templates**: Invitation and password reset emails can be customized with dynamic placeholders
 - **Development mailbox**: Until production email delivery is configured, account emails are recorded as “Simulated” in the notification outbox and shown (with their secure links) in Account management
 - **Audit trail**: Every invitation, activation, suspension, reactivation, template change, and password reset is recorded in the append-only audit log
+- **View as learner (Developer only)**: From Account management the Developer can select any existing driver or office employee account and open that learner's *actual* portal — assigned courses, saved progress and resume position, assessment history, scores, and certificates — in a read-only preview. The Developer stays signed in as themselves: no learner password is read or reset, no Cognito session is impersonated, and the Developer's session cookie is unchanged. The preview is a separate server-side record (`learner_preview_sessions`) referenced by its own HttpOnly cookie, expires automatically (`LEARNER_PREVIEW_MINUTES`, default 30), and is ended by **Exit Preview**, sign-out, or starting another preview. While it is active the server refuses every non-read request (`403`, `previewReadOnly: true`) so the preview can never change course progress, submit assessments, generate certificates, alter accounts, or trigger notifications, and learner-portal reads skip the side effects a learner's own visit would cause. A persistent banner names the previewed learner, states the session is read-only, counts down to expiry, and offers Exit Preview. Administrators and learners are refused by the server (`403`, audited). Audit events: `Learner preview started`, `Learner preview ended` (exit / expired / replaced / signed_out), `Learner preview write blocked`, `Learner preview denied`.
 
 ### Core Features
 - **Branded Login Page**: Delgado Logistics branded authentication interface with a Forgot Password link
@@ -238,6 +242,9 @@ LOCAL_OFFICE_PASSWORD=local-only-change-me
 LOCAL_OFFICE_EMPLOYEE_ID=OFFICE-LOCAL
 
 SESSION_SECRET=local-only-session-signing-key-change-me
+
+# Developer "View as learner" previews expire after this many minutes (1-120, default 30)
+LEARNER_PREVIEW_MINUTES=30
 ```
 
 ### Production Configuration
@@ -305,10 +312,16 @@ AWS_REGION=us-east-1
 ### Course delivery (drivers and office employees; scoped to the signed-in employee)
 - `GET /api/my/courses` - Assigned courses with status, progress, attempts, scores, and the Start/Continue/Review action
 - `GET /api/my/courses/:assignmentId` - Course detail: materials with per-item progress, lesson text, assessment settings, attempt history
-- `PUT /api/my/courses/:assignmentId/content/:contentId/progress` - Save progress (`{ "percent": 0-100 }`) for one material
+- `PUT /api/my/courses/:assignmentId/content/:contentId/progress` - Save progress (`{ "percent": 0-100, "position": { ... } }`) for one material; `position` is an optional flat object of non-negative numbers (e.g. `{ "page": 2, "pageCount": 5 }`)
 - `POST /api/my/courses/:assignmentId/attempts` - Start or resume the course assessment (409 until required materials are complete)
 - `POST /api/my/courses/:assignmentId/attempts/:attemptId/submit` - Submit answers (`{ "answers": { questionId: optionIndex }, "acknowledged": true }`); returns the graded result and the updated course record
 - `GET /api/courses/:courseId/content/:contentId/file` - Course material file (administrators, or employees assigned to the course)
+
+### View as learner (Developer only)
+- `POST /api/developer/learner-preview` - Start a read-only, time-limited preview of a driver or office employee account (`{ "userId": "…" }`); sets the `delgado_preview` cookie, returns `{ preview: { id, expiresAt, learner: {…} } }`. Administrators and learners receive 403 (audited)
+- `POST /api/developer/learner-preview/exit` - End the active preview and clear its cookie
+- `GET /api/session` - Includes `preview` (or `null`) so the banner survives reloads
+- While a preview is active, `GET /api/my/courses`, `GET /api/my/courses/:assignmentId` and `GET /api/driver|office/tests` return the previewed learner's records, and every non-read request is refused with `403 { previewReadOnly: true }`
 
 ### Audit & Monitoring
 - `GET /api/health` - Health check

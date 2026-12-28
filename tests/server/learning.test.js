@@ -453,3 +453,61 @@ test("attempts from one participant cannot be submitted by another, and historic
   const history = await request(`/api/tests/${course.testId}/attempts`);
   assert.ok(history.body.attempts.some((item) => item.id === legacyId));
 });
+
+test("Resume Course: the last saved position inside unfinished content is stored, listed, follows the furthest point, and clears on completion", async () => {
+  const course = await createPublishedCourse({ title: "Resume Position", category: "Safety", audience: "Both", questionCount: 2, passingScore: 50, maxAttempts: 2, durationMinutes: 45 }, 3);
+  const pdfId = await uploadContent(course.id, "handbook.pdf", "application/pdf", Buffer.from("%PDF-1.4 handbook"));
+  const videoId = await uploadContent(course.id, "briefing.mp4", "video/mp4", Buffer.from("fake mp4"));
+  const assignment = await assign({ driverId: "DRV-LOCAL", testId: course.testId, dueDate: "2030-10-01" });
+  const progressUrl = (contentId) => `/api/my/courses/${assignment.id}/content/${contentId}/progress`;
+
+  // Nothing saved yet: no resume point, duration is reported for the portal.
+  let listed = (await request("/api/my/courses", { cookie: driverCookie })).body.courses.find((item) => item.assignmentId === assignment.id);
+  assert.equal(listed.resume, null);
+  assert.equal(listed.durationMinutes, 45);
+  assert.equal(listed.lastProgressAt, null);
+
+  // Page 2 of 5 in the handbook is saved with the percentage and comes back as the resume point.
+  let saved = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 40, position: { page: 2, pageCount: 5 } }) });
+  assert.equal(saved.response.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body.course.content.find((item) => item.id === pdfId).position, { page: 2, pageCount: 5 });
+  assert.deepEqual(saved.body.course.resume, {
+    contentId: pdfId, title: "handbook.pdf", type: "pdf", percent: 40, position: { page: 2, pageCount: 5 }, savedAt: saved.body.course.resume.savedAt
+  });
+  assert.ok(saved.body.course.lastProgressAt);
+  listed = (await request("/api/my/courses", { cookie: driverCookie })).body.courses.find((item) => item.assignmentId === assignment.id);
+  assert.equal(listed.resume.contentId, pdfId);
+  assert.equal(listed.resume.position.page, 2);
+  assert.equal(listed.action, "continue");
+
+  // Re-reading an earlier page neither lowers the percentage nor moves the saved position backwards.
+  saved = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 20, position: { page: 1, pageCount: 5 } }) });
+  assert.equal(saved.body.course.content.find((item) => item.id === pdfId).percent, 40);
+  assert.deepEqual(saved.body.course.content.find((item) => item.id === pdfId).position, { page: 2, pageCount: 5 });
+  // A save without a position keeps the previous one; a later save moves it forward.
+  saved = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 60 }) });
+  assert.deepEqual(saved.body.course.content.find((item) => item.id === pdfId).position, { page: 2, pageCount: 5 });
+  saved = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 80, position: { page: 4, pageCount: 5 } }) });
+  assert.deepEqual(saved.body.course.content.find((item) => item.id === pdfId).position, { page: 4, pageCount: 5 });
+
+  // The most recently saved unfinished item wins: watching part of the video moves the resume point there.
+  saved = await request(progressUrl(videoId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 30, position: { seconds: 72.4, duration: 240 } }) });
+  assert.equal(saved.body.course.resume.contentId, videoId);
+  assert.deepEqual(saved.body.course.resume.position, { seconds: 72.4, duration: 240 });
+
+  // Finishing the video removes it as a resume candidate; the unfinished handbook becomes the resume point again.
+  saved = await request(progressUrl(videoId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 100, position: { seconds: 240, duration: 240 } }) });
+  assert.equal(saved.body.course.resume.contentId, pdfId);
+  assert.equal(saved.body.course.resume.position.page, 4);
+  saved = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 100, position: { page: 5, pageCount: 5 } }) });
+  assert.equal(saved.body.course.resume, null, "every item complete: nothing left to resume inside the content");
+  assert.equal(saved.body.course.canStartAssessment, true);
+
+  // Positions are validated: they must be flat objects of non-negative numbers with sane keys.
+  for (const position of [[1, 2], { page: "two" }, { page: -1 }, { "drop table": 1 }, "page 2", { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9 }]) {
+    const rejected = await request(progressUrl(pdfId), { cookie: driverCookie, method: "PUT", body: JSON.stringify({ percent: 100, position }) });
+    assert.equal(rejected.response.status, 400, `rejects ${JSON.stringify(position)}`);
+  }
+  const stored = (await db.query("SELECT position FROM course_progress WHERE assignment_id=$1 AND content_id=$2", [assignment.id, pdfId])).rows[0];
+  assert.deepEqual(stored.position, { page: 5, pageCount: 5 });
+});

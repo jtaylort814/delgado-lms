@@ -6,10 +6,12 @@
 // the course's own question bank. Every record is read and written through /api/my/*, which the backend
 // scopes to the signed-in participant's own assignments.
 import * as pdfjs from "./vendor/pdf.mjs";
-import { apiRequest } from "./backend.js?v=20261219";
+import { apiRequest } from "./backend.js?v=20261229";
 
 const ASSESSMENT_ITEM = "assessment";
-let ui = { main: null, toast: null, onReturn: null };
+// `readOnly` is supplied by the shell for Developer "View as learner" previews: nothing is saved, no
+// assessment can be started, and the server independently refuses every write for the preview session.
+let ui = { main: null, toast: null, onReturn: null, readOnly: () => false };
 let courses = [];
 let active = null;
 let activeItemId = "";
@@ -24,6 +26,10 @@ let videoSaveTimer;
 
 export function configureLearningUi(elements) {
   ui = { ...ui, ...elements };
+}
+
+function isReadOnly() {
+  return typeof ui.readOnly === "function" ? Boolean(ui.readOnly()) : Boolean(ui.readOnly);
 }
 
 function escapeHtml(value) {
@@ -41,7 +47,7 @@ function announce(message, isError = false) {
   announce.timer = setTimeout(() => ui.toast.classList.remove("show", "error-toast"), 4000);
 }
 
-function formatDate(value) {
+export function formatDate(value) {
   if (!value) return "—";
   const text = String(value).slice(0, 10);
   const [year, month, day] = text.split("-").map(Number);
@@ -62,40 +68,164 @@ export function contentLabel(type) {
   }[type] || "Training material";
 }
 
+/** True when the course has a saved place inside unfinished content that Resume Course can return to. */
+export function hasResumePoint(course) {
+  return Boolean(course?.status === "Open" && course.action === "continue" && course.resume?.contentId);
+}
+
 export function actionLabel(course) {
+  if (course.action === "continue" && hasResumePoint(course)) return "Resume Course";
   return { start: "Start Course", continue: "Continue Course", review: "Review Course" }[course.action] || "Open Course";
 }
 
+/** Estimated time to complete, shown only when the course has a configured duration. */
+export function formatDuration(minutes) {
+  const total = Number(minutes);
+  if (!Number.isFinite(total) || total <= 0) return "";
+  const hours = Math.floor(total / 60);
+  const rest = Math.round(total % 60);
+  if (!hours) return `${rest} min`;
+  return rest ? `${hours} hr ${rest} min` : `${hours} hr`;
+}
+
+function formatClock(seconds) {
+  const whole = Math.max(0, Math.floor(Number(seconds) || 0));
+  const minutes = Math.floor(whole / 60);
+  return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/** Human description of a saved position: "Page 2 of 5 · handbook.pdf", "1:12 into briefing.mp4", … */
+export function resumeLabel(course) {
+  if (!hasResumePoint(course)) return "";
+  const point = course.resume;
+  const position = point.position || {};
+  const title = point.title || contentLabel(point.type);
+  if (point.type === "pdf" && position.page) return `Page ${position.page}${position.pageCount ? ` of ${position.pageCount}` : ""} · ${title}`;
+  if (point.type === "pptx" && position.slide) return `Slide ${position.slide}${position.slideCount ? ` of ${position.slideCount}` : ""} · ${title}`;
+  if (point.type === "video" && position.seconds != null) return `${formatClock(position.seconds)}${position.duration ? ` of ${formatClock(position.duration)}` : ""} into ${title}`;
+  return `${title} · ${point.percent}% reviewed`;
+}
+
+// Status is always conveyed by a text label plus a shape glyph (via CSS), never by colour alone.
 export function statusLabel(course) {
   if (course.status === "Completed") return { text: "Completed", css: "completed" };
   if (course.status === "Failed") return { text: "Failed", css: "failed" };
   if (course.status === "Expired") return { text: "Expired", css: "expired" };
   if (course.overdue) return { text: "Overdue", css: "overdue" };
   if (course.action === "continue") return { text: "In progress", css: "in-progress" };
-  return { text: "Not started", css: "open" };
+  return { text: "Not started", css: "not-started" };
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+function endOfDay(isoDate) {
+  const [year, month, day] = String(isoDate).slice(0, 10).split("-").map(Number);
+  if (!year || !month || !day) return null;
+  return new Date(year, month - 1, day, 23, 59, 59, 999);
+}
+
+/** Whole days from today until the due date (negative when past). */
+export function daysUntilDue(course, now = new Date()) {
+  const due = course.dueDate ? endOfDay(course.dueDate) : null;
+  if (!due) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+  return Math.round((due - today) / DAY);
+}
+
+/** Due-date wording and urgency tone for an assignment card. */
+export function dueState(course, now = new Date()) {
+  if (!course.dueDate) return null;
+  const formatted = formatDate(course.dueDate);
+  if (course.status !== "Open") return { label: `Due ${formatted}`, tone: "neutral" };
+  const days = daysUntilDue(course, now);
+  if (course.overdue || days < 0) {
+    const late = Math.abs(days);
+    return { label: `Overdue by ${late} day${late === 1 ? "" : "s"} (${formatted})`, tone: "overdue" };
+  }
+  if (days === 0) return { label: `Due today (${formatted})`, tone: "soon" };
+  if (days <= 7) return { label: `Due in ${days} day${days === 1 ? "" : "s"} (${formatted})`, tone: "soon" };
+  return { label: `Due ${formatted}`, tone: "neutral" };
+}
+
+/** The dashboard group an assignment belongs to. */
+export function courseGroup(course, now = new Date()) {
+  if (course.status === "Completed") return "completed";
+  if (course.status === "Failed" || course.status === "Expired") return "closed";
+  const days = daysUntilDue(course, now);
+  if (course.overdue || (days != null && days < 0)) return "overdue";
+  if (days != null && days <= 7) return "due-soon";
+  return course.action === "continue" ? "in-progress" : "not-started";
+}
+
+/** Splits the participant's assignments into the groups the portal displays. Open courses sort by due date. */
+export function groupCourses(list, now = new Date()) {
+  const byDue = (a, b) => String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999")) || String(a.title).localeCompare(String(b.title));
+  const byRecent = (a, b) => Date.parse(b.completedAt || b.lastAttemptAt || b.assignedAt || 0) - Date.parse(a.completedAt || a.lastAttemptAt || a.assignedAt || 0);
+  const open = list.filter((course) => course.status === "Open").sort(byDue);
+  const groups = {
+    all: [...open, ...list.filter((course) => course.status !== "Open").sort(byRecent)],
+    open,
+    overdue: open.filter((course) => courseGroup(course, now) === "overdue"),
+    dueSoon: open.filter((course) => courseGroup(course, now) === "due-soon"),
+    inProgress: open.filter((course) => course.action === "continue"),
+    notStarted: open.filter((course) => course.action === "start"),
+    upcoming: open.filter((course) => !course.overdue),
+    completed: list.filter((course) => course.status === "Completed").sort(byRecent),
+    closed: list.filter((course) => course.status === "Failed" || course.status === "Expired").sort(byRecent)
+  };
+  groups.history = [...groups.completed, ...groups.closed].sort(byRecent);
+  return groups;
+}
+
+/** The course to offer in "Continue where you left off": the open, started course with the latest activity. */
+export function resumeCandidate(list) {
+  const started = list.filter((course) => course.status === "Open" && course.action === "continue" && !course.archived);
+  if (!started.length) return null;
+  const activity = (course) => Date.parse(course.resume?.savedAt || course.lastProgressAt || course.lastAttemptAt || course.startedAt || 0) || 0;
+  return started.sort((a, b) => {
+    const byActivity = activity(b) - activity(a);
+    if (byActivity) return byActivity;
+    if (Boolean(a.overdue) !== Boolean(b.overdue)) return a.overdue ? -1 : 1;
+    return String(a.dueDate || "9999").localeCompare(String(b.dueDate || "9999"));
+  })[0];
 }
 
 /** Portal statistics derived from the participant's assignments. */
-export function courseStats(list) {
-  const today = new Date();
-  const weekAhead = new Date(today.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const completed = list.filter((course) => course.status === "Completed").length;
-  const overdue = list.filter((course) => course.overdue).length;
-  const dueThisWeek = list.filter((course) => {
-    if (course.status !== "Open" || !course.dueDate) return false;
-    const due = new Date(`${course.dueDate}T23:59:59`);
-    return due >= today && due <= weekAhead;
-  }).length;
-  const averageProgress = list.length ? Math.round(list.reduce((sum, course) => sum + (course.progressPercent || 0), 0) / list.length) : 0;
+export function courseStats(list, now = new Date()) {
+  const groups = groupCourses(list, now);
+  const completed = groups.completed.length;
+  const openProgress = groups.open.map((course) => course.progressPercent || 0);
   return {
     assignedCourses: list.length,
     completedCourses: completed,
-    dueThisWeek,
-    overdue,
+    openCourses: groups.open.length,
+    inProgress: groups.inProgress.length,
+    notStarted: groups.notStarted.length,
+    dueThisWeek: groups.dueSoon.length,
+    overdue: groups.overdue.length,
+    closed: groups.closed.length,
     completionPercentage: list.length ? Math.round(completed / list.length * 100) : 0,
-    averageProgress,
+    averageProgress: openProgress.length ? Math.round(openProgress.reduce((sum, value) => sum + value, 0) / openProgress.length) : 0,
     certificates: completed
   };
+}
+
+/**
+ * Accessible completion ring. The percentage is drawn as an arc and repeated as text inside the ring, so the
+ * value never depends on colour; the surrounding element carries the role and label for assistive technology.
+ */
+export function completionRing(percent, { size = 120, stroke = 10, label = "Completion", caption = "", tone = "" } = {}) {
+  const value = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - value / 100);
+  return `<div class="completion-ring ${tone}" role="img" aria-label="${escapeHtml(label)}: ${value}% complete" style="--ring-size:${size}px">
+    <svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true" focusable="false">
+      <circle class="ring-track" cx="${size / 2}" cy="${size / 2}" r="${radius}" stroke-width="${stroke}"></circle>
+      <circle class="ring-value" cx="${size / 2}" cy="${size / 2}" r="${radius}" stroke-width="${stroke}" stroke-dasharray="${circumference.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"></circle>
+    </svg>
+    <div class="ring-text"><strong>${value}%</strong>${caption ? `<span>${escapeHtml(caption)}</span>` : ""}</div>
+  </div>`;
 }
 
 export async function loadMyCourses() {
@@ -103,23 +233,39 @@ export async function loadMyCourses() {
   return courses;
 }
 
+function factList(course) {
+  const settings = course.assessment || {};
+  const due = dueState(course);
+  const duration = formatDuration(course.durationMinutes);
+  const facts = [];
+  if (due) facts.push(`<li class="fact due ${due.tone}">${escapeHtml(due.label)}</li>`);
+  if (duration) facts.push(`<li class="fact duration">Est. ${escapeHtml(duration)}</li>`);
+  facts.push(course.contentCount
+    ? `<li class="fact items">${course.completedContentCount} of ${course.contentCount} training item${course.contentCount === 1 ? "" : "s"} reviewed</li>`
+    : '<li class="fact items">No uploaded materials</li>');
+  if (settings.questionCount) facts.push(`<li class="fact assessment">${settings.questionCount} question${settings.questionCount === 1 ? "" : "s"}${settings.passingScore ? ` · ${settings.passingScore}% to pass` : ""}</li>`);
+  if (course.status === "Open" && settings.maxAttempts) facts.push(`<li class="fact attempts">${course.attemptsRemaining} of ${settings.maxAttempts} attempt${settings.maxAttempts === 1 ? "" : "s"} remaining</li>`);
+  return `<ul class="course-facts">${facts.join("")}</ul>`;
+}
+
 export function courseCard(course) {
   const status = statusLabel(course);
-  const settings = course.assessment || {};
-  const meta = [
-    course.dueDate ? `Due ${formatDate(course.dueDate)}` : "",
-    course.contentCount ? `${course.contentCount} training item${course.contentCount === 1 ? "" : "s"}` : "No uploaded materials",
-    settings.questionCount ? `${settings.questionCount} question${settings.questionCount === 1 ? "" : "s"}` : "",
-    settings.passingScore ? `${settings.passingScore}% to pass` : "",
-    course.status === "Open" ? `${course.attemptsRemaining} attempt${course.attemptsRemaining === 1 ? "" : "s"} remaining` : ""
-  ].filter(Boolean).join(" · ");
+  const group = courseGroup(course);
+  const resume = resumeLabel(course);
   const result = course.score == null ? "" : `<span class="course-score ${course.lastAttemptPassed ? "passed" : "failed"}">Latest score ${course.score}%${course.completedAt ? ` · Completed ${formatDate(course.completedAt)}` : ""}</span>`;
-  return `<article class="card course-assignment" data-assignment-id="${escapeHtml(course.assignmentId)}" data-course-status="${escapeHtml(course.status)}">
+  return `<article class="card course-assignment ${group}" data-assignment-id="${escapeHtml(course.assignmentId)}" data-course-status="${escapeHtml(course.status)}" data-course-action="${escapeHtml(course.action)}" data-course-group="${group}">
     <div class="course-assignment-head"><span class="tag">${escapeHtml(course.category)}</span><span class="badge ${status.css}">${status.text}</span></div>
     <h3>${escapeHtml(course.title)}</h3>
     ${course.description ? `<p class="course-assignment-description">${escapeHtml(course.description)}</p>` : ""}
-    <div class="meta">${escapeHtml(meta)}</div>
-    <div class="course-assignment-progress"><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${course.progressPercent}" aria-label="${escapeHtml(course.title)} progress"><span style="width:${course.progressPercent}%"></span></div><small>${course.progressPercent}% complete</small></div>
+    ${factList(course)}
+    <div class="course-assignment-progress">
+      ${completionRing(course.progressPercent, { size: 56, stroke: 6, label: `${course.title} progress`, tone: status.css })}
+      <div class="course-assignment-progress-text">
+        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${course.progressPercent}" aria-label="${escapeHtml(course.title)} progress"><span style="width:${course.progressPercent}%"></span></div>
+        <small>${course.progressPercent}% complete</small>
+        ${resume ? `<small class="resume-hint">Resume at ${escapeHtml(resume)}</small>` : ""}
+      </div>
+    </div>
     ${result}
     <div class="actions"><button class="btn ${course.action === "review" ? "secondary" : ""}" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(course.assignmentId)}">${actionLabel(course)}</button></div>
   </article>`;
@@ -130,6 +276,52 @@ export function courseListMarkup(list, { emptyMessage = "No training has been as
   return `<div class="course-assignment-list">${list.map(courseCard).join("")}</div>`;
 }
 
+/** "Continue where you left off" card for the dashboard; empty when nothing has been started. */
+export function resumeCardMarkup(course) {
+  if (!course) return "";
+  const resume = resumeLabel(course);
+  const due = dueState(course);
+  const duration = formatDuration(course.durationMinutes);
+  return `<section class="card resume-card" data-assignment-id="${escapeHtml(course.assignmentId)}" aria-labelledby="resume-card-title">
+    <div class="resume-card-ring">${completionRing(course.progressPercent, { size: 88, stroke: 8, label: `${course.title} progress`, caption: "done" })}</div>
+    <div class="resume-card-body">
+      <span class="eyebrow">CONTINUE WHERE YOU LEFT OFF</span>
+      <h2 id="resume-card-title">${escapeHtml(course.title)}</h2>
+      <p class="resume-card-meta">${[
+        resume ? `Resume at ${escapeHtml(resume)}` : `${course.completedContentCount} of ${course.contentCount} training item${course.contentCount === 1 ? "" : "s"} reviewed`,
+        due ? escapeHtml(due.label) : "",
+        duration ? `Est. ${escapeHtml(duration)}` : ""
+      ].filter(Boolean).join(" · ")}</p>
+    </div>
+    <div class="resume-card-actions"><button class="btn" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(course.assignmentId)}">${actionLabel(course)}</button></div>
+  </section>`;
+}
+
+/** Training history: completed and closed assignments with their recorded outcome. */
+export function historyMarkup(list, { emptyMessage = "No completed training yet. Finished courses, scores, and completion dates are recorded here." } = {}) {
+  if (!list.length) return `<div class="card empty">${escapeHtml(emptyMessage)}</div>`;
+  return `<ol class="training-history">${list.map((course) => {
+    const status = statusLabel(course);
+    const when = course.completedAt || course.lastAttemptAt || course.assignedAt;
+    return `<li class="training-history-item" data-assignment-id="${escapeHtml(course.assignmentId)}">
+      <div class="history-main">
+        <span class="badge ${status.css}">${status.text}</span>
+        <strong>${escapeHtml(course.title)}</strong>
+        <span class="history-meta">${[
+          when ? `${course.status === "Completed" ? "Completed" : "Closed"} ${formatDate(when)}` : "",
+          course.score == null ? "" : `Score ${course.score}%`,
+          course.attemptsUsed ? `${course.attemptsUsed} attempt${course.attemptsUsed === 1 ? "" : "s"}` : "",
+          escapeHtml(course.category)
+        ].filter(Boolean).join(" · ")}</span>
+      </div>
+      <div class="history-actions">
+        ${course.status === "Completed" ? '<button class="btn secondary small" type="button" data-view="certificate">Certificate</button>' : ""}
+        <button class="btn secondary small" type="button" data-learning-action="open" data-assignment-id="${escapeHtml(course.assignmentId)}">Review</button>
+      </div>
+    </li>`;
+  }).join("")}</ol>`;
+}
+
 /** Full-page list of the participant's assigned courses. */
 export async function renderMyTraining() {
   stopViewer();
@@ -138,7 +330,7 @@ export async function renderMyTraining() {
   try {
     await loadMyCourses();
     const target = document.querySelector("#my-training-list");
-    if (target) target.innerHTML = courseListMarkup(courses);
+    if (target) target.innerHTML = courseListMarkup(groupCourses(courses).all);
   } catch (error) {
     const target = document.querySelector("#my-training-list");
     if (target) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
@@ -172,14 +364,19 @@ export async function openCourse(assignmentId, { itemId = "" } = {}) {
     ui.main.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div><div class="actions section"><button class="btn secondary" type="button" data-learning-action="back">Back to my training</button></div>`;
     return;
   }
-  const firstItem = itemId || (active.action === "review" && active.status !== "Open" ? ASSESSMENT_ITEM : active.content.find((item) => !item.completed)?.id || active.content[0]?.id || ASSESSMENT_ITEM);
+  // Resume Course returns to the last saved place inside unfinished content; otherwise the first unfinished
+  // item, then the first item, then the assessment (closed assignments open straight on the result).
+  const resumeId = hasResumePoint(active) && active.content.some((item) => item.id === active.resume.contentId && !item.completed) ? active.resume.contentId : "";
+  const firstItem = itemId || (active.action === "review" && active.status !== "Open" ? ASSESSMENT_ITEM : resumeId || active.content.find((item) => !item.completed)?.id || active.content[0]?.id || ASSESSMENT_ITEM);
   ui.main.innerHTML = viewerShell(active);
   await showItem(firstItem);
+  if (!itemId && resumeId) announce(`Resumed at ${resumeLabel(active)}.`);
 }
 
 function viewerShell(course) {
   const status = statusLabel(course);
   const settings = course.assessment || {};
+  const duration = formatDuration(course.durationMinutes);
   return `<div class="course-viewer" data-assignment-id="${escapeHtml(course.assignmentId)}">
     <div class="course-viewer-head">
       <div class="course-viewer-title">
@@ -188,21 +385,28 @@ function viewerShell(course) {
         <h1>${escapeHtml(course.title)}</h1>
         ${course.description ? `<p class="lead">${escapeHtml(course.description)}</p>` : ""}
       </div>
-      <div class="training-progress"><span id="course-progress-label">${course.progressPercent}% complete</span><div class="progress"><span id="course-progress-bar" style="width:${course.progressPercent}%"></span></div></div>
+      <div class="training-progress"><span id="course-progress-label">${course.progressPercent}% complete</span><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${course.progressPercent}" aria-labelledby="course-progress-label"><span id="course-progress-bar" style="width:${course.progressPercent}%"></span></div></div>
     </div>
     <div class="course-viewer-meta" id="course-viewer-meta">
       <span class="badge ${status.css}">${status.text}</span>
       ${course.dueDate ? `<span class="meta-chip">Due ${formatDate(course.dueDate)}</span>` : ""}
-      ${course.durationMinutes ? `<span class="meta-chip">${course.durationMinutes} min</span>` : ""}
+      ${duration ? `<span class="meta-chip">Est. ${escapeHtml(duration)}</span>` : ""}
       <span class="meta-chip">${settings.questionCount} question${settings.questionCount === 1 ? "" : "s"} · ${settings.passingScore}% to pass</span>
       <span class="meta-chip">${course.attemptsUsed} of ${settings.maxAttempts} attempt${settings.maxAttempts === 1 ? "" : "s"} used</span>
       ${settings.timeLimitMinutes ? `<span class="meta-chip">${settings.timeLimitMinutes} minute time limit</span>` : ""}
     </div>
+    ${isReadOnly() ? '<div class="notice warning preview-readonly-notice" id="course-preview-notice">Learner preview is read-only. Reviewing this course does not save progress, and the assessment cannot be started on the learner\'s behalf.</div>' : ""}
     <div class="training-layout course-viewer-layout">
-      <aside aria-label="Course outline">${course.lesson && !course.content.some((item) => item.type === "text") ? `<details class="course-intro" open><summary>Course introduction</summary>${String(course.lesson).split(/\n{2,}/).map((text) => `<p>${escapeHtml(text).replaceAll("\n", "<br>")}</p>`).join("")}</details>` : ""}${outlineMarkup(course)}</aside>
+      <aside aria-label="Course outline">${course.lesson && !course.content.some((item) => item.type === "text") ? `<details class="course-intro" open><summary>Course introduction</summary>${String(course.lesson).split(/\n{2,}/).map((text) => `<p>${escapeHtml(text).replaceAll("\n", "<br>")}</p>`).join("")}</details>` : ""}${outlineHeadMarkup(course)}${outlineMarkup(course)}</aside>
       <section id="training-content" class="training-content" aria-live="polite"><div class="empty">Select training content.</div></section>
     </div>
   </div>`;
+}
+
+function outlineHeadMarkup(course) {
+  const steps = course.content.length + 1;
+  const done = course.content.filter((item) => item.completed).length + (course.status === "Completed" ? 1 : 0);
+  return `<div class="outline-head" id="outline-head"><strong>Course outline</strong><span>${done} of ${steps} step${steps === 1 ? "" : "s"} complete</span></div>`;
 }
 
 function outlineMarkup(course) {
@@ -222,10 +426,15 @@ function refreshChrome() {
   if (!active) return;
   const aside = document.querySelector(".course-viewer-layout > aside .content-list");
   if (aside) aside.outerHTML = outlineMarkup(active);
+  const outlineHead = document.querySelector("#outline-head");
+  if (outlineHead) outlineHead.outerHTML = outlineHeadMarkup(active);
   const label = document.querySelector("#course-progress-label");
   const bar = document.querySelector("#course-progress-bar");
   if (label) label.textContent = `${active.progressPercent}% complete`;
-  if (bar) bar.style.width = `${active.progressPercent}%`;
+  if (bar) {
+    bar.style.width = `${active.progressPercent}%`;
+    bar.parentElement?.setAttribute("aria-valuenow", String(active.progressPercent));
+  }
   const badge = document.querySelector("#course-viewer-meta .badge");
   if (badge) {
     const status = statusLabel(active);
@@ -304,7 +513,7 @@ function navigationMarkup(item) {
 }
 
 function completeButton(item, label = "Mark as complete") {
-  if (active.status !== "Open") return "";
+  if (active.status !== "Open" || isReadOnly()) return "";
   return `<div class="actions"><button class="btn" type="button" data-learning-action="complete-item" data-item-id="${escapeHtml(item.id)}" ${item.completed ? "disabled" : ""}>${item.completed ? "Completed" : label}</button></div>`;
 }
 
@@ -335,8 +544,11 @@ async function renderPdf(item, target) {
     ${downloadMarkup(item, "Open PDF")}`);
   const response = await fetchFile(item);
   pdfDocument = await pdfjs.getDocument({ data: await response.arrayBuffer() }).promise;
-  // Resume from the furthest page the participant has already reached.
-  pdfPage = Math.min(pdfDocument.numPages, Math.max(1, Math.round(item.percent / 100 * pdfDocument.numPages) || 1));
+  // Resume at the exact saved page when one was recorded; otherwise estimate it from the saved percentage.
+  const savedPage = Number(item.position?.page);
+  pdfPage = Number.isInteger(savedPage) && savedPage >= 1 && savedPage <= pdfDocument.numPages
+    ? savedPage
+    : Math.min(pdfDocument.numPages, Math.max(1, Math.round(item.percent / 100 * pdfDocument.numPages) || 1));
   await drawPdfPage(item);
 }
 
@@ -361,7 +573,7 @@ async function drawPdfPage(item) {
   const next = document.querySelector("[data-learning-action='pdf-next']");
   if (previous) previous.disabled = pdfPage === 1;
   if (next) next.disabled = pdfPage === pdfDocument.numPages;
-  await saveProgress(item, Math.round(pdfPage / pdfDocument.numPages * 100));
+  await saveProgress(item, Math.round(pdfPage / pdfDocument.numPages * 100), { page: pdfPage, pageCount: pdfDocument.numPages });
 }
 
 async function renderPptx(item, target) {
@@ -398,7 +610,10 @@ async function renderPptx(item, target) {
     pptxSlides.push({ texts, images });
   }
   if (!pptxSlides.length) throw new Error("No slides were found in this presentation.");
-  pptxIndex = Math.min(pptxSlides.length - 1, Math.max(0, Math.round(item.percent / 100 * pptxSlides.length) - 1));
+  const savedSlide = Number(item.position?.slide);
+  pptxIndex = Number.isInteger(savedSlide) && savedSlide >= 1 && savedSlide <= pptxSlides.length
+    ? savedSlide - 1
+    : Math.min(pptxSlides.length - 1, Math.max(0, Math.round(item.percent / 100 * pptxSlides.length) - 1));
   await drawPptxSlide(item);
 }
 
@@ -413,26 +628,34 @@ async function drawPptxSlide(item) {
   const next = document.querySelector("[data-learning-action='pptx-next']");
   if (previous) previous.disabled = pptxIndex === 0;
   if (next) next.disabled = pptxIndex === pptxSlides.length - 1;
-  await saveProgress(item, Math.round((pptxIndex + 1) / pptxSlides.length * 100));
+  await saveProgress(item, Math.round((pptxIndex + 1) / pptxSlides.length * 100), { slide: pptxIndex + 1, slideCount: pptxSlides.length });
 }
 
 function renderVideo(item, target) {
   target.insertAdjacentHTML("beforeend", `<video id="training-video" controls controlslist="nodownload" preload="metadata" playsinline src="${fileUrl(item)}"></video>
     <div class="viewer-controls"><span id="video-progress">${item.percent}% watched</span></div>
-    <p class="muted">${active.status === "Open" ? "Seeking ahead is disabled so required video content cannot be skipped." : ""}</p>${downloadMarkup(item, "Open video")}`);
+    <p class="muted">${active.status === "Open" && !isReadOnly() ? "Seeking ahead is disabled so required video content cannot be skipped." : ""}</p>${downloadMarkup(item, "Open video")}`);
   const video = document.querySelector("#training-video");
   let maxWatched = item.percent || 0;
   let pendingPercent = null;
+  let pendingPosition = null;
+  const positionNow = () => (video.duration ? { seconds: Math.round(video.currentTime * 10) / 10, duration: Math.round(video.duration * 10) / 10 } : null);
   const queueSave = (percent) => {
     pendingPercent = percent;
+    pendingPosition = positionNow();
     if (videoSaveTimer) return;
     videoSaveTimer = setTimeout(() => {
       videoSaveTimer = null;
-      if (pendingPercent != null) saveProgress(item, pendingPercent);
+      if (pendingPercent != null) saveProgress(item, pendingPercent, pendingPosition);
     }, percent >= 100 ? 0 : 4000);
   };
   video.addEventListener("loadedmetadata", () => {
-    if (video.duration && maxWatched < 100 && maxWatched > 0) video.currentTime = video.duration * maxWatched / 100;
+    if (!video.duration || maxWatched >= 100 || maxWatched <= 0) return;
+    // Resume at the saved timestamp when it is still inside the video; otherwise estimate from the percentage.
+    const savedSeconds = Number(item.position?.seconds);
+    video.currentTime = Number.isFinite(savedSeconds) && savedSeconds > 0 && savedSeconds < video.duration
+      ? savedSeconds
+      : video.duration * maxWatched / 100;
   });
   video.addEventListener("timeupdate", () => {
     if (!video.duration) return;
@@ -446,20 +669,20 @@ function renderVideo(item, target) {
   });
   video.addEventListener("ended", () => queueSave(100));
   video.addEventListener("seeking", () => {
-    if (active.status === "Open" && video.duration && video.currentTime / video.duration * 100 > maxWatched + 1) {
+    if (active.status === "Open" && !isReadOnly() && video.duration && video.currentTime / video.duration * 100 > maxWatched + 1) {
       video.currentTime = video.duration * maxWatched / 100;
       announce("You cannot skip ahead in required video content.");
     }
   });
 }
 
-async function saveProgress(item, percent) {
-  if (!active || active.status !== "Open") return;
+async function saveProgress(item, percent, position = null) {
+  if (!active || active.status !== "Open" || isReadOnly()) return;
   const current = active.content.find((entry) => entry.id === item.id);
   if (!current || current.percent >= percent) return;
   try {
     const { course } = await apiRequest(`/api/my/courses/${encodeURIComponent(active.assignmentId)}/content/${encodeURIComponent(item.id)}/progress`, {
-      method: "PUT", body: { percent }
+      method: "PUT", body: position ? { percent, position } : { percent }
     });
     const wasComplete = current.completed;
     active = course;
@@ -495,18 +718,23 @@ function renderAssessmentPanel(target) {
     return;
   }
   let notice = "";
-  if (course.archived) notice = '<div class="notice warning">This course has been archived by an administrator.</div>';
+  if (isReadOnly()) notice = '<div class="notice warning">Learner preview is read-only. The assessment cannot be started or submitted on this learner\'s behalf.</div>';
+  else if (course.archived) notice = '<div class="notice warning">This course has been archived by an administrator.</div>';
   else if (!settings.published) notice = '<div class="notice warning">The assessment for this course has not been published yet. Check back later.</div>';
   else if (!course.canStartAssessment) {
     const pending = course.content.filter((item) => item.required && !item.completed);
     notice = `<div class="notice warning">Complete all required training content before starting the assessment.${pending.length ? `<ul class="pending-list">${pending.map((item) => `<li><button class="link-button" type="button" data-learning-action="item" data-item-id="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button></li>`).join("")}</ul>` : ""}</div>`;
   }
   target.innerHTML = `${header}${notice}
-    <div class="actions"><button class="btn" type="button" data-learning-action="start-assessment" ${course.canStartAssessment ? "" : "disabled"}>${course.hasInProgressAttempt ? "Resume assessment" : course.attemptsUsed ? "Retake assessment" : "Start assessment"}</button></div>
+    <div class="actions"><button class="btn" type="button" data-learning-action="start-assessment" ${course.canStartAssessment && !isReadOnly() ? "" : "disabled"}>${course.hasInProgressAttempt ? "Resume assessment" : course.attemptsUsed ? "Retake assessment" : "Start assessment"}</button></div>
     ${attemptsTable(course)}`;
 }
 
 async function startAssessment() {
+  if (isReadOnly()) {
+    announce("Learner preview is read-only. Assessments cannot be started.", true);
+    return;
+  }
   const button = document.querySelector("[data-learning-action='start-assessment']");
   if (button) button.disabled = true;
   try {

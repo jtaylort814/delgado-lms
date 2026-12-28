@@ -47,6 +47,8 @@ export const config = {
   sesFromEmail: process.env.SES_FROM_EMAIL || "",
   sesConfigurationSet: process.env.SES_CONFIGURATION_SET || "",
   eventBridgeScheduleRoleArn: process.env.EVENTBRIDGE_SCHEDULE_ROLE_ARN || "",
+  // Developer "View as learner" previews are read-only and expire automatically (minutes, 1-120).
+  learnerPreviewMinutes: Math.min(120, Math.max(1, Number(process.env.LEARNER_PREVIEW_MINUTES) || 30)),
   localStoragePath: resolve(process.env.LOCAL_STORAGE_PATH || "./data/uploads"),
   staticPath: resolve(process.env.STATIC_PATH || "./_site"),
 

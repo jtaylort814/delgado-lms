@@ -98,13 +98,26 @@ import {
 } from "./learning.js";
 
 import { emailDeliveryConfigured } from "./mailer.js";
+import {
+  PREVIEW_EXIT_PATH,
+  PREVIEW_START_PATH,
+  auditBlockedPreviewWrite,
+  clearPreviewCookie,
+  endLearnerPreview,
+  isPreviewWriteAllowed,
+  previewDurationMinutes,
+  readPreviewCookie,
+  resolveLearnerPreview,
+  setPreviewCookie,
+  startLearnerPreview
+} from "./learner-preview.js";
 import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
 import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
 import { authenticatorQr } from "./mfa-qr.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-25.1";
+export const API_VERSION = "2026-12-28.2";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -400,6 +413,21 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
   });
   app.use(express.json({ limit: "4mb" }));
 
+  // Developer "View as learner": while a preview is active the whole session is read-only on the server,
+  // whatever the browser sends. Enforced ahead of every /api route — including those that resolve the user
+  // themselves (password change, local MFA) — so no handler can run a write during a preview.
+  app.use("/api", asyncRoute(async (req, res, next) => {
+    if (!readPreviewCookie(req) || isPreviewWriteAllowed(req.method, `/api${req.path}`)) return next();
+    const user = await currentUser(req);
+    const preview = await resolveLearnerPreview(db, user, req, res);
+    if (!preview) return next();
+    req.user = user;
+    req.preview = preview;
+    await auditBlockedPreviewWrite(db, user, req, preview).catch((error) => console.error("Failed to audit blocked preview write:", error));
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(403).json({ error: "Preview mode is read-only. Exit the learner preview to make changes.", previewReadOnly: true });
+  }));
+
   const startedAt = new Date().toISOString();
   app.get("/api/health", (req, res) => {
     res.json({
@@ -469,15 +497,19 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     }
   }));
 
-  app.post("/api/auth/logout", validateOrigin, (req, res) => {
+  app.post("/api/auth/logout", validateOrigin, asyncRoute(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    // Signing out also ends any Developer learner preview so it cannot outlive the session.
+    await endLearnerPreview(db, await currentUser(req), req, "signed_out").catch(() => false);
     if (config.authMode === "cognito") {
       clearCognitoCookies(res);
+      clearPreviewCookie(res);
       return res.json({ logoutUrl: cognitoLogoutUrl() });
     }
     clearSessionCookie(res);
+    clearPreviewCookie(res);
     res.status(204).end();
-  });
+  }));
 
   // Account Management Endpoints
   
@@ -760,7 +792,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       } catch { mfaSetupRequired = true; }
     }
     res.setHeader("Cache-Control", "no-store");
-    return res.json({ user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired } });
+    const preview = await resolveLearnerPreview(db, user, req, res);
+    return res.json({
+      user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired },
+      preview: preview ? { ...preview, participant: undefined } : null
+    });
   }));
 
   app.use("/api", validateOrigin, asyncRoute(async (req, res, next) => {
@@ -777,7 +813,25 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       if (!state.enrolled || !state.preferred)
         return sendError(res, new Error("Enroll in Cognito MFA and sign in again before using Administrator or Developer tools."), 403);
     }
+    // Developer "View as learner": the Developer stays authenticated as themselves; the preview (if any)
+    // is attached so learner-portal reads can be served for the selected learner. Writes were already
+    // refused by the read-only guard registered ahead of every /api route.
+    req.preview = await resolveLearnerPreview(db, req.user, req, res);
     next();
+  }));
+
+  app.post(PREVIEW_START_PATH, asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const preview = await startLearnerPreview(db, req.user, req.body?.userId, req);
+    setPreviewCookie(res, preview.id, preview.expiresAt);
+    res.status(201).json({ preview, durationMinutes: previewDurationMinutes() });
+  }));
+
+  app.post(PREVIEW_EXIT_PATH, requireRole("developer"), asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const ended = await endLearnerPreview(db, req.user, req, "exit");
+    clearPreviewCookie(res);
+    res.json({ ended });
   }));
 
   app.get("/api/security/mfa", asyncRoute(async (req, res) => {
@@ -1784,6 +1838,10 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
   // it assignable, never visible to everyone. Required training material must be complete before an
   // assessment unlocks, and a passed assessment completes the training record.
   const participant = requireRole("driver", "office_employee");
+  // Read-only learner-portal routes: during a Developer preview they are served for the selected learner
+  // (never with the sweep that closes stale attempts); otherwise for the signed-in participant.
+  const participantOrPreview = (req, res, next) => (req.preview ? next() : participant(req, res, next));
+  const portalReader = (req) => (req.preview ? { user: req.preview.participant, options: { readOnly: true } } : { user: req.user, options: {} });
 
   async function startAssignedAttempt(req, res, assignmentId) {
     const attempt = await startCourseAssessment(db, req.user, assignmentId);
@@ -1817,8 +1875,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
 
   // "My tests": the participant's assigned assessments (same records as /api/my/courses).
   for (const [prefix, role] of [["driver", "driver"], ["office", "office_employee"]]) {
-    app.get(`/api/${prefix}/tests`, requireRole(role), asyncRoute(async (req, res) => {
-      res.json({ tests: await listAssignedAssessments(db, req.user) });
+    app.get(`/api/${prefix}/tests`, (req, res, next) => (req.preview?.participant.role === role ? next() : requireRole(role)(req, res, next)), asyncRoute(async (req, res) => {
+      const { user, options } = portalReader(req);
+      res.json({ tests: await listAssignedAssessments(db, user, options) });
     }));
 
     app.post(`/api/${prefix}/tests/:testId/attempts`, requireRole(role), asyncRoute(async (req, res) => {
@@ -1845,16 +1904,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     }));
   }
 
-  app.get("/api/my/courses", participant, asyncRoute(async (req, res) => {
-    res.json({ courses: await listMyCourses(db, req.user) });
+  app.get("/api/my/courses", participantOrPreview, asyncRoute(async (req, res) => {
+    const { user, options } = portalReader(req);
+    res.json({ courses: await listMyCourses(db, user, options) });
   }));
 
-  app.get("/api/my/courses/:assignmentId", participant, asyncRoute(async (req, res) => {
-    res.json({ course: await getMyCourse(db, req.user, req.params.assignmentId) });
+  app.get("/api/my/courses/:assignmentId", participantOrPreview, asyncRoute(async (req, res) => {
+    const { user, options } = portalReader(req);
+    res.json({ course: await getMyCourse(db, user, req.params.assignmentId, options) });
   }));
 
   app.put("/api/my/courses/:assignmentId/content/:contentId/progress", participant, asyncRoute(async (req, res) => {
-    const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent);
+    const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent, req.body?.position);
     res.json({ course });
   }));
 
