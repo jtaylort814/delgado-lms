@@ -368,7 +368,8 @@ export async function openCourse(assignmentId, { itemId = "" } = {}) {
   // Resume Course returns to the last saved place inside unfinished content; otherwise the first unfinished
   // item, then the first item, then the assessment (closed assignments open straight on the result).
   const resumeId = hasResumePoint(active) && active.content.some((item) => item.id === active.resume.contentId && !item.completed) ? active.resume.contentId : "";
-  const firstItem = itemId || (active.action === "review" && active.status !== "Open" ? ASSESSMENT_ITEM : resumeId || active.content.find((item) => !item.completed)?.id || active.content[0]?.id || ASSESSMENT_ITEM);
+  const interactive = active.interactive || [];
+  const firstItem = itemId || (active.action === "review" && active.status !== "Open" ? ASSESSMENT_ITEM : resumeId || active.content.find((item) => !item.completed)?.id || interactive.find((item) => !item.completed)?.id || active.content[0]?.id || interactive[0]?.id || ASSESSMENT_ITEM);
   ui.main.innerHTML = viewerShell(active);
   await showItem(firstItem);
   if (!itemId && resumeId) announce(`Resumed at ${resumeLabel(active)}.`);
@@ -405,8 +406,8 @@ function viewerShell(course) {
 }
 
 function outlineHeadMarkup(course) {
-  const steps = course.content.length + 1;
-  const done = course.content.filter((item) => item.completed).length + (course.status === "Completed" ? 1 : 0);
+  const steps = course.content.length + (course.interactive || []).length + 1;
+  const done = course.content.filter((item) => item.completed).length + (course.interactive || []).filter((item) => item.completed).length + (course.status === "Completed" ? 1 : 0);
   return `<div class="outline-head" id="outline-head"><strong>Course outline</strong><span>${done} of ${steps} step${steps === 1 ? "" : "s"} complete</span></div>`;
 }
 
@@ -415,6 +416,12 @@ function outlineMarkup(course) {
       <span class="${item.completed ? "done" : ""}">${item.completed ? "✓" : index + 1}</span>
       <div><strong>${escapeHtml(item.title)}</strong><small>${contentLabel(item.type)}${item.required ? " · Required" : " · Optional"}${item.completed ? " · Completed" : item.percent ? ` · ${item.percent}%` : ""}</small></div>
     </button></li>`);
+  for (const [index, item] of (course.interactive || []).entries()) {
+    items.push(`<li><button type="button" data-learning-action="item" data-item-id="${escapeHtml(item.id)}" ${item.id === activeItemId ? 'aria-current="step"' : ""}>
+      <span class="${item.completed ? "done" : ""}">${item.completed ? "✓" : course.content.length + index + 1}</span>
+      <div><strong>${escapeHtml(item.title)}</strong><small>Interactive · ${escapeHtml(item.type)}${item.required ? " · Required" : " · Optional"}${item.completed ? " · Completed" : ""}</small></div>
+    </button></li>`);
+  }
   const assessmentDone = course.status === "Completed";
   items.push(`<li><button type="button" data-learning-action="item" data-item-id="${ASSESSMENT_ITEM}" ${activeItemId === ASSESSMENT_ITEM ? 'aria-current="step"' : ""}>
       <span class="${assessmentDone ? "done" : "assessment"}">${assessmentDone ? "✓" : "?"}</span>
@@ -484,6 +491,11 @@ async function showItem(itemId) {
     return;
   }
   const item = active.content.find((entry) => entry.id === itemId);
+  const interactive = (active.interactive || []).find((entry) => entry.id === itemId);
+  if (interactive) {
+    renderInteractive(interactive, target);
+    return;
+  }
   if (!item) {
     target.innerHTML = '<div class="empty">Select training content.</div>';
     return;
@@ -501,6 +513,34 @@ async function showItem(itemId) {
     target.insertAdjacentHTML("beforeend", `<div class="notice error">${escapeHtml(error.message)}</div>${downloadMarkup(item, "Open the original file")}${completeButton(item, "Mark as reviewed")}`);
   }
   target.insertAdjacentHTML("beforeend", navigationMarkup(item));
+}
+
+function renderInteractive(item, target) {
+  const config = item.config || {};
+  const configBody = escapeHtml(config.body || config.text || config.instruction || "");
+  target.innerHTML = `<div class="viewer-title"><div><span class="tag">Interactive · ${escapeHtml(item.type)}</span><h2>${escapeHtml(item.title)}</h2></div><span class="badge ${item.completed ? "completed" : "open"}">${item.completed ? "Completed" : item.required ? "Required" : "Practice"}</span></div>`;
+  if (configBody) target.insertAdjacentHTML("beforeend", `<div class="interactive-instruction"><p>${configBody.replaceAll("\n", "<br>")}</p></div>`);
+  if (isReadOnly()) target.insertAdjacentHTML("beforeend", '<div class="notice warning preview-readonly-notice">Learner preview is read-only. This practice activity will not save progress or affect achievements.</div>');
+
+  let controls = "";
+  if (item.type === "text") controls = '<button class="btn" type="button" data-interactive-answer data-answer="viewed">Mark reviewed</button>';
+  if (item.type === "image") controls = config.imageUrl ? `<img class="interactive-image" src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || item.title)}">` : '<p class="muted">No image URL has been configured.</p>';
+  if (item.type === "video") controls = config.videoUrl ? `<video class="interactive-video" controls src="${escapeHtml(config.videoUrl)}"></video>` : '<p class="muted">No video URL has been configured.</p>';
+  if (item.type === "multiple-choice") controls = (config.options || []).map((option, index) => `<label class="interactive-option"><input type="radio" name="interactive-answer" value="${index}"> ${escapeHtml(option)}</label>`).join("");
+  if (item.type === "true-false") controls = ['true', 'false'].map((option) => `<label class="interactive-option"><input type="radio" name="interactive-answer" value="${option}"> ${option === 'true' ? 'True' : 'False'}</label>`).join("");
+  if (item.type === "multiple-selection") controls = (config.options || []).map((option, index) => `<label class="interactive-option"><input type="checkbox" name="interactive-answer" value="${index}"> ${escapeHtml(option)}</label>`).join("");
+  if (item.type === "sorting") {
+    const values = Array.isArray(config.items) ? config.items : [];
+    controls = `<ol class="interactive-sort-list">${values.map((value, index) => `<li data-sort-id="${escapeHtml(value.id ?? value)}"><span>${escapeHtml(value.label || value)}</span><button type="button" class="btn secondary small" data-sort-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="Move item up">↑</button><button type="button" class="btn secondary small" data-sort-direction="1" ${index === values.length - 1 ? 'disabled' : ''} aria-label="Move item down">↓</button></li>`).join("")}</ol>`;
+  }
+  if (item.type === "hotspot") controls = `${config.imageUrl ? `<img class="interactive-image" src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || item.title)}">` : ""}<div class="interactive-hotspots">${(config.hotspots || []).map((spot) => `<button type="button" class="btn secondary small" data-hotspot-id="${escapeHtml(spot.id)}">${escapeHtml(spot.label)}</button>`).join("")}</div>`;
+  if (item.type === "scenario") controls = (config.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-scenario-choice="${escapeHtml(choice.id)}"><strong>${escapeHtml(choice.label)}</strong>${choice.description ? `<span>${escapeHtml(choice.description)}</span>` : ""}</button>`).join("");
+  if (item.type === "matching") controls = (config.pairs || []).map((pair) => `<label class="interactive-match"><span>${escapeHtml(pair.left)}</span><select data-match-key="${escapeHtml(pair.id)}"><option value="">Choose a match</option>${(config.rightOptions || pair.rightOptions || []).map((right) => `<option value="${escapeHtml(right.id)}">${escapeHtml(right.label)}</option>`).join("")}</select></label>`).join("");
+
+  if (!["text", "image", "video"].includes(item.type)) target.insertAdjacentHTML("beforeend", `<div class="interactive-controls" data-component-id="${escapeHtml(item.id)}">${controls}</div>`);
+  else target.insertAdjacentHTML("beforeend", `<div class="interactive-controls" data-component-id="${escapeHtml(item.id)}">${controls}</div>`);
+  if (!isReadOnly()) target.insertAdjacentHTML("beforeend", `<div class="actions"><button class="btn" type="button" data-learning-action="submit-interactive" data-item-id="${escapeHtml(item.id)}" ${item.completed ? "disabled" : ""}>${item.completed ? "Completed" : item.type === "text" ? "Submit reviewed" : item.type === "image" || item.type === "video" ? "Mark reviewed" : "Check response"}</button></div>`);
+  target.insertAdjacentHTML("beforeend", `<div id="interactive-feedback" aria-live="polite"></div>`);
 }
 
 function navigationMarkup(item) {
@@ -851,6 +891,42 @@ document.addEventListener("click", async (event) => {
       else await renderMyTraining();
     }
     if (action === "item") await showItem(itemId);
+    if (action === "submit-interactive") {
+      if (isReadOnly()) return;
+      const component = active?.interactive?.find((entry) => entry.id === itemId);
+      if (!component) return;
+      const container = document.querySelector(".interactive-controls");
+      let answer;
+      if (component.type === "multiple-choice" || component.type === "true-false") {
+        answer = container?.querySelector("input[name='interactive-answer']:checked")?.value;
+        if (component.type === "multiple-choice") answer = Number(answer);
+        if (component.type === "true-false") answer = answer === "true";
+      } else if (component.type === "multiple-selection") {
+        answer = [...(container?.querySelectorAll("input[name='interactive-answer']:checked") || [])].map((input) => Number(input.value));
+      } else if (component.type === "sorting") {
+        answer = [...(container?.querySelectorAll("[data-sort-id]") || [])].map((row) => row.dataset.sortId);
+      } else if (component.type === "hotspot") {
+        answer = [...(container?.querySelectorAll("[data-hotspot-id][aria-pressed='true']") || [])].map((button) => button.dataset.hotspotId);
+      } else if (component.type === "scenario") {
+        answer = container?.querySelector("[data-scenario-choice][aria-pressed='true']")?.dataset.scenarioChoice;
+      } else if (component.type === "matching") {
+        answer = {};
+        for (const select of container?.querySelectorAll("[data-match-key]") || []) answer[select.dataset.matchKey] = select.value;
+      } else {
+        answer = "viewed";
+      }
+      const outcome = await apiRequest(`/api/my/courses/${encodeURIComponent(active.assignmentId)}/interactive/${encodeURIComponent(itemId)}/response`, { method: "POST", body: { answer } });
+      active = outcome.course;
+      refreshChrome();
+      const feedback = document.querySelector("#interactive-feedback");
+      if (feedback) {
+        feedback.className = `notice ${outcome.correct ? "success" : "warning"}`;
+        feedback.textContent = `${outcome.correct ? "Correct. " : "Not yet correct. "}${outcome.feedback}`;
+      }
+      button.disabled = outcome.completed;
+      button.textContent = outcome.completed ? "Completed" : "Check response";
+      announce(outcome.correct ? "Correct response recorded." : "Response submitted. Review the feedback and try again.", !outcome.correct);
+    }
     if (action === "complete-item") {
       const item = active?.content.find((entry) => entry.id === itemId);
       if (item) {
@@ -877,6 +953,32 @@ document.addEventListener("click", async (event) => {
     if (action === "start-assessment") await startAssessment();
   } catch (error) {
     announce(error.message, true);
+  }
+});
+
+document.addEventListener("click", (event) => {
+  const sortButton = event.target.closest("[data-sort-direction]");
+  if (sortButton) {
+    const row = sortButton.closest("[data-sort-id]");
+    const list = row?.parentElement;
+    const direction = Number(sortButton.dataset.sortDirection);
+    if (row && list) {
+      if (direction < 0 && row.previousElementSibling) list.insertBefore(row, row.previousElementSibling);
+      if (direction > 0 && row.nextElementSibling) list.insertBefore(row.nextElementSibling, row);
+      for (const [index, item] of [...list.children].entries()) {
+        item.querySelector("[data-sort-direction='-1']").disabled = index === 0;
+        item.querySelector("[data-sort-direction='1']").disabled = index === list.children.length - 1;
+      }
+    }
+  }
+  const hotspot = event.target.closest("[data-hotspot-id]");
+  if (hotspot) {
+    hotspot.setAttribute("aria-pressed", hotspot.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  }
+  const scenario = event.target.closest("[data-scenario-choice]");
+  if (scenario) {
+    document.querySelectorAll("[data-scenario-choice]").forEach((button) => button.setAttribute("aria-pressed", "false"));
+    scenario.setAttribute("aria-pressed", "true");
   }
 });
 

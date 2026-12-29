@@ -364,6 +364,42 @@ CREATE INDEX IF NOT EXISTS course_progress_user ON course_progress (user_id, ass
 -- participant to the exact place they left off rather than an estimate derived from the percentage.
 ALTER TABLE course_progress ADD COLUMN IF NOT EXISTS position JSONB;
 
+-- Phase 3 interactive lessons. Components are authored JSON and remain separate from official question banks.
+CREATE TABLE IF NOT EXISTS course_interactive_components (
+  id TEXT PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  component_type TEXT NOT NULL CHECK (component_type IN (
+    'text', 'image', 'video', 'multiple-choice', 'true-false', 'multiple-selection',
+    'sorting', 'hotspot', 'scenario', 'matching'
+  )),
+  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  required BOOLEAN NOT NULL DEFAULT FALSE,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS course_interactive_course_position
+  ON course_interactive_components (course_id, position);
+
+-- Practice responses are assignment-scoped and are never used as official assessment attempts or certificates.
+CREATE TABLE IF NOT EXISTS course_interactive_responses (
+  id TEXT PRIMARY KEY,
+  assignment_id TEXT NOT NULL REFERENCES training_assignments(id) ON DELETE CASCADE,
+  component_id TEXT NOT NULL REFERENCES course_interactive_components(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  response JSONB NOT NULL DEFAULT '{}'::jsonb,
+  correct BOOLEAN,
+  completed BOOLEAN NOT NULL DEFAULT FALSE,
+  attempt_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (assignment_id, component_id)
+);
+CREATE INDEX IF NOT EXISTS course_interactive_responses_user_assignment
+  ON course_interactive_responses (user_id, assignment_id);
+
 CREATE TABLE IF NOT EXISTS notification_settings (
   notification_type TEXT PRIMARY KEY,
   enabled BOOLEAN NOT NULL DEFAULT FALSE,
