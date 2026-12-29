@@ -27,6 +27,12 @@ const assignmentSelect = `
        WHERE cp.assignment_id = ta.id AND cc.course_id = c.id AND cp.percent >= 100) AS completed_content_count,
     (SELECT count(*)::int FROM course_progress cp JOIN course_content cc ON cc.id = cp.content_id
        WHERE cp.assignment_id = ta.id AND cc.course_id = c.id AND cc.required AND cp.percent >= 100) AS completed_required_count,
+    (SELECT count(*)::int FROM course_interactive_components ic WHERE ic.course_id = c.id) AS interactive_count,
+    (SELECT count(*)::int FROM course_interactive_components ic WHERE ic.course_id = c.id AND ic.required) AS required_interactive_count,
+    (SELECT count(*)::int FROM course_interactive_responses ir JOIN course_interactive_components ic ON ic.id = ir.component_id
+       WHERE ir.assignment_id = ta.id AND ic.course_id = c.id AND ir.completed) AS completed_interactive_count,
+    (SELECT count(*)::int FROM course_interactive_responses ir JOIN course_interactive_components ic ON ic.id = ir.component_id
+       WHERE ir.assignment_id = ta.id AND ic.course_id = c.id AND ic.required AND ir.completed) AS completed_required_interactive_count,
     (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status = 'in-progress') AS in_progress_attempts,
     (SELECT count(*)::int FROM test_attempts a WHERE a.assignment_id = ta.id AND a.status <> 'in-progress') AS attempts_used,
     (SELECT json_build_object('contentId', cp.content_id, 'title', cc.title, 'type', cc.content_type, 'percent', cp.percent,
@@ -115,10 +121,11 @@ export function mapAssignment(row) {
     overdue: row.status === "Open" && Boolean(row.due_date) && isoDate(row.due_date) < todayIso(),
     progressPercent: Number(row.progress_percent || 0),
     contentCount: Number(row.content_count || 0),
-    requiredContentCount: Number(row.required_content_count || 0),
-    completedContentCount: Number(row.completed_content_count || 0),
-    completedRequiredCount: Number(row.completed_required_count || 0),
-    requiredContentComplete: Number(row.completed_required_count || 0) >= Number(row.required_content_count || 0),
+    requiredContentCount: Number(row.required_content_count || 0) + Number(row.required_interactive_count || 0),
+    completedContentCount: Number(row.completed_content_count || 0) + Number(row.completed_interactive_count || 0),
+    completedRequiredCount: Number(row.completed_required_count || 0) + Number(row.completed_required_interactive_count || 0),
+    interactiveCount: Number(row.interactive_count || 0),
+    requiredContentComplete: (Number(row.completed_required_count || 0) + Number(row.completed_required_interactive_count || 0)) >= (Number(row.required_content_count || 0) + Number(row.required_interactive_count || 0)),
     score: row.score ?? null,
     bestScore: row.best_score ?? null,
     lastAttemptAt: row.last_attempt_at,
@@ -233,7 +240,30 @@ export async function getMyCourse(db, user, assignmentId, { readOnly = false } =
      FROM test_attempts WHERE assignment_id = $1 AND user_id = $2 ORDER BY started_at DESC`,
     [assignmentId, user.id]
   )).rows.map(mapAttempt);
-  return { ...summary, lesson: row.lesson || "", content, attempts };
+  const interactiveRows = row.course_id
+    ? (await db.query(
+      `SELECT ic.*, ir.response, ir.correct, ir.completed, ir.attempt_count, ir.updated_at AS response_updated_at
+       FROM course_interactive_components ic
+       LEFT JOIN course_interactive_responses ir ON ir.component_id = ic.id AND ir.assignment_id = $1
+       WHERE ic.course_id = $2
+       ORDER BY ic.position, ic.created_at`,
+      [assignmentId, row.course_id]
+    )).rows
+    : [];
+  const interactive = interactiveRows.map((item) => ({
+    id: item.id,
+    title: item.title,
+    type: item.component_type,
+    config: item.config || {},
+    required: item.required,
+    position: item.position,
+    response: item.response || null,
+    correct: item.correct ?? null,
+    completed: Boolean(item.completed),
+    attemptCount: Number(item.attempt_count || 0),
+    responseUpdatedAt: item.response_updated_at || null
+  }));
+  return { ...summary, lesson: row.lesson || "", content, interactive, attempts };
 }
 
 /** Recomputes the assignment's stored completion percentage and attempt count from the saved records. */
@@ -251,14 +281,28 @@ export async function refreshAssignmentProgress(db, assignmentId) {
       [assignmentId, assignment.course_id]
     )).rows
     : [];
+  const interactive = assignment.course_id
+    ? (await db.query(
+      `SELECT bool_or(ir.completed) AS completed FROM course_interactive_components ic
+       LEFT JOIN course_interactive_responses ir ON ir.component_id = ic.id AND ir.assignment_id = $1
+       WHERE ic.course_id = $2`,
+      [assignmentId, assignment.course_id]
+    )).rows
+    : [];
   const attempts = (await db.query(
     `SELECT count(*) FILTER (WHERE status <> 'in-progress')::int AS used, bool_or(passed) AS passed
      FROM test_attempts WHERE assignment_id = $1`,
     [assignmentId]
   )).rows[0];
-  // The assessment counts as one more step alongside every content item.
-  const steps = content.length + 1;
-  const earned = content.reduce((sum, item) => sum + Number(item.percent || 0), 0) + (attempts.passed ? 100 : 0);
+  // The assessment counts as one more step alongside every content item and interactive lesson.
+  const interactiveCount = assignment.course_id
+    ? (await db.query("SELECT count(*)::int AS count FROM course_interactive_components WHERE course_id=$1", [assignment.course_id])).rows[0].count
+    : 0;
+  const completedInteractive = assignment.course_id
+    ? (await db.query("SELECT count(*)::int AS count FROM course_interactive_responses ir JOIN course_interactive_components ic ON ic.id=ir.component_id WHERE ir.assignment_id=$1 AND ic.course_id=$2 AND ir.completed", [assignmentId, assignment.course_id])).rows[0].count
+    : 0;
+  const steps = content.length + interactiveCount + 1;
+  const earned = content.reduce((sum, item) => sum + Number(item.percent || 0), 0) + (completedInteractive * 100) + (attempts.passed ? 100 : 0);
   const percent = assignment.status === "Completed" ? 100 : Math.min(100, Math.round(earned / steps));
   await db.query(
     `UPDATE training_assignments SET progress_percent = $2, attempt_count = $3,
@@ -267,6 +311,63 @@ export async function refreshAssignmentProgress(db, assignmentId) {
     [assignmentId, percent, attempts.used]
   );
   return percent;
+}
+
+export async function submitInteractiveResponse(db, user, assignmentId, componentId, response) {
+  const row = await assignmentRow(db, user, assignmentId);
+  if (row.status !== "Open" || row.archived_at) throw new ClientError("This interactive activity is not available.", 409);
+  const component = (await db.query(
+    "SELECT * FROM course_interactive_components WHERE id=$1 AND course_id=$2",
+    [componentId, row.course_id]
+  )).rows[0];
+  if (!component) throw new NotFoundError("Interactive component not found.");
+
+  const config = component.config || {};
+  let correct = false;
+  const answer = response?.answer;
+  if (component.component_type === "text" || component.component_type === "image" || component.component_type === "video") {
+    correct = true;
+  } else if (component.component_type === "multiple-choice" || component.component_type === "true-false") {
+    const expected = config.correctAnswer ?? config.correctIndex ?? config.answer;
+    correct = String(answer) === String(expected);
+  } else if (component.component_type === "multiple-selection") {
+    const expected = Array.isArray(config.correctAnswers) ? config.correctAnswers : [];
+    correct = Array.isArray(answer) && expected.length === answer.length && expected.every((value) => answer.includes(value));
+  } else if (component.component_type === "sorting") {
+    const expected = Array.isArray(config.correctOrder) ? config.correctOrder : [];
+    correct = Array.isArray(answer) && expected.length === answer.length && expected.every((value, index) => String(value) === String(answer[index]));
+  } else if (component.component_type === "hotspot") {
+    const expected = Array.isArray(config.correctHotspots) ? config.correctHotspots : [];
+    correct = Array.isArray(answer) && expected.length === answer.length && expected.every((value) => answer.includes(value));
+  } else if (component.component_type === "scenario") {
+    const expected = config.correctChoice ?? config.correctChoiceId;
+    correct = String(answer) === String(expected);
+  } else if (component.component_type === "matching") {
+    const expected = config.correctPairs && typeof config.correctPairs === "object" ? config.correctPairs : {};
+    correct = answer && typeof answer === "object" && !Array.isArray(answer)
+      && Object.keys(expected).length === Object.keys(answer).length
+      && Object.keys(expected).every((key) => String(answer[key]) === String(expected[key]));
+  }
+
+  if (["multiple-choice", "true-false", "multiple-selection", "sorting", "hotspot", "scenario", "matching"].includes(component.component_type) && answer === undefined) {
+    throw new ClientError("A response is required for this activity.");
+  }
+  const allowComplete = config.allowIncorrectComplete === true;
+  const completed = correct || allowComplete;
+  await db.query(
+    `INSERT INTO course_interactive_responses (id, assignment_id, component_id, user_id, response, correct, completed, attempt_count)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,1)
+     ON CONFLICT (assignment_id, component_id) DO UPDATE SET
+       response=EXCLUDED.response, correct=EXCLUDED.correct,
+       completed=course_interactive_responses.completed OR EXCLUDED.completed,
+       attempt_count=course_interactive_responses.attempt_count+1, updated_at=now()`,
+    [randomUUID(), assignmentId, componentId, user.id, JSON.stringify(response || {}), correct, completed]
+  );
+  await refreshAssignmentProgress(db, assignmentId);
+  const feedback = correct
+    ? (config.correctFeedback || "Correct. You have completed this activity.")
+    : (config.incorrectFeedback || "That response is not correct. Review the guidance and try again.");
+  return { correct, completed, feedback, course: await getMyCourse(db, user, assignmentId) };
 }
 
 /**

@@ -929,6 +929,21 @@ function backendCourseForm(course = null) {
       ${course ? `<div class="field full"><strong>Training content</strong>
         <ol class="course-edit-list" id="backend-course-content">${course.content.length ? course.content.map((item) => `<li class="course-content-row"><div class="course-content-name"><strong>${escapeHtml(item.fileName || item.title)}</strong><small>${contentLabel(item.type)}${item.size ? ` · ${Math.round(item.size / 1024)} KB` : ""}${item.hasFile ? "" : item.type === "text" ? "" : " · no file uploaded"}</small></div><div class="course-content-actions">${item.hasFile ? `<a class="btn secondary small" href="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn danger small" type="button" data-course-action="remove-content" data-course-id="${escapeHtml(course.id)}" data-content-id="${escapeHtml(item.id)}">Remove</button></div></li>`).join("") : '<li class="muted">No training content yet.</li>'}</ol>
         <label for="backend-course-files" class="btn secondary small csv-picker">Add training files</label><input id="backend-course-files" class="sr-only" type="file" accept=".ppt,.pptx,.pdf,.mp4,.webm,.png,.jpg,.jpeg,.gif,.webp,.svg,.doc,.docx,.xls,.xlsx,.txt" multiple data-course-id="${escapeHtml(course.id)}"><small class="muted">PowerPoint, PDF, image, video (MP4/WebM), and document files are stored on the server and shown to employees in the course viewer.</small></div>` : ""}
+      ${course ? `<div class="field full"><strong>Interactive lesson components</strong>
+        <ol class="course-edit-list" id="backend-interactive-list">${course.interactive?.length ? course.interactive.map((item, index) => `<li class="course-content-row">
+          <span class="course-content-order">${index + 1}</span><div class="course-content-name"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.type)}${item.required ? " · Required" : " · Optional"}</small></div>
+          <div class="course-content-actions">
+            <button class="btn secondary small" type="button" data-course-action="move-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}" data-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
+            <button class="btn secondary small" type="button" data-course-action="move-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}" data-direction="1" ${index === course.interactive.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
+            <button class="btn secondary small" type="button" data-course-action="edit-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Edit</button>
+            <button class="btn secondary small" type="button" data-course-action="duplicate-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Duplicate</button>
+            <button class="btn danger small" type="button" data-course-action="remove-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Remove</button>
+          </div></li>`).join("") : '<li class="muted">No interactive components yet.</li>'}</ol>
+        <div class="form-grid"><div class="field"><label for="interactive-title">Component title</label><input id="interactive-title" name="interactiveTitle"></div>
+        <div class="field"><label for="interactive-type">Component type</label><select id="interactive-type" name="interactiveType"><option value="text">Text / instruction</option><option value="image">Image</option><option value="video">Video</option><option value="multiple-choice">Multiple choice</option><option value="true-false">True / false</option><option value="multiple-selection">Multiple selection</option><option value="sorting">Drag-and-drop sorting</option><option value="hotspot">Image hotspot</option><option value="scenario">Branching scenario</option><option value="matching">Matching</option></select></div>
+        <div class="field full"><label for="interactive-config">Component configuration (JSON)</label><textarea id="interactive-config" name="interactiveConfig" rows="7" placeholder='{"body":"Instruction text","options":["A","B"],"correctAnswer":0,"correctFeedback":"Correct","incorrectFeedback":"Review and try again"}'></textarea></div>
+        <div class="field full"><label class="checkbox"><input id="interactive-required" type="checkbox"> Required for assessment access</label></div>
+        <div class="actions field full"><button class="btn secondary" type="button" data-course-action="add-interactive" data-course-id="${escapeHtml(course.id)}">Add component</button></div></div></div>` : ""}
       <fieldset class="field full assessment-settings">
         <legend>Assessment settings</legend>
         <div class="form-grid">
@@ -989,6 +1004,56 @@ async function handleCourseAction(target) {
       if (!window.confirm("Import this browser's prototype courses, personnel, assignments, and completions to the server? Nothing is deleted and a JSON backup downloads first.")) return;
       target.disabled = true;
       await importLocalWorkspace();
+    }
+    if (action === "add-interactive") {
+      const title = dialog.querySelector("#interactive-title")?.value.trim();
+      const type = dialog.querySelector("#interactive-type")?.value;
+      const configText = dialog.querySelector("#interactive-config")?.value.trim() || "{}";
+      if (!title) throw new Error("Enter an interactive component title.");
+      let config;
+      try { config = JSON.parse(configText); } catch { throw new Error("Interactive component configuration must be valid JSON."); }
+      const required = dialog.querySelector("#interactive-required")?.checked === true;
+      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive`, { method: "POST", body: { title, type, config, required } });
+      notify("Interactive component added.");
+      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
+      backendCourseForm(result.course);
+    }
+    if (action === "edit-interactive") {
+      const component = course?.interactive?.find((item) => item.id === target.dataset.componentId);
+      if (!component) throw new Error("Interactive component not found.");
+      const title = window.prompt("Component title", component.title);
+      if (title === null) return;
+      const configText = window.prompt("Component configuration JSON", JSON.stringify(component.config, null, 2));
+      if (configText === null) return;
+      let config;
+      try { config = JSON.parse(configText); } catch { throw new Error("Interactive component configuration must be valid JSON."); }
+      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(component.id)}`, { method: "PATCH", body: { title: title.trim(), type: component.type, config, required: component.required } });
+      notify("Interactive component updated.");
+      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
+      backendCourseForm(result.course);
+    }
+    if (action === "duplicate-interactive") {
+      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(target.dataset.componentId)}/duplicate`, { method: "POST" });
+      notify("Interactive component duplicated.");
+      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
+      backendCourseForm(result.course);
+    }
+    if (action === "remove-interactive") {
+      if (!window.confirm("Remove this interactive component? Practice responses are removed with it.")) return;
+      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(target.dataset.componentId)}`, { method: "DELETE" });
+      notify("Interactive component removed.");
+      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
+      backendCourseForm(result.course);
+    }
+    if (action === "move-interactive") {
+      const ids = [...course.interactive.map((item) => item.id)];
+      const from = ids.indexOf(target.dataset.componentId);
+      const to = from + Number(target.dataset.direction);
+      if (to < 0 || to >= ids.length) return;
+      [ids[from], ids[to]] = [ids[to], ids[from]];
+      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive-order`, { method: "PATCH", body: { componentIds: ids } });
+      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
+      backendCourseForm(result.course);
     }
     if (action === "remove-content") {
       if (!window.confirm("Remove this training content item from the course?")) return;

@@ -68,7 +68,11 @@ const courseSelect = `
     (SELECT COALESCE(json_agg(json_build_object('id', cc.id, 'title', cc.title, 'type', cc.content_type, 'fileName', cc.file_name,
         'mimeType', cc.mime_type, 'size', cc.size_bytes, 'required', cc.required, 'position', cc.position, 'hasFile', cc.object_key IS NOT NULL)
         ORDER BY cc.position, cc.created_at), '[]'::json)
-       FROM course_content cc WHERE cc.course_id = c.id) AS content
+       FROM course_content cc WHERE cc.course_id = c.id) AS content,
+    (SELECT COALESCE(json_agg(json_build_object('id', ic.id, 'title', ic.title, 'type', ic.component_type,
+        'config', ic.config, 'required', ic.required, 'position', ic.position, 'createdAt', ic.created_at)
+        ORDER BY ic.position, ic.created_at), '[]'::json)
+       FROM course_interactive_components ic WHERE ic.course_id = c.id) AS interactive
   FROM courses c
   LEFT JOIN question_banks b ON b.course_id = c.id
   LEFT JOIN tests t ON t.course_id = c.id`;
@@ -89,6 +93,7 @@ export function mapCourse(row) {
     resourceUrl: row.resource_url || "",
     source: row.source || "server",
     content: Array.isArray(row.content) ? row.content : [],
+    interactive: Array.isArray(row.interactive) ? row.interactive : [],
     questionBankId: row.bank_id || null,
     questionBankName: row.bank_name || null,
     testId: row.test_id || null,
@@ -353,6 +358,84 @@ export async function removeCourseContent(db, objectStore, courseId, contentId) 
   if (!row) throw new NotFoundError("Course content not found.");
   if (row.object_key) await objectStore.delete(row.object_key).catch(() => {});
   await db.query("DELETE FROM course_content WHERE id=$1", [contentId]);
+  return getCourse(db, courseId);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interactive lesson components (practice activities, separate from official scored assessments)
+// ---------------------------------------------------------------------------------------------
+const INTERACTIVE_TYPES = new Set([
+  "text", "image", "video", "multiple-choice", "true-false", "multiple-selection",
+  "sorting", "hotspot", "scenario", "matching"
+]);
+
+function normalizeInteractiveComponent(input, current = null) {
+  const title = text(input.title ?? current?.title);
+  if (!title) throw new ClientError("Interactive component title is required.");
+  const componentType = text(input.type ?? input.componentType ?? current?.type);
+  if (!INTERACTIVE_TYPES.has(componentType)) throw new ClientError("Choose a supported interactive component type.");
+  const config = input.config ?? current?.config ?? {};
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new ClientError("Component configuration must be an object.");
+  const serialized = JSON.stringify(config);
+  if (serialized.length > 50000) throw new ClientError("Component configuration is too large.");
+  return {
+    title,
+    componentType,
+    config,
+    required: input.required === true || input.required === "true" || input.required === 1 || input.required === "1"
+  };
+}
+
+export async function createInteractiveComponent(db, courseId, input, userId) {
+  await getCourse(db, courseId);
+  const component = normalizeInteractiveComponent(input);
+  const id = randomUUID();
+  await db.query(
+    `INSERT INTO course_interactive_components (id, course_id, title, component_type, config, required, position, created_by)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,(SELECT COALESCE(max(position),0)+1 FROM course_interactive_components WHERE course_id=$2),$7)`,
+    [id, courseId, component.title, component.componentType, JSON.stringify(component.config), component.required, userId]
+  );
+  return getCourse(db, courseId);
+}
+
+export async function updateInteractiveComponent(db, courseId, componentId, input) {
+  const row = (await db.query("SELECT * FROM course_interactive_components WHERE id=$1 AND course_id=$2", [componentId, courseId])).rows[0];
+  if (!row) throw new NotFoundError("Interactive component not found.");
+  const component = normalizeInteractiveComponent(input, { title: row.title, type: row.component_type, config: row.config, required: row.required });
+  await db.query(
+    `UPDATE course_interactive_components SET title=$3, component_type=$4, config=$5::jsonb, required=$6, updated_at=now()
+     WHERE id=$1 AND course_id=$2`,
+    [componentId, courseId, component.title, component.componentType, JSON.stringify(component.config), component.required]
+  );
+  return getCourse(db, courseId);
+}
+
+export async function duplicateInteractiveComponent(db, courseId, componentId, userId) {
+  const row = (await db.query("SELECT * FROM course_interactive_components WHERE id=$1 AND course_id=$2", [componentId, courseId])).rows[0];
+  if (!row) throw new NotFoundError("Interactive component not found.");
+  await db.query(
+    `INSERT INTO course_interactive_components (id, course_id, title, component_type, config, required, position, created_by)
+     VALUES ($1,$2,$3,$4,$5::jsonb,$6,(SELECT COALESCE(max(position),0)+1 FROM course_interactive_components WHERE course_id=$2),$7)`,
+    [randomUUID(), courseId, `${row.title} (Copy)`, row.component_type, JSON.stringify(row.config), row.required, userId]
+  );
+  return getCourse(db, courseId);
+}
+
+export async function removeInteractiveComponent(db, courseId, componentId) {
+  const result = await db.query("DELETE FROM course_interactive_components WHERE id=$1 AND course_id=$2", [componentId, courseId]);
+  if (!result.rowCount) throw new NotFoundError("Interactive component not found.");
+  return getCourse(db, courseId);
+}
+
+export async function reorderInteractiveComponents(db, courseId, componentIds) {
+  if (!Array.isArray(componentIds) || componentIds.length > 200) throw new ClientError("Component order must be an array of component identifiers.");
+  const existing = (await db.query("SELECT id FROM course_interactive_components WHERE course_id=$1", [courseId])).rows.map((row) => row.id);
+  if (new Set(componentIds).size !== componentIds.length || componentIds.some((id) => !existing.includes(id)) || existing.length !== componentIds.length) {
+    throw new ClientError("Component order must include every component exactly once.");
+  }
+  for (let index = 0; index < componentIds.length; index += 1) {
+    await db.query("UPDATE course_interactive_components SET position=$2, updated_at=now() WHERE id=$1 AND course_id=$3", [componentIds[index], index + 1, courseId]);
+  }
   return getCourse(db, courseId);
 }
 

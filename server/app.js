@@ -49,6 +49,8 @@ import { listDrivers, listOfficeEmployees, mapDriver, mapOfficeEmployee, normali
 import {
   addCourseContent,
   archiveCourse,
+  createInteractiveComponent,
+  duplicateInteractiveComponent,
   createCourse,
   dashboardStatistics,
   getCourse,
@@ -58,9 +60,12 @@ import {
   publishCourse,
   readCourseContentFile,
   removeCourseContent,
+  removeInteractiveComponent,
+  reorderInteractiveComponents,
   storeCourseContentFile,
   unpublishCourse,
-  updateCourse
+  updateCourse,
+  updateInteractiveComponent
 } from "./courses.js";
 import {
   acceptInvitation,
@@ -93,6 +98,7 @@ import {
   listMyCourses,
   participantHasCourseAccess,
   saveContentProgress,
+  submitInteractiveResponse,
   startCourseAssessment,
   submitCourseAssessment
 } from "./learning.js";
@@ -1704,6 +1710,26 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     res.send(file.body);
   }));
 
+  app.post("/api/courses/:courseId/interactive", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.status(201).json({ course: await createInteractiveComponent(db, req.params.courseId, req.body || {}, req.user.id) });
+  }));
+
+  app.patch("/api/courses/:courseId/interactive/:componentId", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.json({ course: await updateInteractiveComponent(db, req.params.courseId, req.params.componentId, req.body || {}) });
+  }));
+
+  app.post("/api/courses/:courseId/interactive/:componentId/duplicate", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.status(201).json({ course: await duplicateInteractiveComponent(db, req.params.courseId, req.params.componentId, req.user.id) });
+  }));
+
+  app.delete("/api/courses/:courseId/interactive/:componentId", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.json({ course: await removeInteractiveComponent(db, req.params.courseId, req.params.componentId) });
+  }));
+
+  app.patch("/api/courses/:courseId/interactive-order", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.json({ course: await reorderInteractiveComponents(db, req.params.courseId, req.body?.componentIds) });
+  }));
+
   app.delete("/api/courses/:courseId/content/:contentId", requireRole("developer"), asyncRoute(async (req, res) => {
     const course = await removeCourseContent(db, objectStore || { delete: async () => {} }, req.params.courseId, req.params.contentId);
     await recordAudit(db, req.user, "Course content removed", req.params.courseId, null, { contentId: req.params.contentId });
@@ -1936,6 +1962,19 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
   app.put("/api/my/courses/:assignmentId/content/:contentId/progress", participant, asyncRoute(async (req, res) => {
     const course = await saveContentProgress(db, req.user, req.params.assignmentId, req.params.contentId, req.body?.percent, req.body?.position);
     res.json({ course });
+  }));
+
+  app.post("/api/my/courses/:assignmentId/interactive/:componentId/response", participant, asyncRoute(async (req, res) => {
+    const outcome = await submitInteractiveResponse(db, req.user, req.params.assignmentId, req.params.componentId, req.body || {});
+    let achievements = { earned: [], challengesCompleted: [], goalsAchieved: [] };
+    if (outcome.completed) {
+      try {
+        achievements = await evaluateAchievements(db, req.user, { trigger: "interactive_completed", assignmentId: req.params.assignmentId });
+      } catch (error) {
+        console.error("Achievement evaluation after interactive completion failed:", error);
+      }
+    }
+    res.json({ ...outcome, achievements });
   }));
 
   app.post("/api/my/courses/:assignmentId/attempts", participant, asyncRoute(async (req, res) => startAssignedAttempt(req, res, req.params.assignmentId)));
