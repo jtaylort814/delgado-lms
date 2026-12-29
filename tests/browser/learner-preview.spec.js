@@ -73,7 +73,7 @@ test.describe.serial("developer view as learner", () => {
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute("data-course-action", "continue");
     await expect(card.locator(".resume-hint")).toContainText("Page 2 of 4");
-    await expect(page.locator("#nav .nav-btn .nav-label")).toHaveText(["My training", "My tests", "My certificates"]);
+    await expect(page.locator("#nav .nav-btn .nav-label")).toHaveText(["My training", "My tests", "My certificates", "My achievements"]);
 
     // The Developer is still the authenticated user; the preview is a separate, server-tracked record.
     const session = await page.evaluate(async () => (await (await fetch("/api/session")).json()));
@@ -115,6 +115,19 @@ test.describe.serial("developer view as learner", () => {
     await clickNavigation(page, "My certificates");
     await expect(page.locator(".preview-readonly-notice")).toBeVisible();
     await expect(banner).toBeVisible();
+    // My achievements shows the learner's badges read-only: no goal form, no "Got it", nothing awarded.
+    await clickNavigation(page, "My achievements");
+    await expect(page.getByRole("heading", { name: "My achievements" })).toBeVisible();
+    await expect(page.locator(".preview-readonly-notice")).toBeVisible();
+    await expect(page.locator(".achievement-badge")).not.toHaveCount(0);
+    await expect(page.locator("#learning-goal-form")).toHaveCount(0);
+    await expect(page.locator("[data-achievement-action='acknowledge']")).toHaveCount(0);
+    const previewAwards = await page.evaluate(async () => {
+      const acknowledge = await fetch("/api/my/achievements/acknowledge", { method: "POST" });
+      const goal = await fetch("/api/my/goals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "complete_courses", target: 1 }) });
+      return { acknowledge: acknowledge.status, goal: goal.status, readOnly: (await (await fetch("/api/my/achievements")).json()).achievements.readOnly };
+    });
+    expect(previewAwards).toEqual({ acknowledge: 403, goal: 403, readOnly: true });
 
     // Exit Preview returns to Account management and restores the Developer workspace.
     await banner.getByRole("button", { name: "Exit Preview" }).click();

@@ -154,7 +154,7 @@ function remindersMarkup(groups) {
  * Driver / office employee portal. Everything on the page is derived from the participant's own training
  * assignments as returned by the server (/api/my/courses): no placeholder counts or sample records.
  */
-export function renderLearnerPortal(user, { courses = [], loadError = null } = {}) {
+export function renderLearnerPortal(user, { courses = [], loadError = null, achievementsMarkup = "" } = {}) {
   const isOffice = user.role === "office_employee";
   const stats = courseStats(courses);
   const groups = groupCourses(courses);
@@ -203,6 +203,8 @@ export function renderLearnerPortal(user, { courses = [], loadError = null } = {
     </section>
 
     ${resumeCardMarkup(resume)}
+
+    ${achievementsMarkup}
 
     <div class="dashboard-sections">
       <section class="section learner-courses" aria-labelledby="learner-courses-title">

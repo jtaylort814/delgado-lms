@@ -540,3 +540,70 @@ CREATE TABLE IF NOT EXISTS learner_preview_sessions (
 
 CREATE INDEX IF NOT EXISTS learner_preview_sessions_active
   ON learner_preview_sessions (developer_user_id) WHERE ended_at IS NULL;
+
+-- Learner gamification (Phase 2). Every award is derived from the learner's verified training records
+-- (training_assignments / test_attempts) and persisted once per learner and achievement; the unique
+-- constraints make duplicate awards impossible even under concurrent evaluation. The badge catalogue
+-- itself lives in server/achievements.js so criteria are reviewed in code.
+CREATE TABLE IF NOT EXISTS learner_achievements (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  achievement_key TEXT NOT NULL,
+  earned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  awarded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_assignment_id TEXT REFERENCES training_assignments(id) ON DELETE SET NULL,
+  evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
+  acknowledged_at TIMESTAMPTZ,
+  UNIQUE (user_id, achievement_key)
+);
+CREATE INDEX IF NOT EXISTS learner_achievements_user ON learner_achievements (user_id, earned_at DESC);
+
+-- Monthly learning and safety challenges configured by administrators. The rule is evaluated against the
+-- learner's completions inside the period; criteria never reward speed, only verified, on-record training.
+CREATE TABLE IF NOT EXISTS learning_challenges (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  challenge_type TEXT NOT NULL CHECK (challenge_type IN ('learning', 'safety')),
+  audience TEXT NOT NULL DEFAULT 'Both' CHECK (audience IN ('Drivers', 'Office Employees', 'Both')),
+  rule_type TEXT NOT NULL CHECK (rule_type IN ('completed_courses', 'on_time_completions', 'first_attempt_passes', 'category_completions', 'high_scores')),
+  target INTEGER NOT NULL CHECK (target BETWEEN 1 AND 50),
+  rule_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  period_start DATE NOT NULL,
+  period_end DATE NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by TEXT REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CHECK (period_end >= period_start)
+);
+CREATE INDEX IF NOT EXISTS learning_challenges_period ON learning_challenges (period_start, period_end) WHERE active;
+
+CREATE TABLE IF NOT EXISTS learner_challenge_completions (
+  id TEXT PRIMARY KEY,
+  challenge_id TEXT NOT NULL REFERENCES learning_challenges(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  awarded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  evidence JSONB NOT NULL DEFAULT '{}'::jsonb,
+  acknowledged_at TIMESTAMPTZ,
+  UNIQUE (challenge_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS learner_challenge_completions_user ON learner_challenge_completions (user_id);
+
+-- Personal learning goals a learner sets for themselves. Progress counts only completions recorded after the
+-- goal was created; "clear_assigned" snapshots the open assignments at creation time.
+CREATE TABLE IF NOT EXISTS learner_goals (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  goal_type TEXT NOT NULL CHECK (goal_type IN ('complete_courses', 'clear_assigned')),
+  target INTEGER NOT NULL CHECK (target BETWEEN 1 AND 50),
+  category TEXT,
+  target_date DATE,
+  assignment_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'achieved', 'archived')),
+  achieved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS learner_goals_user ON learner_goals (user_id) WHERE status = 'active';

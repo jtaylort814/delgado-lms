@@ -59,6 +59,13 @@ import {
   openCourse
 } from "./learning.js?v=20261229";
 import { certificateListMarkup } from "./certificate.js?v=20261220";
+import {
+  achievementStripMarkup,
+  configureAchievementsUi,
+  loadAchievements,
+  renderAchievementsPage
+} from "./achievements.js?v=20261229";
+import { configureChallengeAdminUi, renderChallengeAdmin } from "./challenges-admin.js?v=20261229";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "./assets/vendor/pdf.worker.mjs";
 
@@ -178,6 +185,8 @@ const navigationIcons = {
   "my-training": "📚",
   "my-tests": "📝",
   "certificate": "🏆",
+  "achievements": "🏅",
+  "challenges": "◆",
   "question-bank": "❓",
   "test-builder": "🔨",
   "accounts": "🔐",
@@ -204,6 +213,8 @@ configureLearningUi({
   },
   onReturn: () => setView("dashboard")
 });
+configureAchievementsUi({ main, toast, readOnly: () => Boolean(learnerPreview), onViewAchievements: () => setView("achievements") });
+configureChallengeAdminUi({ main, toast });
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -333,8 +344,9 @@ function renderProfileAvatar(role) {
   avatar.innerHTML = icon.svg;
 }
 
-// Driver and office employee portals share one menu: My training, My tests, My certificates.
-const participantViews = (trainingLabel) => [["dashboard", trainingLabel], ["my-tests", "My tests"], ["certificate", "My certificates"]];
+// Driver and office employee portals share one menu: My training, My tests, My certificates, My achievements.
+const participantViews = (trainingLabel) => [["dashboard", trainingLabel], ["my-tests", "My tests"], ["certificate", "My certificates"], ["achievements", "My achievements"]];
+const PARTICIPANT_TAB_VIEWS = ["dashboard", "my-tests", "certificate", "achievements"];
 
 function isParticipantNavigation() {
   return backendMode ? !isStaffWorkspace() : selectedRole !== "admin";
@@ -353,8 +365,8 @@ function availableViews() {
   if (learnerPreview) return participantViews(learnerPreview.learner.role === "office_employee" ? "My office training" : "My training");
   if (isStaffWorkspace()) {
     const items = isDeveloperWorkspace()
-      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
-      : adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id));
+      ? [...adminViews, ["challenges", "Monthly challenges"], ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
+      : [...adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id)), ["challenges", "Monthly challenges"]];
     if (canSwitchWorkspace()) items.push(["personal-workspace", "My office training"]);
     if (cognitoMfaEnrollmentEnabled) items.push(["security-settings", "Security Settings"]);
     return items;
@@ -377,13 +389,13 @@ function renderNav() {
   renderMobileNav(items);
 }
 
-// Phones: drivers and office employees get a thumb-reachable tab bar for their three destinations. The
+// Phones: drivers and office employees get a thumb-reachable tab bar for their four destinations. The
 // admin workspace has too many destinations for a tab bar and keeps the dropdown only.
 const mobileNav = document.querySelector("#mobile-nav");
 function renderMobileNav(items) {
   if (!mobileNav) return;
   const tabs = isParticipantNavigation() && !backendUser?.mfaSetupRequired
-    ? items.filter(([id]) => ["dashboard", "my-tests", "certificate"].includes(id))
+    ? items.filter(([id]) => PARTICIPANT_TAB_VIEWS.includes(id))
     : [];
   const activeView = view === "my-course" ? "dashboard" : view;
   mobileNav.innerHTML = tabs.map(([id, label]) =>
@@ -657,14 +669,19 @@ async function renderBackendPortal() {
   main.innerHTML = '<div class="card empty">Loading your training portal…</div>';
   let courses = [];
   let loadError = null;
+  let achievements = null;
+  let achievementsError = null;
+  // Achievements load alongside the courses; a gamification failure never hides the training portal.
+  const achievementsRequest = loadAchievements().then((data) => { achievements = data; }, (error) => { achievementsError = error; });
   try {
     courses = await loadMyCourses();
   } catch (error) {
     loadError = error;
   }
+  await achievementsRequest;
   if (learnerPreview !== preview || (!preview && backendUser !== user) || view !== "dashboard" || isStaffWorkspace()) return;
   try {
-    main.innerHTML = renderLearnerPortal(user, { courses, loadError });
+    main.innerHTML = renderLearnerPortal(user, { courses, loadError, achievementsMarkup: loadError ? "" : achievementStripMarkup(achievements, { loadError: achievementsError }) });
   } catch (error) {
     main.innerHTML = `<div class="notice error">The training portal could not be displayed: ${escapeHtml(error.message)}</div>`;
     return;
@@ -2307,6 +2324,8 @@ function render() {
     "question-bank": renderQuestionBank,
     "test-builder": renderTestBuilder,
     "my-tests": renderDriverTests,
+    achievements: () => renderAchievementsPage(portalUser()),
+    challenges: renderChallengeAdmin,
     "my-course": () => (activeCourse() ? openCourse(activeCourse().assignmentId) : renderDashboard()),
     accounts: renderAccountManagement,
     "security-settings": renderSecuritySettings

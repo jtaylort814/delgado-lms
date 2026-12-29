@@ -1,0 +1,1916 @@
+diff --git a/assets/app.js b/assets/app.js
+index 3da255b..f5ec676 100644
+--- a/assets/app.js
++++ b/assets/app.js
+@@ -82,6 +82,11 @@ let selectedRole = "admin";
+ let backendMode = false;
+ let backendAuthMode = "local";
+ let backendUser = null;
++let personalWorkspace = false;
++const hasStaffAccess = () => ["admin", "developer"].includes(backendUser?.staffAccess);
++const isStaffWorkspace = () => backendMode && hasStaffAccess() && !personalWorkspace;
++const isDeveloperWorkspace = () => isStaffWorkspace() && backendUser?.staffAccess === "developer";
++const canSwitchWorkspace = () => hasStaffAccess() && backendUser?.role === "office_employee";
+ // Supplied by the authentication system so sign-out returns to the branded login page
+ let onAuthenticationRequired = null;
+ let toastTimer;
+@@ -169,7 +174,11 @@ const navigationIcons = {
+   "certificate": "🏆",
+   "question-bank": "❓",
+   "test-builder": "🔨",
+-  "accounts": "🔐"
++  "accounts": "🔐",
++  "developer-tools": "🛠",
++  "system-settings": "⚙",
++  "personal-workspace": "📚",
++  "staff-workspace": "↔"
+ };
+ 
+ // The copyright year is taken from the clock at load time, so the notice never goes stale.
+@@ -238,6 +247,13 @@ function notify(message) {
+ }
+ 
+ function setView(nextView) {
++  if (backendMode && ["personal-workspace", "staff-workspace"].includes(nextView)) {
++    if (!canSwitchWorkspace()) return;
++    personalWorkspace = nextView === "personal-workspace";
++    if (dialog.open) dialog.close();
++    dialog.innerHTML = "";
++    nextView = "dashboard";
++  }
+   view = nextView;
+   render();
+   main.focus({ preventScroll: true });
+@@ -248,9 +264,9 @@ function renderRoleOptions() {
+   if (backendMode) {
+     roleSelect.hidden = true;
+     document.querySelector("#backend-logout").hidden = !backendUser;
+-    renderProfileAvatar(backendUser?.role || null);
++    renderProfileAvatar(isStaffWorkspace() ? backendUser.staffAccess : backendUser?.role || null);
+     document.querySelector(".workspace").innerHTML = backendUser
+-      ? `<span class="status-dot"></span> ${escapeHtml(backendUser.role === "admin" ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
++      ? `<span class="status-dot"></span> ${escapeHtml(isDeveloperWorkspace() ? "Developer" : isStaffWorkspace() ? "Administrator" : backendUser.role === "office_employee" ? "Office employee" : "Driver")} account`
+       : '<span class="status-dot"></span> Sign-in required';
+     document.querySelector(".footer-note").textContent = backendUser
+       ? "Delgado Logistics LMS · Authenticated backend · Server-managed test records"
+@@ -276,6 +292,10 @@ const PROFILE_ICONS = {
+     label: "Administrator",
+     svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 20v-1.2c0-3 2.6-5.3 6.5-5.3 1 0 1.9.1 2.7.4"/><path d="M17.5 11.5l4 1.6v3.2c0 2.6-1.7 4.4-4 5.2-2.3-.8-4-2.6-4-5.2v-3.2z"/><path d="M15.8 16.3l1.3 1.3 2.3-2.4"/></svg>'
+   },
++  developer: {
++    label: "Developer",
++    svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m7 6-5 6 5 6m10-12 5 6-5 6m-3-15-4 18"/></svg>'
++  },
+   driver: {
+     label: "Driver",
+     svg: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7.5h10.5v8H3z"/><path d="M13.5 10.5h3.6l3.4 3.2v1.8h-7"/><circle cx="7" cy="17" r="1.8"/><circle cx="17" cy="17" r="1.8"/></svg>'
+@@ -307,7 +327,7 @@ function renderProfileAvatar(role) {
+ const participantViews = (trainingLabel) => [["dashboard", trainingLabel], ["my-tests", "My tests"], ["certificate", "My certificates"]];
+ 
+ function isParticipantNavigation() {
+-  return backendMode ? backendUser?.role !== "admin" : selectedRole !== "admin";
++  return backendMode ? !isStaffWorkspace() : selectedRole !== "admin";
+ }
+ 
+ // The participant dashboard is "My training", so it uses the training icon rather than the admin chart.
+@@ -316,14 +336,22 @@ function navigationIcon(id) {
+   return navigationIcons[id] || "•";
+ }
+ 
++function availableViews() {
++  if (!backendMode) return selectedRole === "admin" ? adminViews : [["dashboard", "My training"], ["certificate", "My certificates"]];
++  if (isStaffWorkspace()) {
++    const items = isDeveloperWorkspace()
++      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
++      : adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id));
++    if (canSwitchWorkspace()) items.push(["personal-workspace", "My office training"]);
++    return items;
++  }
++  const items = participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training");
++  if (canSwitchWorkspace()) items.push(["staff-workspace", "Administrator workspace"]);
++  return items;
++}
++
+ function renderNav() {
+-  const items = backendMode
+-    ? backendUser?.role === "admin"
+-      ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"]]
+-      : participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training")
+-    : selectedRole === "admin"
+-      ? adminViews
+-      : [["dashboard", "My training"], ["certificate", "My certificates"]];
++  const items = availableViews();
+   nav.innerHTML = items.map(([id, label]) =>
+     `<button class="nav-btn ${view === id ? "active" : ""}" data-view="${id}"><span class="nav-icon" aria-hidden="true">${navigationIcon(id)}</span><span class="nav-label">${label}</span></button>`
+   ).join("");
+@@ -392,7 +420,7 @@ function notifyPersonnelChanged() {
+ }
+ 
+ function refreshDashboardIfVisible() {
+-  const isAdminDashboard = view === "dashboard" && (backendMode ? backendUser?.role === "admin" : selectedRole === "admin");
++  const isAdminDashboard = view === "dashboard" && (backendMode ? isStaffWorkspace() : selectedRole === "admin");
+   if (!isAdminDashboard || dashboardRefreshPending) return;
+   dashboardRefreshPending = true;
+   queueMicrotask(() => {
+@@ -412,7 +440,7 @@ async function renderBackendAdminDashboard() {
+   main.innerHTML = '<div class="card empty">Loading dashboard…</div>';
+   try {
+     const { stats } = await apiRequest("/api/admin/dashboard");
+-    if (view !== "dashboard" || !backendMode) return;
++    if (view !== "dashboard" || !isStaffWorkspace()) return;
+     renderAdminDashboardUI(stats, stats.recentActivity);
+   } catch (error) {
+     main.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
+@@ -423,7 +451,7 @@ async function renderBackendAdminDashboard() {
+ async function refreshBackendAdminDashboard() {
+   try {
+     const { stats } = await apiRequest("/api/admin/dashboard");
+-    if (view !== "dashboard" || !backendMode) return;
++    if (view !== "dashboard" || !isStaffWorkspace()) return;
+     renderAdminDashboardUI(stats, stats.recentActivity);
+   } catch {
+     /* keep the current dashboard; the next navigation reloads it */
+@@ -471,7 +499,7 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
+   const html = `
+     <div class="dashboard-header">
+       <div class="dashboard-title">
+-        <h1>Administrator Dashboard</h1>
++        <h1>${isDeveloperWorkspace() ? "Developer" : "Administrator"} Dashboard</h1>
+         <p class="lead">Fleet Training & Compliance Management</p>
+       </div>
+       <div class="dashboard-actions">
+@@ -522,10 +550,10 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
+       <div class="section">
+         <h2>Quick Actions</h2>
+         <div class="actions-grid">
+-          <button class="action-card" id="admin-action-create-course">
++          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-create-course">
+             <span class="action-icon">📖</span>
+             <span class="action-label">Create Course</span>
+-          </button>
++          </button>` : ""}
+           <button class="action-card" id="admin-action-assign-training">
+             <span class="action-icon">🎯</span>
+             <span class="action-label">Assign Training</span>
+@@ -538,23 +566,23 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
+             <span class="action-icon">👤</span>
+             <span class="action-label">Manage Users</span>
+           </button>
+-          <button class="action-card" id="admin-action-audit-log">
++          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-audit-log">
+             <span class="action-icon">🔍</span>
+             <span class="action-label">Audit Log</span>
+-          </button>
+-          <button class="action-card" id="admin-action-question-bank">
++          </button>` : ""}
++          ${(!backendMode || isDeveloperWorkspace()) ? `<button class="action-card" id="admin-action-question-bank">
+             <span class="action-icon">❓</span>
+             <span class="action-label">Question Bank</span>
+-          </button>
++          </button>` : ""}
+         </div>
+       </div>
+ 
+-      <div class="section">
++      ${(!backendMode || isDeveloperWorkspace()) ? `<div class="section">
+         <h2>Recent Activity</h2>
+         <div id="admin-recent-activity" class="activity-list">
+           <p class="text-muted">Loading activity...</p>
+         </div>
+-      </div>
++      </div>` : ""}
+     </div>
+   `;
+   
+@@ -578,7 +606,7 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
+ }
+ 
+ function renderDashboard() {
+-  if (backendMode && backendUser && backendUser.role !== "admin") return renderBackendPortal();
++  if (backendMode && backendUser && !isStaffWorkspace()) return renderBackendPortal();
+   if (selectedRole !== "admin") {
+     if (state.officeEmployees?.some((employee) => employee.id === selectedRole)) return renderOfficeEmployeeDashboard();
+     return renderDriverDashboard();
+@@ -602,7 +630,7 @@ async function renderBackendPortal() {
+   } catch (error) {
+     loadError = error;
+   }
+-  if (backendUser !== user || view !== "dashboard") return;
++  if (backendUser !== user || view !== "dashboard" || isStaffWorkspace()) return;
+   const stats = { ...courseStats(courses), department: user.department || "—" };
+   main.innerHTML = isOffice ? await renderOfficePortal(user, stats) : await renderDriverPortal(user, stats);
+   const list = document.querySelector(isOffice ? "#office-courses-list" : "#driver-courses-list");
+@@ -995,9 +1023,9 @@ async function renderBackendDrivers() {
+     const rows = document.querySelector("#backend-driver-rows");
+     if (!rows) return;
+     rows.innerHTML = backendDrivers.length ? backendDrivers.map((driver) => {
+-      const assignments = assignmentResponse.assignments.filter((item) => item.driver_id === driver.id);
++      const assignments = assignmentResponse.assignments.filter((item) => item.driver_id === driver.id && item.status !== "Canceled");
+       const completed = assignments.filter((item) => item.status === "Completed").length;
+-      return `<tr data-driver-row="${escapeHtml(driver.employeeId)}"><td>${escapeHtml(driver.employeeId)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button><button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
++      return `<tr data-driver-row="${escapeHtml(driver.employeeId)}"><td>${escapeHtml(driver.employeeId)}</td><td><strong>${escapeHtml(driver.name)}</strong></td><td>${escapeHtml(driver.truckNumber || "—")}</td><td>${emailLink(driver.email)}</td><td>${phoneText(driver.phone)}</td><td>${escapeHtml(driver.status)}</td><td>${assignments.length}</td><td>${assignments.length ? Math.round(completed / assignments.length * 100) : 0}%</td><td><div class="drivers-table-actions"><button class="btn small" data-edit-driver="${escapeHtml(driver.id)}" aria-label="Edit ${escapeHtml(driver.name)}">Edit</button>${isDeveloperWorkspace() ? `<button class="btn secondary small" data-invite-driver="${escapeHtml(driver.id)}" aria-label="Invite ${escapeHtml(driver.name)}" ${driver.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn danger small" data-delete-driver="${escapeHtml(driver.id)}" aria-label="Delete ${escapeHtml(driver.name)}">Delete</button></div></td></tr>`;
+     }).join("") : '<tr><td colspan="9" class="muted">No drivers on record. Add a driver to get started.</td></tr>';
+   } catch (error) {
+     const rows = document.querySelector("#backend-driver-rows");
+@@ -1013,7 +1041,7 @@ async function renderBackendOfficeEmployees() {
+     ({ employees: backendOfficeEmployees } = await apiRequest("/api/office-employees"));
+     const rows = document.querySelector("#backend-office-rows");
+     if (!rows) return;
+-    rows.innerHTML = backendOfficeEmployees.length ? backendOfficeEmployees.map((employee) => `<tr data-office-row="${escapeHtml(employee.employeeId)}"><td>${escapeHtml(employee.employeeId)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button><button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button><button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`).join("")
++    rows.innerHTML = backendOfficeEmployees.length ? backendOfficeEmployees.map((employee) => `<tr data-office-row="${escapeHtml(employee.employeeId)}"><td>${escapeHtml(employee.employeeId)}</td><td><strong>${escapeHtml(employee.firstName)} ${escapeHtml(employee.lastName)}</strong></td><td>${emailLink(employee.email)}</td><td>${phoneText(employee.phone)}</td><td>${escapeHtml(employee.jobTitle || "—")}</td><td>${escapeHtml(employee.department || "—")}</td><td>${formatHireDate(employee.hireDate) || "—"}</td><td>${escapeHtml(employee.status)}</td><td><div class="office-table-actions"><button class="btn small" data-edit-office="${escapeHtml(employee.id)}">Edit</button>${isDeveloperWorkspace() ? `<button class="btn secondary small" data-invite-office="${escapeHtml(employee.id)}" ${employee.email ? "" : "disabled title=\"Add an email address first\""}>Invite</button>` : ""}<button class="btn secondary small" data-toggle-office="${escapeHtml(employee.id)}">${employee.status === "Active" ? "Deactivate" : "Activate"}</button><button class="btn danger small" data-delete-office="${escapeHtml(employee.id)}">Delete</button></div></td></tr>`).join("")
+       : '<tr><td colspan="9" class="muted">No office employees on record.</td></tr>';
+   } catch (error) {
+     const rows = document.querySelector("#backend-office-rows");
+@@ -1117,6 +1145,7 @@ function backendAssignmentStatus(record) {
+   if (record.status === "Completed") return "Completed";
+   if (record.status === "Failed") return "Failed";
+   if (record.status === "Expired") return "Expired";
++  if (record.status === "Canceled") return "Canceled";
+   if (record.due_date && String(record.due_date).slice(0, 10) < new Date().toISOString().slice(0, 10)) return "Overdue";
+   if (Number(record.progress_percent) > 0 || Number(record.graded_attempts) > 0) return "In progress";
+   return "Open";
+@@ -1142,7 +1171,7 @@ function backendAssignmentRows(records) {
+       <td>${record.graded_attempts ?? record.attempt_count ?? 0}${record.max_attempts ? ` / ${record.max_attempts}` : ""}</td>
+       <td>${record.score == null ? "—" : `${record.score}%`}${record.last_attempt_passed == null ? "" : `<br><span class="muted">${record.last_attempt_passed ? "Passed" : "Failed"}${record.passing_score ? ` · ${record.passing_score}% required` : ""}</span>`}</td>
+       <td>${record.completed_at ? formatDate(String(record.completed_at).slice(0, 10)) : "—"}</td>
+-      <td>${record.status === "Open" ? `<button class="btn secondary small" data-assignment-due="${escapeHtml(record.id)}">Change due date</button>` : "—"}</td>
++      <td>${record.status === "Open" ? `<button class="btn secondary small" data-assignment-due="${escapeHtml(record.id)}">Change due date</button>${!record.started_at && !progress && !Number(record.graded_attempts) ? `<button class="btn danger small" data-cancel-assignment="${escapeHtml(record.id)}">Cancel assignment</button>` : ""}` : "—"}</td>
+     </tr>`;
+   }).join("");
+ }
+@@ -1165,7 +1194,7 @@ async function renderBackendAssignments() {
+     </div>
+     <div class="toolbar">
+       <label class="sr-only" for="assignment-filter">Filter assignments</label>
+-      <select id="assignment-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}">${status}</option>`).join("")}</select>
++      <select id="assignment-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired", "Canceled"].map((status) => `<option value="${status}">${status}</option>`).join("")}</select>
+     </div>
+     <div id="assignment-table"><div class="card empty">Loading training records…</div></div>`;
+   try {
+@@ -1179,6 +1208,7 @@ async function renderBackendAssignments() {
+ }
+ 
+ function backendReportSummary(records) {
++  records = records.filter(record => record.status !== "Canceled");
+   const completed = records.filter((record) => record.status === "Completed").length;
+   const failed = records.filter((record) => record.status === "Failed").length;
+   const overdue = records.filter((record) => backendAssignmentStatus(record) === "Overdue").length;
+@@ -1227,7 +1257,7 @@ function renderBackendReportBody() {
+       <label for="report-course-filter">Course</label>
+       <select id="report-course-filter"><option value="all">All courses</option>${[...courses].map(([id, label]) => `<option value="${escapeHtml(id)}" ${backendReportFilters.courseId === id ? "selected" : ""}>${escapeHtml(label)}</option>`).join("")}</select>
+       <label for="report-status-filter">Training status</label>
+-      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired"].map((status) => `<option value="${status}" ${backendReportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
++      <select id="report-status-filter"><option value="all">All statuses</option>${["Open", "In progress", "Overdue", "Completed", "Failed", "Expired", "Canceled"].map((status) => `<option value="${status}" ${backendReportFilters.status === status ? "selected" : ""}>${status}</option>`).join("")}</select>
+     </div>
+     <div class="grid cards section">
+       ${metric("Completion rate", `${summary.completionRate}%`, `${summary.completed} of ${summary.total} assignments completed`)}
+@@ -1259,7 +1289,7 @@ async function backendAssignmentForm() {
+   let employees = [];
+   let tests = [];
+   try {
+-    [{ drivers }, { employees }, { tests }] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/office-employees"), apiRequest("/api/tests")]);
++    [{ drivers }, { employees }, { tests }] = await Promise.all([apiRequest("/api/drivers"), apiRequest("/api/office-employees"), apiRequest(isDeveloperWorkspace() ? "/api/tests" : "/api/assignable-tests")]);
+   } catch (error) {
+     notify(error.message);
+     return;
+@@ -1315,7 +1345,7 @@ async function openBulkAssignment() {
+     try {
+       const [driverResponse, testResponse] = await Promise.all([
+         apiRequest("/api/drivers"),
+-        apiRequest("/api/tests")
++        apiRequest(isDeveloperWorkspace() ? "/api/tests" : "/api/assignable-tests")
+       ]);
+       drivers = driverResponse.drivers.filter((driver) => driver.status === "Active");
+       courses = testResponse.tests.map((test) => ({ id: test.id, title: test.title }));
+@@ -1553,6 +1583,11 @@ function accountStatusDetail(account) {
+ function accountActionButtons(account) {
+   const self = backendUser?.id === account.id;
+   const buttons = [];
++  if (account.staffAccess === "developer") return '<span class="muted">Developer · managed in Cognito / server configuration</span>';
++  if (account.role === "office_employee") {
++    if (account.staffAccess === "admin") buttons.push(["revoke-admin", "Remove admin access", "btn secondary small"]);
++    else if (account.status === "active") buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
++  }
+   if (account.status === "suspended") {
+     buttons.push(["reactivate", "Reactivate account", "btn small"]);
+   } else {
+@@ -1798,6 +1833,13 @@ function handleAccountAction(target) {
+   const action = target.dataset.accountAction;
+   const userId = target.dataset.userId;
+   const refresh = (message) => () => { notify(message); renderAccountManagement(); };
++  if (action === "grant-admin" || action === "revoke-admin") {
++    const grant = action === "grant-admin";
++    if (!window.confirm(`${grant ? "Grant Administrator access to" : "Remove Administrator access from"} ${target.dataset.email}? Their employee training account remains unchanged.`)) return;
++    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/staff-access`, { access: grant ? "admin" : "none" }, "PATCH")
++      .then(refresh(grant ? "Administrator access granted." : "Administrator access removed.")).catch(() => {});
++    return;
++  }
+   if (action === "open-bulk-invite") openBulkInvite();
+   if (action === "invite-person") {
+     const role = target.dataset.role;
+@@ -1886,6 +1928,23 @@ async function loadAuditEvents() {
+   }
+ }
+ 
++async function renderDeveloperDiagnostics(settings = false) {
++  if (!isDeveloperWorkspace()) return;
++  const expectedView = settings ? "system-settings" : "developer-tools";
++  main.innerHTML = `<div class="page-head"><div><h1>${settings ? "System settings" : "Developer tools"}</h1><p class="lead">${settings ? "Current configuration status. Hosting and identity settings are managed securely outside the LMS." : "Check backend availability and integration health."}</p></div><button class="btn secondary" data-view="${expectedView}">Refresh</button></div><div id="developer-status" class="card empty">Checking the server…</div>`;
++  try {
++    const data = await apiRequest("/api/developer/diagnostics");
++    if (view !== expectedView || !isDeveloperWorkspace()) return;
++    const rows = settings
++      ? [["Authentication", data.authMode], ["Object storage", data.objectStorage], ["Live email delivery", data.emailDeliveryEnabled ? "Enabled" : "Disabled"], ["Scheduled reminders", data.reminderDeliveryEnabled ? "Enabled" : "Disabled"], ["Test-recipient restriction", data.emailTestRestricted ? "Enabled" : "Disabled"]]
++      : [["Database check", data.database], ["API version", data.apiVersion], ["Backend started", formatDateTime(data.startedAt)], ["Authentication", data.authMode], ["Object storage", data.objectStorage]];
++    document.querySelector("#developer-status").outerHTML = `<div class="grid two">${rows.map(([label, value]) => `<article class="card"><h2>${escapeHtml(label)}</h2><p>${escapeHtml(value)}</p></article>`).join("")}</div>`;
++  } catch (error) {
++    const target = document.querySelector("#developer-status");
++    if (target && view === expectedView) target.textContent = error.message;
++  }
++}
++
+ function renderIntegrations() {
+   main.innerHTML = `
+     <div class="page-head"><div><h1>Integration readiness</h1><p class="lead">The static prototype has deliberate backend boundaries.</p></div></div>
+@@ -1941,6 +2000,7 @@ async function renderBackendCertificates() {
+ }
+ 
+ function render() {
++  if (!canSwitchWorkspace()) personalWorkspace = false;
+   renderRoleOptions();
+   if (backendMode && !backendUser) {
+     nav.innerHTML = "";
+@@ -1976,14 +2036,14 @@ function render() {
+   }
+   if (backendMode && backendUser) {
+     setParticipantRole(backendUser.role);
+-    selectedRole = backendUser.role === "admin" ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
++    selectedRole = isStaffWorkspace() ? "admin" : (backendUser.officeEmployeeId || backendUser.driverId);
+     // Initialize session manager for authenticated users
+     if (!getSessionManager()) {
+       initializeSessionManager();
+     }
+   }
++  if (!availableViews().some(([id]) => id === view) && !(backendMode && !isStaffWorkspace() && view === "my-course")) view = "dashboard";
+   renderNav();
+-  if (selectedRole !== "admin" && !["dashboard", "certificate", ...(backendMode ? ["my-tests", "my-course"] : [])].includes(view)) view = "dashboard";
+   const renderers = {
+     dashboard: renderDashboard,
+     courses: renderCourses,
+@@ -1992,6 +2052,8 @@ function render() {
+     assignments: renderAssignments,
+     reports: renderReports,
+     integrations: renderIntegrations,
++    "developer-tools": () => renderDeveloperDiagnostics(false),
++    "system-settings": () => renderDeveloperDiagnostics(true),
+     notifications: renderNotifications,
+     "audit-log": renderAuditLog,
+     certificate: renderCertificate,
+@@ -2685,7 +2747,7 @@ document.addEventListener("click", (event) => {
+     setNavigationOpen(event.detail === 0 ? sidebarBrandToggle.getAttribute("aria-expanded") !== "true" : true);
+     return;
+   }
+-  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #provision-employee-logins, #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
++  const target = event.target.closest("[data-view], [data-open], [data-open-bulk-assignment], [data-notification-action], [data-preview], [data-edit-course], [data-edit-driver], [data-edit-office], [data-toggle-office], [data-delete-office], [data-start], [data-certificate], [data-close-dialog], [data-complete-content], [data-download-certificate], [data-content-id], [data-content-remove], [data-content-move], [data-delete-driver], [data-delete-course], [data-delete-assignment], [data-cancel-assignment], [data-assignment-due], [data-retry-notification], [data-account-action], [data-invite-driver], [data-invite-office], [data-course-action], #provision-employee-logins, #backend-logout, #export-csv, #export-audit-csv, #add-training-files, #add-question, #pdf-prev, #pdf-next, #pptx-prev, #pptx-next");
+   if (target?.hasAttribute("data-view")) {
+     setView(target.dataset.view);
+     // Selecting a destination always closes whichever menu is open
+@@ -2699,6 +2761,7 @@ document.addEventListener("click", (event) => {
+       .then(() => apiRequest("/api/auth/logout", { method: "POST" }))
+       .then(() => {
+         backendUser = null;
++        personalWorkspace = false;
+         view = "dashboard";
+         render();
+       }).catch((error) => {
+@@ -2895,6 +2958,13 @@ document.addEventListener("click", (event) => {
+       notify("Assigned training deleted.");
+     }
+   }
++  if (target?.hasAttribute("data-cancel-assignment") && backendMode) {
++    if (window.confirm("Cancel this unstarted assignment? It will be removed from the employee's training portal, but the historical record will remain.")) {
++      apiRequest(`/api/training-assignments/${encodeURIComponent(target.dataset.cancelAssignment)}/cancel`, { method: "POST" })
++        .then(() => { notify("Training assignment canceled."); render(); }).catch(error => notify(error.message));
++    }
++    return;
++  }
+   if (target?.hasAttribute("data-assignment-due") && backendMode) changeBackendAssignmentDueDate(target.dataset.assignmentDue);
+   if (target?.hasAttribute("data-close-dialog")) dialog.close();
+   if (target?.hasAttribute("data-download-certificate")) {
+@@ -3107,6 +3177,7 @@ document.addEventListener("submit", (event) => {
+       body: Object.fromEntries(new FormData(form))
+     }).then(({ user }) => {
+       backendUser = user;
++      personalWorkspace = false;
+       AuditLogger.logLogin(user.id, user.role);
+       view = "dashboard";
+       render();
+diff --git a/assets/auth-system.js b/assets/auth-system.js
+index 52c7f3e..b5e16d9 100644
+--- a/assets/auth-system.js
++++ b/assets/auth-system.js
+@@ -146,7 +146,7 @@ export class AuthenticationSystem {
+    */
+   async openWorkspace() {
+     this.currentView = "workspace";
+-    const { initializeApp } = await import("./app.js?v=20261219");
++    const { initializeApp } = await import("./app.js?v=20261222-role-permissions");
+     await initializeApp({
+       onAuthenticationRequired: () => {
+         this.auth.stopSessionCheck();
+diff --git a/server/accounts.js b/server/accounts.js
+index 859463e..3ca5e53 100644
+--- a/server/accounts.js
++++ b/server/accounts.js
+@@ -499,7 +499,7 @@ async function personnelFor(db, user) {
+ }
+ 
+ const ACCOUNT_QUERY = `
+-  SELECT u.id, u.email, u.username, u.role, u.driver_id, u.office_employee_id, u.account_status, u.display_name,
++  SELECT u.id, u.email, u.username, u.role, u.staff_access, u.driver_id, u.office_employee_id, u.account_status, u.display_name,
+          u.invited_at, u.activated_at, u.last_login_at, u.created_at, u.disabled_at, u.disabled_reason,
+          (u.password_hash IS NOT NULL) AS has_password,
+          d.name AS driver_name, d.employee_id AS driver_employee_id,
+@@ -532,7 +532,8 @@ export function mapAccount(row) {
+     email: row.email,
+     username: row.username || null,
+     role: row.role,
+-    roleName: ROLE_LABELS[row.role] || row.role,
++    roleName: row.staff_access === "developer" ? "Developer" : row.staff_access === "admin" ? "Office Employee + Administrator" : ROLE_LABELS[row.role] || row.role,
++    staffAccess: row.staff_access === "developer" ? "developer" : (row.staff_access === "admin" || row.role === "admin") ? "admin" : "none",
+     displayName: row.display_name || row.driver_name || (row.office_first_name ? `${row.office_first_name} ${row.office_last_name}` : "") || row.email.split("@")[0],
+     driverId: row.driver_id,
+     officeEmployeeId: row.office_employee_id,
+diff --git a/server/app.js b/server/app.js
+index 64eba24..b2b6911 100644
+--- a/server/app.js
++++ b/server/app.js
+@@ -42,7 +42,7 @@ import {
+   validatePassword,
+   generateTemporaryPassword
+ } from "./account-management.js";
+-import { hasPermission, checkPermission, ROLES } from "./permissions.js";
++import { roleAllowed, staffAccess } from "./staff-access.js";
+ import { listDrivers, listOfficeEmployees, mapDriver, mapOfficeEmployee, normalizePhone } from "./personnel.js";
+ import {
+   addCourseContent,
+@@ -99,7 +99,7 @@ import { emailDeliveryConfigured } from "./mailer.js";
+ import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
+ 
+ // Bump when routes change so a stale backend process is easy to spot from /api/health.
+-export const API_VERSION = "2026-12-22.1";
++export const API_VERSION = "2026-12-22.2";
+ const localLoginWindow = new Map();
+ const knownApiEndpoints = new Set([
+   "/api/health",
+@@ -126,7 +126,7 @@ function sendError(res, error, status = 400) {
+ function requireRole(...roles) {
+   return (req, res, next) => {
+     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
+-    if (!roles.includes(req.user.role)) return sendError(res, new Error("You are not authorized to perform this action."), 403);
++    if (!roleAllowed(req.user, ...roles)) return sendError(res, new Error("You are not authorized to perform this action."), 403);
+     next();
+   };
+ }
+@@ -164,8 +164,8 @@ const enforceAccountLinkRateLimit = createRateLimit(new Map(), Number(process.en
+ 
+ async function findUser(db, identity) {
+   const result = identity.source === "local"
+-    ? await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE id=$1", [identity.userId])
+-    : await db.query("SELECT id, email, username, role, driver_id, office_employee_id, account_status FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
++    ? await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE id=$1", [identity.userId])
++    : await db.query("SELECT id, email, username, role, staff_access, driver_id, office_employee_id, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users WHERE cognito_sub=$1", [identity.cognitoSub]);
+   const user = result.rows[0] || null;
+   // Suspended accounts lose access immediately, even with a valid session cookie.
+   if (user && isBlockedStatus(user.account_status)) return null;
+@@ -186,7 +186,7 @@ async function authenticatedUser(db, req) {
+ 
+ function mapUser(user) {
+   return {
+-    id: user.id, email: user.email, username: user.username || null, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id,
++    id: user.id, email: user.email, username: user.username || null, role: user.role, driverId: user.driver_id, officeEmployeeId: user.office_employee_id, staffAccess: staffAccess(user),
+     mustChangePassword: user.account_status === "requires_password_change"
+   };
+ }
+@@ -265,6 +265,16 @@ async function recordAudit(db, user, action, affectedRecord, previousValues = nu
+   );
+ }
+ 
++async function assertStaffAssignable(db, user, testId, audience) {
++  if (roleAllowed(user, "developer")) return;
++  const test = (await db.query(
++    `SELECT t.published, t.audience, c.archived_at FROM tests t LEFT JOIN courses c ON c.id=t.course_id WHERE t.id=$1`, [testId]
++  )).rows[0];
++  if (!test?.published || test.archived_at || ![audience, "Both"].includes(test.audience || "Both")) {
++    throw Object.assign(new Error("Choose a published, available training course for this employee type."), { status: 400 });
++  }
++}
++
+ function interpolateNotificationTemplate(subject, body, values) {
+   let renderedSubject = String(subject || "");
+   let renderedBody = String(body || "");
+@@ -378,7 +388,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     const login = String(req.body?.email || req.body?.username || "").trim();
+     const password = String(req.body?.password || "");
+     const result = await db.query(
+-      `SELECT id, email, username, role, driver_id, office_employee_id, password_hash, account_status FROM users
++      `SELECT id, email, username, role, staff_access, driver_id, office_employee_id, password_hash, account_status, EXISTS (SELECT 1 FROM office_employees o WHERE o.id=users.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active FROM users
+        WHERE lower(email)=lower($1) OR lower(username)=lower($1) LIMIT 1`,
+       [login]
+     );
+@@ -515,7 +525,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     const method = String(req.body?.method || "totp");
+ 
+     // User can setup their own MFA or admin can setup for others
+-    if (user.id !== userId && user.role !== "admin") {
++    if (user.id !== userId && !roleAllowed(user, "developer")) {
+       return sendError(res, new Error("You are not authorized to perform this action."), 403);
+     }
+ 
+@@ -538,7 +548,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     const verified = req.body?.verified === true;
+ 
+     // User can verify their own MFA or admin can verify for others
+-    if (user.id !== userId && user.role !== "admin") {
++    if (user.id !== userId && !roleAllowed(user, "developer")) {
+       return sendError(res, new Error("You are not authorized to perform this action."), 403);
+     }
+ 
+@@ -557,7 +567,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   // POST /api/users/:userId/deactivate - Deactivate user account (admin only)
+-  app.post("/api/users/:userId/deactivate", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/users/:userId/deactivate", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     const admin = await authenticatedUser(db, req);
+     const userId = String(req.params.userId || "");
+     const reason = String(req.body?.reason || "").trim();
+@@ -588,7 +600,9 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   // POST /api/users/:userId/reactivate - Reactivate user account (admin only)
+-  app.post("/api/users/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/users/:userId/reactivate", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     const admin = await authenticatedUser(db, req);
+     const userId = String(req.params.userId || "");
+ 
+@@ -614,7 +628,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   // POST /api/admin/users - Create new user (admin only)
+-  app.post("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
+     const admin = await authenticatedUser(db, req);
+     const email = String(req.body?.email || "").trim().toLowerCase();
+     const userRole = String(req.body?.role || "").trim();
+@@ -652,7 +666,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   // GET /api/admin/users - List users with filtering (admin only)
+-  app.get("/api/admin/users", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
+     const status = req.query.status || "active"; // "active", "disabled", or "all"
+     let query = "SELECT id, email, role, driver_id, office_employee_id, account_status, created_at FROM users";
+     const params = [];
+@@ -702,10 +716,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     next();
+   }));
+ 
++  app.get("/api/developer/diagnostics", requireRole("developer"), asyncRoute(async (req, res) => {
++    await db.query("SELECT 1");
++    res.json({ apiVersion: API_VERSION, startedAt, database: "Connected", authMode: config.authMode,
++      objectStorage: objectStore?.provider || "local", emailDeliveryEnabled: emailDeliveryConfigured(),
++      reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
++      emailTestRestricted: Boolean(config.sesTestRecipient) });
++  }));
++
+   // Administrator account management (invitation-based provisioning)
+   // Development/test only: individual employee logins (employee ID + temporary password) for every
+   // existing personnel record. Passwords are returned once and stored only as hashes.
+-  app.post("/api/admin/employee-accounts/provision", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/employee-accounts/provision", requireRole("developer"), asyncRoute(async (req, res) => {
+     const summary = await provisionEmployeeAccounts(db, req.user);
+     await recordAudit(db, req.user, "Employee logins provisioned", "users", null, {
+       created: summary.created.map((item) => item.username), linked: summary.linked.map((item) => item.username), unchanged: summary.unchanged.length
+@@ -713,11 +735,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.status(201).json({ summary });
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/temporary-password", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/temporary-password", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     res.json({ credentials: await issueTemporaryPassword(db, req.params.userId, req.user) });
+   }));
+ 
+-  app.get("/api/admin/accounts", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/admin/accounts", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({
+       accounts: await listAccounts(db),
+       invitationExpiryHours: INVITATION_EXPIRY_HOURS,
+@@ -727,60 +751,94 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     });
+   }));
+ 
+-  app.get("/api/admin/accounts/invitable", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/admin/accounts/:userId/staff-access", requireRole("developer"), asyncRoute(async (req, res) => {
++    const next = req.body?.access;
++    if (!["admin", "none"].includes(next)) return sendError(res, new Error("Choose Administrator access or no staff access."), 400);
++    const target = (await db.query(
++      `SELECT u.id, u.role, u.staff_access, u.account_status, u.cognito_sub,
++              EXISTS (SELECT 1 FROM office_employees o WHERE o.id=u.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active
++       FROM users u WHERE u.id=$1`, [req.params.userId])).rows[0];
++    if (!target) return sendError(res, new Error("Account not found."), 404);
++    if (target.role !== "office_employee" || target.id === req.user.id) return sendError(res, new Error("Only existing office employee accounts can receive additional Administrator access."), 409);
++    if (next === "admin" && (!target.office_active || target.account_status !== "active" || (config.authMode === "cognito" && !target.cognito_sub))) {
++      return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
++    }
++    // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
++    await db.query(
++      `WITH changed AS (
++         UPDATE users SET staff_access=$2, updated_at=now() WHERE id=$1 AND role='office_employee' AND staff_access=$3 RETURNING id
++       ) INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
++         SELECT $4, $5, $6, 'Staff access changed', id, $7::jsonb, $8::jsonb FROM changed`,
++      [target.id, next, target.staff_access, randomUUID(), req.user.id, req.user.email,
++        JSON.stringify({ staffAccess: target.staff_access }), JSON.stringify({ staffAccess: next })]
++    );
++    res.json({ account: await getAccount(db, target.id) });
++  }));
++
++  app.get("/api/admin/accounts/invitable", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ personnel: await listInvitablePersonnel(db) });
+   }));
+ 
+-  app.get("/api/admin/accounts/mailbox", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/admin/accounts/mailbox", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ messages: await listAccountMailbox(db), developmentMailbox: canExposeLinks() });
+   }));
+ 
+-  app.post("/api/admin/invitations", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/invitations", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await inviteAccount(db, req.body || {}, req.user, { baseUrl: publicBaseUrl(req) });
+     res.status(result.resent ? 200 : 201).json(result);
+   }));
+ 
+-  app.post("/api/admin/invitations/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/invitations/bulk", requireRole("developer"), asyncRoute(async (req, res) => {
+     const items = Array.isArray(req.body?.invitations) ? req.body.invitations : [];
+     if (!items.length) return sendError(res, new Error("Select at least one person to invite."), 400);
+     if (items.length > 200) return sendError(res, new Error("Invite at most 200 people at a time."), 400);
+     res.status(201).json(await bulkInvite(db, items, req.user, { baseUrl: publicBaseUrl(req) }));
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/resend-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/resend-invitation", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     res.json(await resendInvitation(db, req.params.userId, req.user, { baseUrl: publicBaseUrl(req) }));
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/revoke-invitation", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/revoke-invitation", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     res.json(await revokeInvitation(db, req.params.userId, req.user));
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/reset-password", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/reset-password", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     const result = await issuePasswordReset(db, { userId: req.params.userId }, req.user, { baseUrl: publicBaseUrl(req), byAdministrator: true });
+     res.json(result);
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/suspend", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/suspend", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     res.json({ account: await suspendAccount(db, req.params.userId, req.user, req.body?.reason) });
+   }));
+ 
+-  app.post("/api/admin/accounts/:userId/reactivate", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/accounts/:userId/reactivate", requireRole("developer"), asyncRoute(async (req, res) => {
++    const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
++    if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+     res.json({ account: await reactivateAccount(db, req.params.userId, req.user) });
+   }));
+ 
+-  app.get("/api/admin/accounts/:userId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/admin/accounts/:userId", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ account: await getAccount(db, req.params.userId) });
+   }));
+ 
+-  app.get("/api/admin/account-email-templates", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/admin/account-email-templates", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ templates: await listEmailTemplates(db) });
+   }));
+ 
+-  app.put("/api/admin/account-email-templates/:templateKey", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.put("/api/admin/account-email-templates/:templateKey", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ template: await updateEmailTemplate(db, req.params.templateKey, req.body || {}, req.user) });
+   }));
+ 
+-  app.post("/api/admin/account-email-templates/:templateKey/preview", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/admin/account-email-templates/:templateKey/preview", requireRole("developer"), asyncRoute(async (req, res) => {
+     const templates = await listEmailTemplates(db);
+     const saved = templates.find((template) => template.templateKey === req.params.templateKey);
+     if (!saved) return sendError(res, new Error("Email template not found."), 404);
+@@ -840,6 +898,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   app.patch("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
++    const privileged = await db.query(
++      "SELECT 1 FROM users u JOIN office_employees o ON o.id=u.office_employee_id WHERE (o.id=$1 OR o.employee_id=$1) AND (u.staff_access<>'none' OR u.role='admin')",
++      [req.params.employeeId]
++    );
++    if (privileged.rows.length) return sendError(res, new Error("Revoke staff access in Account Management before modifying or removing a privileged employee record."), 403);
+     const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
+     if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+     const previous = mapOfficeEmployee(existing.rows[0]);
+@@ -861,6 +924,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   app.delete("/api/office-employees/:employeeId", requireRole("admin"), asyncRoute(async (req, res) => {
++    const privileged = await db.query(
++      "SELECT 1 FROM users u JOIN office_employees o ON o.id=u.office_employee_id WHERE (o.id=$1 OR o.employee_id=$1) AND (u.staff_access<>'none' OR u.role='admin')",
++      [req.params.employeeId]
++    );
++    if (privileged.rows.length) return sendError(res, new Error("Revoke staff access in Account Management before modifying or removing a privileged employee record."), 403);
+     const existing = await db.query("SELECT * FROM office_employees WHERE id=$1 OR employee_id=$1", [req.params.employeeId]);
+     if (!existing.rows[0]) throw Object.assign(new Error("Office employee not found."), { status: 404 });
+     const assignmentCount = await db.query(
+@@ -888,6 +956,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+        FROM training_assignments ta
+        JOIN office_employees oe ON oe.id=ta.office_employee_id
+        JOIN tests t ON t.id=ta.test_id
++       WHERE ta.status <> 'Canceled'
+        ORDER BY ta.created_at DESC`
+     );
+     const completed = assignments.rows.filter((item) => item.status === "Completed").length;
+@@ -933,6 +1002,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       const testId = String(req.body?.testId || req.body?.courseId || "").trim();
+       const dueDate = String(req.body?.dueDate || "").trim();
+       if (!testId || !dueDate) throw Object.assign(new Error("Office employee, course, and deadline are required."), { status: 400 });
++      await assertStaffAssignable(db, req.user, testId, "Office Employees");
+       const employee = await db.query("SELECT id, employment_status, deleted_at FROM office_employees WHERE id=$1 OR employee_id=$1", [officeEmployeeId]);
+       if (!employee.rows[0] || employee.rows[0].employment_status !== "Active" || employee.rows[0].deleted_at) throw Object.assign(new Error("Choose an active office employee."), { status: 400 });
+       const test = await db.query("SELECT id, audience FROM tests WHERE id=$1", [testId]);
+@@ -958,6 +1028,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     const testId = String(req.body?.testId || req.body?.courseId || "").trim();
+     const dueDate = String(req.body?.dueDate || "").trim();
+     if (!driverId || !testId || !dueDate) throw Object.assign(new Error("Driver, course, and deadline are required."), { status: 400 });
++    await assertStaffAssignable(db, req.user, testId, "Drivers");
+     const duplicate = await db.query(
+       "SELECT id FROM training_assignments WHERE driver_id=$1 AND test_id=$2 AND status='Open'",
+       [driverId, testId]
+@@ -978,6 +1049,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   app.patch("/api/training-assignments/:assignmentId", requireRole("admin"), asyncRoute(async (req, res) => {
+     const existing = await db.query("SELECT * FROM training_assignments WHERE id=$1", [req.params.assignmentId]);
+     if (!existing.rows[0]) throw Object.assign(new Error("Training assignment not found."), { status: 404 });
++    if (existing.rows[0].status === "Canceled") return sendError(res, new Error("Canceled training cannot be rescheduled."), 409);
+     const dueDate = String(req.body?.dueDate || existing.rows[0].due_date).trim();
+     if (!dueDate) throw Object.assign(new Error("Choose a training deadline."), { status: 400 });
+     const previous = existing.rows[0];
+@@ -999,6 +1071,30 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.json({ assignment: result.rows[0] });
+   }));
+ 
++  // Cancel only an unstarted assignment. Keep the record and audit trail; never delete scores,
++  // progress, certificates, or sent email history.
++  app.post("/api/training-assignments/:assignmentId/cancel", requireRole("admin"), asyncRoute(async (req, res) => {
++    const id = req.params.assignmentId;
++    const result = await db.query(
++      `WITH canceled AS (
++         UPDATE training_assignments ta SET status='Canceled', updated_at=now()
++         WHERE ta.id=$1 AND ta.status='Open' AND ta.started_at IS NULL AND ta.progress_percent=0 AND ta.attempt_count=0
++           AND NOT EXISTS (SELECT 1 FROM test_attempts a WHERE a.assignment_id=ta.id)
++           AND NOT EXISTS (SELECT 1 FROM course_progress p WHERE p.assignment_id=ta.id AND p.percent>0)
++         RETURNING ta.id
++       ), reminders AS (
++         UPDATE notification_reminders SET status='Canceled', updated_at=now()
++         WHERE assignment_id IN (SELECT id FROM canceled) AND status='Pending' RETURNING id
++       )
++       INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, previous_values, updated_values)
++       SELECT $2, $3, $4, 'Training assignment canceled', id, '{"status":"Open"}'::jsonb, '{"status":"Canceled"}'::jsonb
++       FROM canceled RETURNING affected_record`,
++      [id, randomUUID(), req.user.id, req.user.email]
++    );
++    if (!result.rows.length) return sendError(res, new Error("Only an open, unstarted assignment can be canceled. Existing training history must be retained."), 409);
++    res.status(204).end();
++  }));
++
+   app.post("/api/training-assignments/bulk", requireRole("admin"), asyncRoute(async (req, res) => {
+     const driverIds = Array.isArray(req.body?.driverIds) ? [...new Set(req.body.driverIds.map(String))] : [];
+     const testIds = Array.isArray(req.body?.testIds)
+@@ -1022,6 +1118,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       }
+       for (const testId of testIds) {
+         try {
++          await assertStaffAssignable(db, req.user, testId, "Drivers");
+           const testResult = await db.query("SELECT id, title FROM tests WHERE id=$1", [testId]);
+           if (!testResult.rows[0]) throw new Error("Training course not found");
+           const duplicate = await db.query(
+@@ -1087,6 +1184,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       }
+       for (const testId of testIds) {
+         try {
++          await assertStaffAssignable(db, req.user, testId, "Office Employees");
+           const testResult = await db.query("SELECT id, title, audience FROM tests WHERE id=$1", [testId]);
+           if (!testResult.rows[0]) throw new Error("Training course not found");
+           if (!["Office Employees", "Both"].includes(testResult.rows[0].audience || "Both")) throw new Error("Course is not assigned to office employees");
+@@ -1118,12 +1216,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       summary: { successful: successful.length, skipped: skipped.length, failed: failed.length } });
+   }));
+ 
+-  app.get("/api/notification-settings", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/notification-settings", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await db.query("SELECT * FROM notification_settings ORDER BY notification_type");
+     res.json({ settings: result.rows });
+   }));
+ 
+-  app.put("/api/notification-settings/:notificationType", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.put("/api/notification-settings/:notificationType", requireRole("developer"), asyncRoute(async (req, res) => {
+     const previous = await db.query("SELECT * FROM notification_settings WHERE notification_type=$1", [req.params.notificationType]);
+     if (!previous.rows[0]) throw Object.assign(new Error("Notification type not found."), { status: 404 });
+     const enabled = Boolean(req.body?.enabled);
+@@ -1142,12 +1240,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.json({ setting: result.rows[0] });
+   }));
+ 
+-  app.get("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/notification-templates", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await db.query("SELECT * FROM notification_templates ORDER BY notification_type, name");
+     res.json({ templates: result.rows });
+   }));
+ 
+-  app.post("/api/notification-templates", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/notification-templates", requireRole("developer"), asyncRoute(async (req, res) => {
+     const notificationType = String(req.body?.notificationType || "").trim();
+     const name = String(req.body?.name || "").trim();
+     const subject = String(req.body?.subject || "").trim();
+@@ -1167,7 +1265,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.status(201).json({ template: result.rows[0] });
+   }));
+ 
+-  app.patch("/api/notification-templates/:templateId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/notification-templates/:templateId", requireRole("developer"), asyncRoute(async (req, res) => {
+     const previous = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
+     if (!previous.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
+     const notificationType = String(req.body?.notificationType || previous.rows[0].notification_type).trim();
+@@ -1188,7 +1286,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.json({ template: result.rows[0] });
+   }));
+ 
+-  app.post("/api/notification-templates/:templateId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/notification-templates/:templateId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
+     if (!result.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
+     const template = result.rows[0];
+@@ -1204,7 +1302,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.json({ preview: interpolateNotificationTemplate(template.subject, template.body, values), placeholders: Object.keys(values) });
+   }));
+ 
+-  app.post("/api/notifications/test", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/notifications/test", requireRole("developer"), asyncRoute(async (req, res) => {
+     const recipient = String(req.body?.recipient || "").trim();
+     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) throw Object.assign(new Error("Enter a valid test recipient email."), { status: 400 });
+     const templateId = String(req.body?.templateId || "").trim();
+@@ -1234,7 +1332,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     } });
+   }));
+ 
+-  app.get("/api/notifications/outbox", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/notifications/outbox", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await db.query("SELECT * FROM notification_outbox ORDER BY created_at DESC LIMIT 250");
+     res.json({
+       notifications: result.rows.map(row => ({ ...row, retryable: emailDeliveryConfigured() && canRetryTraining(row) })),
+@@ -1244,7 +1342,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     });
+   }));
+ 
+-  app.post("/api/notifications/:notificationId/retry", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/notifications/:notificationId/retry", requireRole("developer"), asyncRoute(async (req, res) => {
+     const notification = await retryTrainingEmail(db, req.params.notificationId);
+     await recordAudit(db, req.user, "Notification retry", req.params.notificationId, null,
+       { deliveryStatus: notification.delivery_status, attempts: notification.attempts });
+@@ -1254,7 +1352,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   // POST /api/audit-log - Record audit events (login, logout, inactivity)
+   app.post("/api/audit-log", validateOrigin, asyncRoute(async (req, res) => {
+     const user = await authenticatedUser(db, req);
+-    const { eventType, userId, userRole, metadata } = req.body || {};
++    const { eventType } = req.body || {};
+     
+     // Map event types to audit action names
+     const actionMap = {
+@@ -1263,8 +1361,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       inactivity_logout: 'inactivity_timeout'
+     };
+     
+-    const action = actionMap[eventType] || eventType;
+-    const auditUserId = userId || (user?.id);
++    const action = Object.hasOwn(actionMap, eventType) ? actionMap[eventType] : null;
++    const auditUserId = user?.id;
+     
+     if (!auditUserId || !action) {
+       return sendError(res, new Error("Invalid audit log request"), 400);
+@@ -1293,7 +1391,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     }
+   }));
+ 
+-  app.get("/api/audit-events", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/audit-events", requireRole("developer"), asyncRoute(async (req, res) => {
+     const action = String(req.query.action || "").trim();
+     const search = String(req.query.search || "").trim();
+     const driverId = String(req.query.driverId || "").trim();
+@@ -1326,17 +1424,28 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   // Courses: each owns a dedicated question bank and an assessment generated only from that bank.
+-  app.get("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/courses", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ courses: await listCourses(db, { includeArchived: req.query.includeArchived === "true" }) });
+   }));
+ 
++  app.get("/api/assignable-tests", requireRole("admin"), asyncRoute(async (req, res) => {
++    const result = await db.query(
++      `SELECT t.id, t.title, t.audience, t.published FROM tests t LEFT JOIN courses c ON c.id=t.course_id
++       WHERE t.published=TRUE AND c.archived_at IS NULL ORDER BY t.title`
++    );
++    const tests = result.rows.map(({ id, title, audience, published }) => ({ id, title, audience: audience || "Both", published }));
++    res.json({ tests });
++  }));
++
+   app.get("/api/admin/dashboard", requireRole("admin"), asyncRoute(async (req, res) => {
+-    res.json({ stats: await dashboardStatistics(db) });
++    const stats = await dashboardStatistics(db);
++    if (!roleAllowed(req.user, "developer")) stats.recentActivity = [];
++    res.json({ stats });
+   }));
+ 
+   // One-time, idempotent import of browser-local prototype records (courses, questions, content metadata,
+   // personnel, assignments, completions). Binary files follow through the content upload endpoint.
+-  app.post("/api/courses/import", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/import", requireRole("developer"), asyncRoute(async (req, res) => {
+     const summary = await importPrototypeWorkspace(db, req.body || {}, req.user.id);
+     await recordAudit(db, req.user, "Prototype workspace imported", "courses", null, {
+       courses: summary.courses, questions: summary.questions, content: { imported: summary.content.imported, existing: summary.content.existing },
+@@ -1345,13 +1454,13 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.status(201).json({ summary });
+   }));
+ 
+-  app.post("/api/courses/:courseId/content", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/:courseId/content", requireRole("developer"), asyncRoute(async (req, res) => {
+     const contentId = await addCourseContent(db, req.params.courseId, req.body || {});
+     await recordAudit(db, req.user, "Course content added", req.params.courseId, null, { contentId, title: req.body?.title, fileName: req.body?.fileName });
+     res.status(201).json({ contentId, course: await getCourse(db, req.params.courseId) });
+   }));
+ 
+-  app.put("/api/courses/:courseId/content/:contentId/file", requireRole("admin"), express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "300mb" }), asyncRoute(async (req, res) => {
++  app.put("/api/courses/:courseId/content/:contentId/file", requireRole("developer"), express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "300mb" }), asyncRoute(async (req, res) => {
+     if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
+     const fileName = decodeURIComponent(String(req.get("x-file-name") || ""));
+     const course = await storeCourseContentFile(db, objectStore, req.params.courseId, req.params.contentId, {
+@@ -1364,7 +1473,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   app.get("/api/courses/:courseId/content/:contentId/file", asyncRoute(async (req, res) => {
+     if (!objectStore) return sendError(res, new Error("File storage is not configured on this server."), 503);
+     const course = await getCourse(db, req.params.courseId);
+-    if (req.user.role !== "admin") {
++    if (!roleAllowed(req.user, "developer")) {
+       // Participants may only open content for courses that have been assigned to them.
+       if (course.archived || !(await participantHasCourseAccess(db, req.user, course.id))) {
+         return sendError(res, new Error("This training content is not available."), 403);
+@@ -1392,68 +1501,68 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     res.send(file.body);
+   }));
+ 
+-  app.delete("/api/courses/:courseId/content/:contentId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.delete("/api/courses/:courseId/content/:contentId", requireRole("developer"), asyncRoute(async (req, res) => {
+     const course = await removeCourseContent(db, objectStore || { delete: async () => {} }, req.params.courseId, req.params.contentId);
+     await recordAudit(db, req.user, "Course content removed", req.params.courseId, null, { contentId: req.params.contentId });
+     res.json({ course });
+   }));
+ 
+-  app.post("/api/courses", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses", requireRole("developer"), asyncRoute(async (req, res) => {
+     const result = await createCourse(db, req.body || {}, req.user.id);
+     await recordAudit(db, req.user, "Course created", result.course.id, null, { title: result.course.title, questionBankId: result.course.questionBankId, assessment: result.course.assessment });
+     res.status(201).json(result);
+   }));
+ 
+-  app.get("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/courses/:courseId", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ course: await getCourse(db, req.params.courseId) });
+   }));
+ 
+-  app.patch("/api/courses/:courseId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/courses/:courseId", requireRole("developer"), asyncRoute(async (req, res) => {
+     const previous = await getCourse(db, req.params.courseId);
+     const result = await updateCourse(db, req.params.courseId, req.body || {}, req.user.id);
+     await recordAudit(db, req.user, "Course modified", req.params.courseId, { title: previous.title, assessment: previous.assessment }, { title: result.course.title, assessment: result.course.assessment });
+     res.json(result);
+   }));
+ 
+-  app.post("/api/courses/:courseId/publish", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/:courseId/publish", requireRole("developer"), asyncRoute(async (req, res) => {
+     const course = await publishCourse(db, req.params.courseId, req.user.id);
+     await recordAudit(db, req.user, "Course assessment published", course.id, null, { title: course.title, activeQuestions: course.activeQuestionCount });
+     res.json({ course });
+   }));
+ 
+-  app.post("/api/courses/:courseId/unpublish", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/:courseId/unpublish", requireRole("developer"), asyncRoute(async (req, res) => {
+     const course = await unpublishCourse(db, req.params.courseId);
+     await recordAudit(db, req.user, "Course assessment unpublished", course.id, null, { title: course.title });
+     res.json({ course });
+   }));
+ 
+-  app.post("/api/courses/:courseId/archive", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/:courseId/archive", requireRole("developer"), asyncRoute(async (req, res) => {
+     const archived = req.body?.archived !== false;
+     const course = await archiveCourse(db, req.params.courseId, archived);
+     await recordAudit(db, req.user, archived ? "Course archived" : "Course restored", course.id, null, { title: course.title });
+     res.json({ course });
+   }));
+ 
+-  app.post("/api/courses/:courseId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/courses/:courseId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
+     const test = await previewCourseAssessment(db, req.params.courseId);
+     res.json({ test, questions: await testPreview(db, test) });
+   }));
+ 
+-  app.patch("/api/question-banks/:bankId/order", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/question-banks/:bankId/order", requireRole("developer"), asyncRoute(async (req, res) => {
+     const questions = await reorderQuestions(db, req.params.bankId, req.body?.questionIds);
+     await recordAudit(db, req.user, "Question order modified", req.params.bankId, null, { questionIds: req.body?.questionIds });
+     res.json({ questions });
+   }));
+ 
+-  app.get("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/question-banks", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ banks: await listBanks(db) });
+   }));
+ 
+-  app.post("/api/question-banks", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/question-banks", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.status(201).json({ bank: await createBank(db, req.body || {}, req.user.id) });
+   }));
+ 
+-  app.get("/api/questions", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/questions", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({
+       questions: await listQuestions(db, {
+         bankId: req.query.bankId,
+@@ -1466,68 +1575,68 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     });
+   }));
+ 
+-  app.post("/api/question-banks/:bankId/questions", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/question-banks/:bankId/questions", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.status(201).json({ question: await createQuestion(db, req.params.bankId, req.body || {}) });
+   }));
+ 
+-  app.post("/api/question-banks/:bankId/import", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/question-banks/:bankId/import", requireRole("developer"), asyncRoute(async (req, res) => {
+     const count = await importQuestionsCsv(db, req.params.bankId, req.body?.csv);
+     res.status(201).json({ imported: count });
+   }));
+ 
+-  app.patch("/api/questions/:questionId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/questions/:questionId", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ question: await updateQuestion(db, req.params.questionId, req.body || {}) });
+   }));
+ 
+-  app.post("/api/questions/:questionId/duplicate", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/questions/:questionId/duplicate", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.status(201).json({ question: await duplicateQuestion(db, req.params.questionId) });
+   }));
+ 
+-  app.post("/api/questions/:questionId/archive", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/questions/:questionId/archive", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ question: await archiveQuestion(db, req.params.questionId, req.body?.archived !== false) });
+   }));
+ 
+-  app.delete("/api/questions/:questionId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.delete("/api/questions/:questionId", requireRole("developer"), asyncRoute(async (req, res) => {
+     await deleteQuestion(db, req.params.questionId);
+     res.status(204).end();
+   }));
+ 
+-  app.get("/api/tests", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/tests", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ tests: await listTests(db) });
+   }));
+ 
+-  app.post("/api/tests", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/tests", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.status(201).json({ test: await saveTest(db, req.body || {}, req.user.id) });
+   }));
+ 
+-  app.patch("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.patch("/api/tests/:testId", requireRole("developer"), asyncRoute(async (req, res) => {
+     const current = await getTest(db, req.params.testId);
+     if (current.courseId) return sendError(res, new Error("This assessment is managed from its course. Edit the course's Assessment Settings instead."), 409);
+     res.json({ test: await saveTest(db, req.body || {}, req.user.id, req.params.testId) });
+   }));
+ 
+-  app.post("/api/tests/:testId/duplicate", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/tests/:testId/duplicate", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.status(201).json({ test: await duplicateTest(db, req.params.testId, req.user.id) });
+   }));
+ 
+-  app.delete("/api/tests/:testId", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.delete("/api/tests/:testId", requireRole("developer"), asyncRoute(async (req, res) => {
+     const current = await getTest(db, req.params.testId);
+     if (current.courseId) return sendError(res, new Error("Course assessments cannot be deleted; archive the course instead to preserve training records."), 409);
+     await deleteTest(db, req.params.testId);
+     res.status(204).end();
+   }));
+ 
+-  app.post("/api/tests/:testId/preview", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/tests/:testId/preview", requireRole("developer"), asyncRoute(async (req, res) => {
+     const test = await getTest(db, req.params.testId);
+     res.json({ test, questions: await testPreview(db, test) });
+   }));
+ 
+-  app.post("/api/tests/:testId/publish", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.post("/api/tests/:testId/publish", requireRole("developer"), asyncRoute(async (req, res) => {
+     await publishTest(db, req.params.testId);
+     res.json({ test: await getTest(db, req.params.testId) });
+   }));
+ 
+-  app.get("/api/tests/:testId/attempts", requireRole("admin"), asyncRoute(async (req, res) => {
++  app.get("/api/tests/:testId/attempts", requireRole("developer"), asyncRoute(async (req, res) => {
+     res.json({ attempts: await listTestAttempts(db, req.params.testId) });
+   }));
+ 
+diff --git a/server/config.js b/server/config.js
+index 3d64264..c86b6cc 100644
+--- a/server/config.js
++++ b/server/config.js
+@@ -25,6 +25,7 @@ export const config = {
+   localOfficeEmployeeId: process.env.LOCAL_OFFICE_EMPLOYEE_ID || "",
+   // Demo accounts and employee-ID logins with temporary passwords exist only for development and testing.
+   demoAccountsEnabled: (process.env.AUTH_MODE || (isProduction ? "cognito" : "local")) === "local" && !isProduction,
++  bootstrapDeveloperEmail: (process.env.LMS_DEVELOPER_EMAIL || "").trim().toLowerCase(),
+   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
+   cognitoClientId: process.env.COGNITO_CLIENT_ID || "",
+   cognitoClientSecret: process.env.COGNITO_CLIENT_SECRET || "",
+diff --git a/server/courses.js b/server/courses.js
+index 0580f6a..81ca423 100644
+--- a/server/courses.js
++++ b/server/courses.js
+@@ -657,7 +657,7 @@ export async function dashboardStatistics(db) {
+        count(*) FILTER (WHERE status='Open')::int AS pending,
+        count(*) FILTER (WHERE status='Open' AND due_date < CURRENT_DATE)::int AS overdue,
+        count(*) FILTER (WHERE status='Completed')::int AS completed
+-       FROM training_assignments`),
++       FROM training_assignments WHERE status <> 'Canceled'`),
+     recentActivity(db, 10)
+   ]);
+   const totalAssignments = assignments.rows[0].total;
+diff --git a/server/database.js b/server/database.js
+index b3f1fa6..e959061 100644
+--- a/server/database.js
++++ b/server/database.js
+@@ -3,6 +3,7 @@ import { randomUUID, scrypt as callbackScrypt, timingSafeEqual } from "node:cryp
+ import { promisify } from "node:util";
+ import pg from "pg";
+ import { config } from "./config.js";
++import { bootstrapDeveloper } from "./staff-access.js";
+ import { migrateLegacyCourses } from "./courses.js";
+ 
+ const { Pool } = pg;
+@@ -37,7 +38,10 @@ export async function initializeDatabase(db, { authMode = config.authMode } = {}
+   if (typeof db.exec === "function") await db.exec(schema);
+   else await db.query(schema);
+   await migrateLegacyCourses(db);
+-  if (authMode !== "local") return;
++  if (authMode !== "local") {
++    if (authMode === "cognito") await bootstrapDeveloper(db, config.bootstrapDeveloperEmail);
++    return;
++  }
+   await seedDemoAccounts(db);
+ }
+ 
+@@ -108,5 +112,13 @@ export async function seedDemoAccounts(db) {
+       );
+     }
+   }
++  // The existing development admin fixture is the developer fixture; never run this in Cognito mode.
++  if (config.demoAccountsEnabled) {
++    await db.query(
++      `UPDATE users SET staff_access='developer' WHERE lower(email)=lower($1) AND role='admin'
++       AND NOT EXISTS (SELECT 1 FROM users WHERE staff_access='developer')`,
++      [config.localAdminEmail]
++    );
++  }
+   return { driverRecordId, officeRecordId };
+ }
+diff --git a/server/learning.js b/server/learning.js
+index 5f78d20..f035a89 100644
+--- a/server/learning.js
++++ b/server/learning.js
+@@ -120,7 +120,7 @@ export async function listMyCourses(db, user) {
+   const scope = participantScope(user);
+   await expireStaleAttempts(db, user.id);
+   const result = await db.query(
+-    `${assignmentSelect} WHERE ta.${scope.column} = $1
++    `${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.status <> 'Canceled'
+      ORDER BY (ta.status = 'Open') DESC, ta.due_date, COALESCE(c.title, t.title)`,
+     [scope.id]
+   );
+@@ -129,7 +129,7 @@ export async function listMyCourses(db, user) {
+ 
+ async function assignmentRow(db, user, assignmentId) {
+   const scope = participantScope(user);
+-  const result = await db.query(`${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.id = $2`, [scope.id, assignmentId]);
++  const result = await db.query(`${assignmentSelect} WHERE ta.${scope.column} = $1 AND ta.id = $2 AND ta.status <> 'Canceled'`, [scope.id, assignmentId]);
+   // A 404 (rather than 403) keeps other employees' assignment identifiers unguessable.
+   if (!result.rows[0]) throw new NotFoundError("Training assignment not found.");
+   return result.rows[0];
+@@ -312,7 +312,7 @@ export async function participantHasCourseAccess(db, user, courseId) {
+   }
+   const result = await db.query(
+     `SELECT 1 FROM training_assignments ta JOIN tests t ON t.id = ta.test_id
+-     WHERE ta.${scope.column} = $1 AND t.course_id = $2 LIMIT 1`,
++     WHERE ta.${scope.column} = $1 AND t.course_id = $2 AND ta.status <> 'Canceled' LIMIT 1`,
+     [scope.id, courseId]
+   );
+   return result.rows.length > 0;
+@@ -322,7 +322,7 @@ export async function participantHasCourseAccess(db, user, courseId) {
+ export async function findAssignmentForTest(db, user, testId) {
+   const scope = participantScope(user);
+   const result = await db.query(
+-    `SELECT id FROM training_assignments WHERE ${scope.column} = $1 AND test_id = $2
++    `SELECT id FROM training_assignments WHERE ${scope.column} = $1 AND test_id = $2 AND status <> 'Canceled'
+      ORDER BY (status = 'Open') DESC, created_at DESC LIMIT 1`,
+     [scope.id, testId]
+   );
+diff --git a/server/permissions.js b/server/permissions.js
+index 081f9e1..fc4607a 100644
+--- a/server/permissions.js
++++ b/server/permissions.js
+@@ -11,6 +11,8 @@
+  * @param {object} context - Additional context (resource owner, etc.)
+  * @returns {boolean} true if action is allowed
+  */
++import { staffAccess } from "./staff-access.js";
++
+ export function hasPermission(userRole, action, context = {}) {
+   if (!userRole) return false;
+ 
+@@ -45,8 +47,9 @@ const rolePermissions = {
+    * Admin permissions
+    * Admins can manage users, content, assignments, and view audit logs
+    */
+-  admin: {
++  developer: {
+     // User management
++    "personnel:list": true, "personnel:create": true, "personnel:update": true, "personnel:delete": true,
+     "users:create": true,
+     "users:list": true,
+     "users:read": true,
+@@ -127,6 +130,17 @@ const rolePermissions = {
+     "password:change": true,
+   },
+ 
++  // Restricted administrators manage personnel and assigned training, not authoring or accounts.
++  admin: {
++    "personnel:list": true, "personnel:create": true, "personnel:update": true, "personnel:delete": true,
++    "assignments:create": true, "assignments:list": true, "assignments:read": true,
++    "assignments:update": true, "assignments:delete": true, "assignments:bulk-create": true,
++    "reports:training": true, "reports:completion": true, "reports:certificates": true, "reports:export": true,
++    "attempts:list": true, "attempts:read": true,
++    "certificates:list": true, "certificates:read": true, "certificates:download": true,
++    "profile:read": true, "profile:update": true, "password:change": true
++  },
++
+   /**
+    * Driver permissions
+    * Drivers can only access their own assignments and training records
+@@ -232,11 +246,12 @@ export function checkPermission(user, action, resource = {}) {
+     return { allowed: false, reason: "User not authenticated" };
+   }
+ 
+-  if (user.account_status === "disabled") {
+-    return { allowed: false, reason: "User account is disabled" };
++  if (["disabled", "suspended", "invited", "requires_password_change"].includes(user.account_status)) {
++    return { allowed: false, reason: `User account is ${user.account_status}` };
+   }
+ 
+   const context = {
++    ...resource,
+     userId: user.id,
+     userRole: user.role,
+     targetUserId: resource.userId || resource.user_id,
+@@ -246,10 +261,11 @@ export function checkPermission(user, action, resource = {}) {
+       (user.office_employee_id && resource.office_employee_id && resource.office_employee_id === user.office_employee_id && user.role === "office_employee"),
+     resourceId: resource.id,
+     resourceType: resource.type,
+-    ...resource,
+   };
+ 
+-  const allowed = hasPermission(user.role, action, context);
++  const access = staffAccess(user);
++  const allowed = (access !== "none" && hasPermission(access, action, context))
++    || (["driver", "office_employee"].includes(user.role) && hasPermission(user.role, action, context));
+ 
+   if (!allowed) {
+     return {
+@@ -274,6 +290,7 @@ export function getAllowedActions(role) {
+  * User role definitions
+  */
+ export const ROLES = {
++  DEVELOPER: "developer",
+   ADMIN: "admin",
+   DRIVER: "driver",
+   OFFICE_EMPLOYEE: "office_employee",
+@@ -292,7 +309,7 @@ export const ACCOUNT_STATUS = {
+  * Check if a user role is an administrator
+  */
+ export function isAdmin(role) {
+-  return role === ROLES.ADMIN;
++  return role === ROLES.ADMIN || role === ROLES.DEVELOPER;
+ }
+ 
+ /**
+diff --git a/server/rbac.js b/server/rbac.js
+index 3a4efe5..fffdfbd 100644
+--- a/server/rbac.js
++++ b/server/rbac.js
+@@ -5,6 +5,7 @@
+ 
+ import { logAuditEvent } from "./account-management.js";
+ import { checkPermission } from "./permissions.js";
++import { roleAllowed, staffAccess } from "./staff-access.js";
+ 
+ /**
+  * Middleware factory for requiring a specific permission
+@@ -56,7 +57,7 @@ export function requireRole(...roles) {
+       return sendError(res, new Error("Sign in to continue."), 401);
+     }
+ 
+-    if (!roles.includes(req.user.role)) {
++    if (!roleAllowed(req.user, ...roles)) {
+       return sendError(
+         res,
+         new Error("You are not authorized to perform this action."),
+@@ -76,7 +77,7 @@ export function requireAdmin(req, res, next) {
+     return sendError(res, new Error("Sign in to continue."), 401);
+   }
+ 
+-  if (req.user.role !== "admin") {
++  if (!roleAllowed(req.user, "admin")) {
+     return sendError(
+       res,
+       new Error("You are not authorized to perform this action."),
+@@ -125,7 +126,7 @@ export function enforceDataIsolation(paramName = "userId") {
+     }
+ 
+     // Admin users can access any data
+-    if (req.user.role === "admin") {
++    if (roleAllowed(req.user, "admin")) {
+       return next();
+     }
+ 
+@@ -181,7 +182,7 @@ export function sendError(res, error, status = 400) {
+ export function hasRequiredPermission(user, role, action, resource = {}) {
+   if (!user) return false;
+ 
+-  if (role && user.role !== role) {
++  if (role && !roleAllowed(user, role)) {
+     return false;
+   }
+ 
+@@ -206,6 +207,7 @@ export function safeUserData(user) {
+     id: user.id,
+     email: user.email,
+     role: user.role,
++    staffAccess: staffAccess(user),
+     driver_id: user.driver_id,
+     office_employee_id: user.office_employee_id,
+     mfa_enabled: user.mfa_enabled,
+diff --git a/server/schema.sql b/server/schema.sql
+index ff9bb06..85cadc3 100644
+--- a/server/schema.sql
++++ b/server/schema.sql
+@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS users (
+ 
+ CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email));
+ 
++-- Additive staff access preserves existing personnel links and the base role.
++ALTER TABLE users ADD COLUMN IF NOT EXISTS staff_access TEXT NOT NULL DEFAULT 'none'
++  CHECK ((staff_access = 'none') OR (staff_access = 'admin' AND role = 'office_employee')
++         OR (staff_access = 'developer' AND role = 'admin'));
++CREATE UNIQUE INDEX IF NOT EXISTS users_single_developer ON users (staff_access) WHERE staff_access = 'developer';
++
++
+ -- Password reset tokens for password reset flow
+ CREATE TABLE IF NOT EXISTS password_reset_tokens (
+   id TEXT PRIMARY KEY,
+@@ -331,7 +338,7 @@ ALTER TABLE training_assignments ADD COLUMN IF NOT EXISTS best_score INTEGER;
+ -- 'Failed' records an assignment whose attempts were exhausted without a passing score.
+ ALTER TABLE training_assignments DROP CONSTRAINT IF EXISTS training_assignments_status_check;
+ ALTER TABLE training_assignments ADD CONSTRAINT training_assignments_status_check
+-  CHECK (status IN ('Open', 'Completed', 'Expired', 'Failed'));
++  CHECK (status IN ('Open', 'Completed', 'Expired', 'Failed', 'Canceled'));
+ UPDATE training_assignments SET progress_percent=100 WHERE status='Completed' AND progress_percent < 100;
+ 
+ ALTER TABLE test_attempts ADD COLUMN IF NOT EXISTS assignment_id TEXT REFERENCES training_assignments(id) ON DELETE SET NULL;
+diff --git a/server/staff-access.js b/server/staff-access.js
+new file mode 100644
+index 0000000..7067df7
+--- /dev/null
++++ b/server/staff-access.js
+@@ -0,0 +1,48 @@
++// Staff privileges are additive. A promoted office employee keeps their personnel role,
++// Cognito subject, assignments, certificates, and the ability to complete their own training.
++// The only Developer is an explicitly bootstrapped, existing standalone admin.
++import { randomUUID } from "node:crypto";
++
++export function staffAccess(user) {
++  if (!user) return "none";
++  if (user.role === "admin") return user.staff_access === "developer" ? "developer" : "admin";
++  if (user.role === "office_employee" && user.staff_access === "admin" && user.office_active === true) return "admin";
++  return "none";
++}
++
++export function roleAllowed(user, ...roles) {
++  if (!user || ["disabled", "suspended", "invited", "requires_password_change"].includes(user.account_status)) return false;
++  const access = staffAccess(user);
++  return roles.some(role => role === "developer" ? access === "developer"
++    : role === "admin" ? access === "admin" || access === "developer"
++    : ["driver", "office_employee"].includes(role) && role === user.role);
++}
++
++// Called only at database initialization with a server-controlled email. Never grants
++// developer via a request body, Cognito token claim, email invitation, or UI.
++export async function bootstrapDeveloper(db, email) {
++  if (!email) return false;
++  const result = await db.query(
++    "SELECT id, role, staff_access, cognito_sub, account_status FROM users WHERE lower(email)=lower($1)", [email]
++  );
++  const user = result.rows[0];
++  if (!user || user.role !== "admin" || !user.cognito_sub || user.account_status !== "active") {
++    throw new Error("LMS_DEVELOPER_EMAIL must identify an existing active, Cognito-linked administrator. No developer access was granted.");
++  }
++  if (user.staff_access === "developer") return false;
++  const existing = await db.query("SELECT id FROM users WHERE staff_access='developer'");
++  if (existing.rows.length) throw new Error("A Developer already exists. Developer transfer requires a separate reviewed migration.");
++  // Unique partial index also prevents concurrent startup from granting two Developers.
++  // Use a single statement so the role change and audit event commit together.
++  await db.query(
++    `WITH promoted AS (
++       UPDATE users SET staff_access='developer', updated_at=now()
++       WHERE id=$1 AND role='admin' AND account_status='active' AND cognito_sub IS NOT NULL AND staff_access='none'
++       RETURNING id
++     )
++     INSERT INTO audit_events (id, actor_name, action, affected_record, updated_values)
++     SELECT $2, 'System', 'Developer access bootstrapped', id, '{"staffAccess":"developer"}'::jsonb FROM promoted`,
++    [user.id, randomUUID()]
++  );
++  return true;
++}
+diff --git a/tests/browser/all-roles-login.spec.js b/tests/browser/all-roles-login.spec.js
+index ebecafc..845fe61 100644
+--- a/tests/browser/all-roles-login.spec.js
++++ b/tests/browser/all-roles-login.spec.js
+@@ -5,8 +5,8 @@ test("admin login succeeds and shows admin dashboard", async ({ page }) => {
+   await page.goto("/");
+   await expect(page.locator("h1")).toContainText("Sign in");
+   await signIn(page, accounts.admin);
+-  await expect(page.locator("text='Administrator Dashboard'")).toBeVisible();
+-  await expectProfileIcon(page, "admin", "Administrator");
++  await expect(page.locator("text='Developer Dashboard'")).toBeVisible();
++  await expectProfileIcon(page, "developer", "Developer");
+   await expectTextOnlySignOut(page);
+   await expectShieldFavicon(page);
+   // Statistics cards and Quick Actions are part of the admin dashboard.
+diff --git a/tests/browser/authentication-flow.spec.js b/tests/browser/authentication-flow.spec.js
+index 49fca45..17ba516 100644
+--- a/tests/browser/authentication-flow.spec.js
++++ b/tests/browser/authentication-flow.spec.js
+@@ -17,7 +17,7 @@ test("frontend displays login page with demo accounts", async ({ page }) => {
+ test("admin login succeeds", async ({ page }) => {
+   await page.goto("/");
+   await signIn(page, accounts.admin);
+-  await expect(page.locator("h1:has-text('Administrator Dashboard')")).toBeVisible();
++  await expect(page.locator("h1:has-text('Developer Dashboard')")).toBeVisible();
+   await expect(page.getByRole("heading", { name: "Quick Actions" })).toBeVisible();
+   await expect(page.locator("#backend-logout")).toBeVisible();
+ });
+diff --git a/tests/browser/course-sync.spec.js b/tests/browser/course-sync.spec.js
+index 332be53..2388596 100644
+--- a/tests/browser/course-sync.spec.js
++++ b/tests/browser/course-sync.spec.js
+@@ -49,7 +49,7 @@ test.describe.serial("course data synchronization", () => {
+       localStorage.setItem(key, JSON.stringify(state));
+     }, { customId, customTitle });
+     await page.reload();
+-    await expect(page.getByRole("heading", { name: "Administrator Dashboard" })).toBeVisible();
++    await expect(page.getByRole("heading", { name: "Developer Dashboard" })).toBeVisible();
+ 
+     await clickNavigation(page, "Course library");
+     const notice = page.locator("#course-import-pending");
+diff --git a/tests/browser/employee-accounts.spec.js b/tests/browser/employee-accounts.spec.js
+index bef7e76..bc0a57d 100644
+--- a/tests/browser/employee-accounts.spec.js
++++ b/tests/browser/employee-accounts.spec.js
+@@ -172,6 +172,6 @@ test.describe.serial("individual employee logins", () => {
+     await expectLoginPage(page);
+     // Pre-existing demo accounts keep working.
+     await signIn(page, accounts.admin);
+-    await expect(page.getByRole("heading", { name: "Administrator Dashboard" })).toBeVisible();
++    await expect(page.getByRole("heading", { name: "Developer Dashboard" })).toBeVisible();
+   });
+ });
+diff --git a/tests/browser/helpers.js b/tests/browser/helpers.js
+index fc25f92..9e4b5cf 100644
+--- a/tests/browser/helpers.js
++++ b/tests/browser/helpers.js
+@@ -18,7 +18,7 @@ export async function clickNavigation(page, label) {
+ }
+ 
+ export const accounts = {
+-  admin: { email: "admin@delgado.local", password: "local-only-change-me", heading: "Administrator Dashboard" },
++  admin: { email: "admin@delgado.local", password: "local-only-change-me", heading: "Developer Dashboard" },
+   driver: { email: "driver@delgado.local", password: "local-only-change-me", heading: "Driver Training Portal" },
+   office: { email: "office@delgado.local", password: "local-only-change-me", heading: "Office Employee Training Portal" }
+ };
+diff --git a/tests/browser/navigation-responsive.spec.js b/tests/browser/navigation-responsive.spec.js
+index 7b7bc61..29f6b37 100644
+--- a/tests/browser/navigation-responsive.spec.js
++++ b/tests/browser/navigation-responsive.spec.js
+@@ -92,7 +92,7 @@ test("phone: a long administrator menu scrolls inside the dropdown while the pag
+   await page.locator("#nav-toggle").click();
+   const menu = page.locator("#dropdown-nav");
+   await expect(menu).toHaveClass(/is-open/);
+-  await expect(menu.locator(".dropdown-menu-item")).toHaveCount(12);
++  await expect(menu.locator(".dropdown-menu-item")).toHaveCount(14);
+   const metrics = await menu.evaluate((element) => ({ scrollable: element.scrollHeight > element.clientHeight + 1, bottom: Math.round(element.getBoundingClientRect().bottom) }));
+   expect(metrics.scrollable).toBe(true);
+   expect(metrics.bottom).toBeLessThanOrEqual(560);
+@@ -123,7 +123,7 @@ test("desktop: the blue sidebar overlay works as before, the dropdown stays clos
+   await expect.poll(async () => (await rect(page.locator("#sidebar"))).width).toBe(340);
+   expect(await rect(page.locator("#main"))).toEqual(mainBefore);
+   expect(await page.locator("#sidebar").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(17, 39, 64)");
+-  await expect(page.locator("#nav .nav-btn")).toHaveCount(12);
++  await expect(page.locator("#nav .nav-btn")).toHaveCount(14);
+   expect(await page.locator("#nav").evaluate((element) => getComputedStyle(element).overflowY)).toBe("auto");
+ 
+   // Clicking a destination closes the overlay; clicking outside closes it too.
+diff --git a/tests/browser/navigation-scroll.spec.js b/tests/browser/navigation-scroll.spec.js
+index cc6b798..e4fef72 100644
+--- a/tests/browser/navigation-scroll.spec.js
++++ b/tests/browser/navigation-scroll.spec.js
+@@ -1,7 +1,7 @@
+ import { expect, test } from "@playwright/test";
+ import { accounts, signIn } from "./helpers.js";
+ 
+-// The administrator menu has the most destinations (ending with Account management), so it is the one that
++// The administrator menu has the most destinations (ending with System settings), so it is the one that
+ // must stay reachable when the browser is short. Each scenario opens the menu, checks the brand/header stays
+ // put, scrolls the list to its end, and verifies the page behind never moves or resizes.
+ const scenarios = [
+@@ -70,10 +70,10 @@ for (const scenario of scenarios) {
+     expect(metrics.overflowX).toBe("hidden");
+     expect(metrics.overflowY).toBe("auto");
+     expect(metrics.overscroll).toBe("contain");
+-    expect(await page.locator(items).count()).toBe(12);
++    expect(await page.locator(items).count()).toBe(14);
+ 
+     const lastItem = page.locator(items).last();
+-    await expect(lastItem).toHaveText(/Account management/);
++    await expect(lastItem).toHaveText(/System settings/);
+     const menuBox = await menu.boundingBox();
+     const fitsWithoutScrolling = !metrics.scrollable;
+     if (!fitsWithoutScrolling) {
+@@ -100,7 +100,7 @@ for (const scenario of scenarios) {
+ 
+     // Every destination remains usable: the last one navigates and closes the menu.
+     await lastItem.click();
+-    await expect(page.getByRole("heading", { name: /Account management/i })).toBeVisible();
++    await expect(page.getByRole("heading", { name: /System settings/i })).toBeVisible();
+     if (scenario.compact) await expect(page.locator("#dropdown-nav")).not.toHaveClass(/is-open/);
+     else await expect(page.locator("#sidebar")).not.toHaveClass(/is-open/);
+     const mainAfterNavigation = await rect(page.locator("#main"));
+diff --git a/tests/security/rbac.test.js b/tests/security/rbac.test.js
+index 56ead4f..31856b4 100644
+--- a/tests/security/rbac.test.js
++++ b/tests/security/rbac.test.js
+@@ -9,13 +9,13 @@ import { checkPermission, hasPermission, isAdmin, isDriver, isOfficeEmployee, RO
+ import { validatePassword, generateTemporaryPassword, generatePasswordResetToken } from "../../server/account-management.js";
+ 
+ test("RBAC Permissions", async (t) => {
+-  await t.test("Admin can perform all actions", () => {
++  await t.test("Developer can perform privileged actions", () => {
+     const admin = { id: "1", role: ROLES.ADMIN, account_status: "active" };
+ 
+-    assert(hasPermission(ROLES.ADMIN, "users:create"));
+-    assert(hasPermission(ROLES.ADMIN, "users:deactivate"));
+-    assert(hasPermission(ROLES.ADMIN, "tests:publish"));
+-    assert(hasPermission(ROLES.ADMIN, "audit:read"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:deactivate"));
++    assert(hasPermission(ROLES.DEVELOPER, "tests:publish"));
++    assert(hasPermission(ROLES.DEVELOPER, "audit:read"));
+   });
+ 
+   await t.test("Driver cannot create users", () => {
+@@ -176,10 +176,11 @@ test("Account Status", async (t) => {
+     assert.strictEqual(result.allowed, false);
+   });
+ 
+-  await t.test("Active user can perform allowed actions", () => {
++  await t.test("Active developer can perform allowed actions", () => {
+     const user = {
+       id: "1",
+       role: ROLES.ADMIN,
++      staff_access: "developer",
+       account_status: "active",
+     };
+ 
+@@ -189,41 +190,48 @@ test("Account Status", async (t) => {
+ });
+ 
+ test("Admin-Only Operations", async (t) => {
+-  await t.test("Only admin can create users", () => {
++  await t.test("Administrator can assign training but cannot author content or manage accounts", () => {
++    assert(hasPermission(ROLES.ADMIN, "assignments:create"));
++    assert(hasPermission(ROLES.ADMIN, "reports:training"));
++    for (const action of ["users:create", "users:deactivate", "tests:publish", "banks:create", "audit:read", "notifications:manage"]) {
++      assert(!hasPermission(ROLES.ADMIN, action));
++    }
++  });
++  await t.test("Only developer can create users", () => {
+     const admin = { role: ROLES.ADMIN };
+     const driver = { role: ROLES.DRIVER };
+     const employee = { role: ROLES.OFFICE_EMPLOYEE };
+ 
+-    assert(hasPermission(ROLES.ADMIN, "users:create"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
+     assert(!hasPermission(ROLES.DRIVER, "users:create"));
+     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "users:create"));
+   });
+ 
+-  await t.test("Only admin can deactivate accounts", () => {
++  await t.test("Only developer can deactivate accounts", () => {
+     const admin = { role: ROLES.ADMIN };
+     const driver = { role: ROLES.DRIVER };
+ 
+-    assert(hasPermission(ROLES.ADMIN, "users:deactivate"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:deactivate"));
+     assert(!hasPermission(ROLES.DRIVER, "users:deactivate"));
+   });
+ 
+-  await t.test("Only admin can manage question banks", () => {
+-    assert(hasPermission(ROLES.ADMIN, "banks:create"));
+-    assert(hasPermission(ROLES.ADMIN, "banks:update"));
+-    assert(hasPermission(ROLES.ADMIN, "banks:delete"));
++  await t.test("Only developer can manage question banks", () => {
++    assert(hasPermission(ROLES.DEVELOPER, "banks:create"));
++    assert(hasPermission(ROLES.DEVELOPER, "banks:update"));
++    assert(hasPermission(ROLES.DEVELOPER, "banks:delete"));
+ 
+     assert(!hasPermission(ROLES.DRIVER, "banks:create"));
+     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "banks:update"));
+   });
+ 
+-  await t.test("Only admin can publish tests", () => {
+-    assert(hasPermission(ROLES.ADMIN, "tests:publish"));
++  await t.test("Only developer can publish tests", () => {
++    assert(hasPermission(ROLES.DEVELOPER, "tests:publish"));
+     assert(!hasPermission(ROLES.DRIVER, "tests:publish"));
+     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "tests:publish"));
+   });
+ 
+-  await t.test("Only admin can view audit logs", () => {
+-    assert(hasPermission(ROLES.ADMIN, "audit:read"));
++  await t.test("Only developer can view audit logs", () => {
++    assert(hasPermission(ROLES.DEVELOPER, "audit:read"));
+     assert(!hasPermission(ROLES.DRIVER, "audit:read"));
+     assert(!hasPermission(ROLES.OFFICE_EMPLOYEE, "audit:read"));
+   });
+@@ -251,8 +259,8 @@ test("Data Isolation", async (t) => {
+     assert(!permission);
+   });
+ 
+-  await t.test("Admin can view all users data", () => {
+-    assert(hasPermission(ROLES.ADMIN, "users:read"));
++  await t.test("Developer can view all users data", () => {
++    assert(hasPermission(ROLES.DEVELOPER, "users:read"));
+   });
+ 
+   await t.test("Driver can view only own profile", () => {
+@@ -262,16 +270,16 @@ test("Data Isolation", async (t) => {
+ });
+ 
+ test("MFA Requirements", async (t) => {
+-  await t.test("Admin with MFA enabled has correct permission", () => {
++  await t.test("Developer with MFA enabled has correct permission", () => {
+     const admin = { id: "1", role: ROLES.ADMIN, mfa_enabled: true };
+     // Should be able to access admin functions
+-    assert(hasPermission(ROLES.ADMIN, "users:create"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
+   });
+ 
+-  await t.test("Admin without MFA should still have permissions (but be prompted for setup)", () => {
++  await t.test("Developer without MFA should still have permissions (but be prompted for setup)", () => {
+     const admin = { id: "1", role: ROLES.ADMIN, mfa_enabled: false };
+     // Backend enforces MFA check separately in authentication middleware
+-    assert(hasPermission(ROLES.ADMIN, "users:create"));
++    assert(hasPermission(ROLES.DEVELOPER, "users:create"));
+   });
+ 
+   await t.test("Driver can enable optional MFA", () => {
+diff --git a/tests/security/staff-access.test.js b/tests/security/staff-access.test.js
+new file mode 100644
+index 0000000..fe531e4
+--- /dev/null
++++ b/tests/security/staff-access.test.js
+@@ -0,0 +1,63 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { roleAllowed, staffAccess, bootstrapDeveloper } from "../../server/staff-access.js";
++import { checkPermission } from "../../server/permissions.js";
++
++const developer = { role: "admin", staff_access: "developer", account_status: "active" };
++const admin = { role: "admin", staff_access: "none", account_status: "active" };
++const office = { role: "office_employee", staff_access: "admin", office_active: true, account_status: "active", office_employee_id: "office-1" };
++
++test("Developer includes shared management access; legacy Administrator cannot access developer routes", () => {
++  assert.equal(staffAccess(developer), "developer");
++  assert.equal(roleAllowed(developer, "admin"), true);
++  assert.equal(roleAllowed(developer, "developer"), true);
++  assert.equal(roleAllowed(admin, "admin"), true);
++  assert.equal(roleAllowed(admin, "developer"), false);
++  assert.equal(checkPermission(developer, "banks:create").allowed, true);
++  assert.equal(checkPermission(admin, "banks:create").allowed, false);
++});
++
++test("promoted office employee retains participant access but cannot manage accounts or author tests", () => {
++  assert.equal(roleAllowed(office, "admin"), true);
++  assert.equal(roleAllowed(office, "office_employee"), true);
++  assert.equal(roleAllowed(office, "driver"), false);
++  assert.equal(roleAllowed(office, "developer"), false);
++  assert.equal(checkPermission(office, "assignments:create").allowed, true);
++  assert.equal(checkPermission(office, "users:create").allowed, false);
++  assert.equal(checkPermission(office, "tests:create").allowed, false);
++  assert.equal(roleAllowed({ ...office, staff_access: "none" }, "admin"), false);
++  assert.equal(roleAllowed({ ...office, office_active: false }, "admin"), false);
++});
++
++test("client-facing staffAccess and unexpected stored roles do not grant privilege", () => {
++  assert.equal(roleAllowed({ role: "driver", staff_access: "developer", staffAccess: "developer" }, "developer", "admin"), false);
++  assert.equal(roleAllowed({ ...admin, staffAccess: "developer" }, "developer"), false);
++  assert.equal(roleAllowed({ ...office, staff_access: "developer" }, "admin", "developer"), false);
++  assert.equal(roleAllowed({ ...office, office_active: undefined }, "admin"), false);
++  for (const status of ["disabled", "suspended", "invited", "requires_password_change"]) {
++    assert.equal(roleAllowed({ ...developer, account_status: status }, "developer", "admin"), false);
++    assert.equal(roleAllowed({ ...office, account_status: status }, "admin", "office_employee"), false);
++  }
++});
++
++test("bootstrap ignores unset configuration, requires an existing active Cognito admin, and is idempotent", async () => {
++  const adminRow = { id: "existing-admin", role: "admin", staff_access: "none", cognito_sub: "linked-subject", account_status: "active" };
++  const calls = [];
++  const db = { query: async (sql, args) => {
++    calls.push({ sql, args });
++    if (sql.startsWith("SELECT id, role")) return { rows: [adminRow] };
++    if (sql.startsWith("SELECT id FROM")) return { rows: [] };
++    adminRow.staff_access = "developer";
++    return { rows: [] };
++  }};
++  assert.equal(await bootstrapDeveloper(db, ""), false);
++  assert.equal(calls.length, 0);
++  assert.equal(await bootstrapDeveloper(db, "owner@example.com"), true);
++  assert.equal(calls.length, 3);
++  assert.match(calls[2].sql, /INSERT INTO audit_events/);
++  assert.equal(await bootstrapDeveloper(db, "owner@example.com"), false);
++  assert.equal(calls.length, 4);
++  for (const invalid of [{ ...adminRow, role: "office_employee" }, { ...adminRow, cognito_sub: null }, { ...adminRow, account_status: "suspended" }, null]) {
++    await assert.rejects(bootstrapDeveloper({ query: async () => ({ rows: invalid ? [invalid] : [] }) }, "owner@example.com"), /existing active, Cognito-linked/);
++  }
++});
+diff --git a/tests/server/role-permissions.test.js b/tests/server/role-permissions.test.js
+new file mode 100644
+index 0000000..3ef44f8
+--- /dev/null
++++ b/tests/server/role-permissions.test.js
+@@ -0,0 +1,111 @@
++import assert from "node:assert/strict";
++import { once } from "node:events";
++import { randomUUID } from "node:crypto";
++import { after, before, test } from "node:test";
++import { PGlite } from "@electric-sql/pglite";
++import { createApp } from "../../server/app.js";
++import { initializeDatabase } from "../../server/database.js";
++import { bootstrapDeveloper } from "../../server/staff-access.js";
++
++let db, server, baseUrl, developer, employee, driver;
++const password = "local-only-change-me";
++
++async function request(path, cookie = "", method = "GET", payload) {
++  const response = await fetch(baseUrl + path, {
++    method,
++    headers: { cookie, ...(payload === undefined ? {} : { "content-type": "application/json" }) },
++    ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
++  });
++  return { response, body: response.status === 204 ? null : await response.json() };
++}
++async function login(email) {
++  const { response, body } = await request("/api/auth/local", "", "POST", { email, password });
++  assert.equal(response.status, 200, JSON.stringify(body));
++  return response.headers.getSetCookie().find(value => value.startsWith("delgado_session=")).split(";")[0];
++}
++async function expectStatus(path, cookie, expected, method = "GET", payload) {
++  const result = await request(path, cookie, method, payload);
++  assert.equal(result.response.status, expected, method + " " + path + ": " + JSON.stringify(result.body));
++  return result.body;
++}
++before(async () => {
++  db = new PGlite();
++  await initializeDatabase(db);
++  server = createApp({ db, objectStore: null, staticPath: "/nonexistent-static-directory" }).listen(0, "127.0.0.1");
++  await once(server, "listening");
++  baseUrl = "http://127.0.0.1:" + server.address().port;
++  developer = await login("admin@delgado.local");
++  employee = await login("office@delgado.local");
++  driver = await login("driver@delgado.local");
++});
++after(async () => {
++  if (server) await new Promise(resolve => server.close(resolve));
++  await db?.close();
++});
++
++test("office Administrator keeps identity and personal training; direct developer routes are denied; revoke takes effect in same session", async () => {
++  const owner = (await expectStatus("/api/session", developer, 200)).user;
++  assert.equal(owner.staffAccess, "developer");
++  await expectStatus("/api/developer/diagnostics", developer, 200);
++  const before = (await expectStatus("/api/session", employee, 200)).user;
++  assert.equal(before.staffAccess, "none");
++  await expectStatus("/api/admin/dashboard", employee, 403);
++  await expectStatus("/api/admin/dashboard", driver, 403);
++  const grantPath = "/api/admin/accounts/" + before.id + "/staff-access";
++  await expectStatus(grantPath, employee, 403, "PATCH", { access: "admin" });
++  await expectStatus(grantPath, developer, 400, "PATCH", { access: "developer" });
++  try {
++    await expectStatus(grantPath, developer, 200, "PATCH", { access: "admin" });
++    const promoted = (await expectStatus("/api/session", employee, 200)).user;
++    assert.equal(promoted.staffAccess, "admin");
++    assert.equal(promoted.role, "office_employee");
++    assert.equal(promoted.id, before.id);
++    assert.equal(promoted.officeEmployeeId, before.officeEmployeeId);
++    for (const path of ["/api/admin/dashboard", "/api/drivers", "/api/office-employees", "/api/training-assignments", "/api/assignable-tests", "/api/my/courses"]) {
++      await expectStatus(path, employee, 200);
++    }
++    for (const path of ["/api/courses", "/api/tests", "/api/question-banks", "/api/questions", "/api/admin/accounts", "/api/audit-events", "/api/notification-settings", "/api/notification-templates", "/api/developer/diagnostics"]) {
++      await expectStatus(path, employee, 403);
++    }
++    await expectStatus("/api/courses", employee, 403, "POST", { title: "Not permitted" });
++    await expectStatus(grantPath, employee, 403, "PATCH", { access: "none" });
++
++    // A restricted administrator sees only published assessment metadata and cannot assign drafts.
++    const testId = randomUUID();
++    const draftId = randomUUID();
++    for (const [id, published] of [[testId, true], [draftId, false]]) {
++      await db.query("INSERT INTO tests (id,title,bank_ids,multiple_choice_count,true_false_count,passing_score,max_attempts,published,created_by) VALUES ($1,$2,'[]',1,0,80,3,$3,$4)", [id, "Role assignment test", published, owner.id]);
++    }
++    const catalog = (await expectStatus("/api/assignable-tests", employee, 200)).tests;
++    assert.ok(catalog.some(item => item.id === testId));
++    assert.ok(!catalog.some(item => item.id === draftId));
++    const input = { officeEmployeeId: before.officeEmployeeId, testId: draftId, dueDate: "2030-01-31" };
++    await expectStatus("/api/training-assignments", employee, 400, "POST", input);
++    const { assignment } = await expectStatus("/api/training-assignments", employee, 201, "POST", { ...input, testId });
++    await expectStatus("/api/training-assignments/" + assignment.id + "/cancel", employee, 204, "POST");
++    const persisted = (await db.query("SELECT status FROM training_assignments WHERE id=$1", [assignment.id])).rows[0];
++    assert.equal(persisted.status, "Canceled");
++    await expectStatus("/api/training-assignments/" + assignment.id + "/cancel", employee, 409, "POST");
++  } finally {
++    await expectStatus(grantPath, developer, 200, "PATCH", { access: "none" });
++  }
++  assert.equal((await expectStatus("/api/session", employee, 200)).user.staffAccess, "none");
++  await expectStatus("/api/admin/dashboard", employee, 403);
++  await expectStatus("/api/my/courses", employee, 200);
++});
++
++test("Cognito bootstrap preserves identity, grants once, audits, and rejects a second Developer", async () => {
++  const isolated = new PGlite();
++  try {
++    await initializeDatabase(isolated, { authMode: "cognito" });
++    await isolated.query("INSERT INTO users (id,email,role,cognito_sub) VALUES ('owner','owner@example.com','admin','owner-sub'),('other','other@example.com','admin','other-sub')");
++    assert.equal(await bootstrapDeveloper(isolated, "owner@example.com"), true);
++    assert.equal(await bootstrapDeveloper(isolated, "OWNER@example.com"), false);
++    const owner = (await isolated.query("SELECT id,role,cognito_sub,staff_access FROM users WHERE id='owner'")).rows[0];
++    assert.deepEqual(owner, { id: "owner", role: "admin", cognito_sub: "owner-sub", staff_access: "developer" });
++    assert.equal((await isolated.query("SELECT count(*)::int AS count FROM audit_events WHERE action='Developer access bootstrapped'")).rows[0].count, 1);
++    await assert.rejects(bootstrapDeveloper(isolated, "other@example.com"), /already exists/);
++  } finally {
++    await isolated.close();
++  }
++});

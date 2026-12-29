@@ -158,7 +158,7 @@ test.describe.serial("learner portal (driver / office employee experience)", () 
     const bar = page.locator("#mobile-nav");
     await expect(bar).toBeVisible();
     const items = bar.locator(".mobile-nav-item");
-    await expect(items).toHaveText(["📚My training", "📝My tests", "🏆My certificates"]);
+    await expect(items).toHaveText(["📚My training", "📝My tests", "🏆My certificates", "🏅My achievements"]);
     await expect(items.filter({ hasText: "My training" })).toHaveAttribute("aria-current", "page");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     const geometry = await bar.evaluate((element) => {

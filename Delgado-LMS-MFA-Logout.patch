@@ -1,0 +1,816 @@
+diff --git a/assets/app.js b/assets/app.js
+index 24642ed..990a1ae 100644
+--- a/assets/app.js
++++ b/assets/app.js
+@@ -81,6 +81,8 @@ let view = "dashboard";
+ let selectedRole = "admin";
+ let backendMode = false;
+ let backendAuthMode = "local";
++let cognitoMfaEnrollmentEnabled = false;
++let signOutInProgress = false;
+ let backendUser = null;
+ let personalWorkspace = false;
+ const hasStaffAccess = () => ["admin", "developer"].includes(backendUser?.staffAccess);
+@@ -178,7 +180,8 @@ const navigationIcons = {
+   "developer-tools": "🛠",
+   "system-settings": "⚙",
+   "personal-workspace": "📚",
+-  "staff-workspace": "↔"
++  "staff-workspace": "↔",
++  "security-settings": "🔒"
+ };
+ 
+ // The copyright year is taken from the clock at load time, so the notice never goes stale.
+@@ -338,15 +341,18 @@ function navigationIcon(id) {
+ 
+ function availableViews() {
+   if (!backendMode) return selectedRole === "admin" ? adminViews : [["dashboard", "My training"], ["certificate", "My certificates"]];
++  if (backendUser?.mfaSetupRequired) return [["security-settings", "Security Settings"]];
+   if (isStaffWorkspace()) {
+     const items = isDeveloperWorkspace()
+       ? [...adminViews, ["question-bank", "Question bank"], ["test-builder", "Test builder"], ["accounts", "Account management"], ["developer-tools", "Developer tools"], ["system-settings", "System settings"]]
+       : adminViews.filter(([id]) => ["dashboard", "drivers", "office-employees", "assignments", "reports"].includes(id));
+     if (canSwitchWorkspace()) items.push(["personal-workspace", "My office training"]);
++    if (cognitoMfaEnrollmentEnabled) items.push(["security-settings", "Security Settings"]);
+     return items;
+   }
+   const items = participantViews(backendUser?.role === "office_employee" ? "My office training" : "My training");
+   if (canSwitchWorkspace()) items.push(["staff-workspace", "Administrator workspace"]);
++  if (cognitoMfaEnrollmentEnabled) items.push(["security-settings", "Security Settings"]);
+   return items;
+ }
+ 
+@@ -2010,7 +2016,73 @@ async function renderBackendCertificates() {
+     })))}`;
+ }
+ 
++async function renderSecuritySettings() {
++  const owner = backendUser;
++  main.innerHTML = `<div class="page-head"><div><h1>Security Settings</h1><p class="lead">Protect your account using an authenticator app.</p></div></div>
++    <section class="card" id="self-mfa-panel" aria-live="polite">Checking MFA status…</section>`;
++  const panel = document.querySelector("#self-mfa-panel");
++  const stillHere = () => panel.isConnected && backendUser === owner && view === "security-settings";
++  function showError(error) {
++    if (!stillHere()) return;
++    const box = panel.querySelector("#self-mfa-error");
++    if (box) box.textContent = error.message;
++    else {
++      panel.innerHTML = `<p class="notice error">${escapeHtml(error.message)}</p><button class="btn" id="mfa-retry" type="button">Retry</button> <a class="btn secondary" href="/api/auth/cognito/login">Sign in again</a>`;
++      panel.querySelector("#mfa-retry")?.addEventListener("click", renderSecuritySettings);
++    }
++  }
++  try {
++    const status = await apiRequest("/api/security/mfa");
++    if (!stillHere()) return;
++    if (status.enrolled) {
++      panel.innerHTML = `<h2>Authenticator app</h2><p>${status.preferred ? "MFA is enabled." : "An authenticator is enrolled, but it is not your preferred MFA method. Contact the LMS Developer."}</p>`;
++      return;
++    }
++    if (status.needsSignIn || !status.fresh) {
++      panel.innerHTML = '<h2>Confirm your identity</h2><p>For security, sign in again before setting up MFA. Then return to Security Settings.</p><a class="btn" href="/api/auth/cognito/login">Sign in again</a>';
++      return;
++    }
++    panel.innerHTML = `<h2>Set up an authenticator app</h2><p>Use Microsoft Authenticator, Google Authenticator, or another time-based code app. ${owner.mfaSetupRequired ? "MFA is required before accessing privileged tools." : "MFA protects your account and is required before receiving Administrator access."}</p><button class="btn" id="self-mfa-begin" type="button">Enable MFA</button><p id="self-mfa-error" role="alert"></p>`;
++    panel.querySelector("#self-mfa-begin").addEventListener("click", async event => {
++      const button = event.currentTarget;
++      button.disabled = true;
++      try {
++        const { secret } = await apiRequest("/api/security/mfa/begin", { method: "POST" });
++        if (!stillHere()) return;
++        panel.innerHTML = `<h2>Connect your authenticator</h2><ol><li>Open your authenticator app and add an account using a setup key (time-based).</li><li>Name the account Delgado LMS and enter the key below. Keep it private.</li><li>Enter the current six-digit code to verify setup.</li></ol>
++          <div class="field"><label for="self-mfa-key">Setup key</label><input id="self-mfa-key" readonly value="${escapeHtml(secret)}" autocomplete="off" spellcheck="false"></div>
++          <button class="btn secondary section" id="self-mfa-copy" type="button">Copy setup key</button>
++          <form id="self-mfa-form" class="form-grid section">
++            <div class="field full"><label for="self-mfa-code">Authentication code</label><input id="self-mfa-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></div>
++            <div class="actions field full"><button class="btn" type="submit">Verify and enable MFA</button><button id="self-mfa-cancel" class="btn secondary" type="button">Cancel setup</button></div>
++          </form><p id="self-mfa-error" role="alert"></p>`;
++        panel.querySelector("#self-mfa-copy").addEventListener("click", async () => {
++          try { await navigator.clipboard.writeText(panel.querySelector("#self-mfa-key").value); notify("Setup key copied. Keep it private."); }
++          catch { panel.querySelector("#self-mfa-key").select(); notify("Select and copy the key manually."); }
++        });
++        panel.querySelector("#self-mfa-cancel").addEventListener("click", renderSecuritySettings);
++        panel.querySelector("#self-mfa-form").addEventListener("submit", async e => {
++          e.preventDefault();
++          e.stopPropagation();
++          const form = e.currentTarget;
++          const submit = form.querySelector('[type="submit"]');
++          submit.disabled = true;
++          try {
++            const result = await apiRequest("/api/security/mfa/confirm", { method: "POST", body: { code: form.elements.code.value } });
++            // Clear pairing data even if the browser is slow to follow the logout redirect.
++            panel.textContent = "MFA enrolled. Sign in again using your authenticator.";
++            window.location.assign(result.logoutUrl);
++          } catch (error) {
++            if (form.isConnected) { form.elements.code.value = ""; submit.disabled = false; showError(error); }
++          }
++        });
++      } catch (error) { if (button.isConnected) button.disabled = false; showError(error); }
++    });
++  } catch (error) { showError(error); }
++}
++
+ function render() {
++  if (backendUser?.mfaSetupRequired) { view = "security-settings"; personalWorkspace = false; }
+   if (!canSwitchWorkspace()) personalWorkspace = false;
+   renderRoleOptions();
+   if (backendMode && !backendUser) {
+@@ -2072,7 +2144,8 @@ function render() {
+     "test-builder": renderTestBuilder,
+     "my-tests": renderDriverTests,
+     "my-course": () => (activeCourse() ? openCourse(activeCourse().assignmentId) : renderDashboard()),
+-    accounts: renderAccountManagement
++    accounts: renderAccountManagement,
++    "security-settings": renderSecuritySettings
+   };
+   (renderers[view] || renderDashboard)();
+ }
+@@ -2087,6 +2160,7 @@ async function initializeBackendMode() {
+     const configuration = await health.json();
+     backendMode = true;
+     backendAuthMode = configuration.authMode;
++    cognitoMfaEnrollmentEnabled = configuration.cognitoMfaEnrollmentEnabled === true;
+     setBackendApiVersion(configuration.apiVersion);
+     try {
+       const session = await apiRequest("/api/session");
+@@ -2765,19 +2839,7 @@ document.addEventListener("click", (event) => {
+     closeAllNavigation();
+   }
+   if (target?.id === "backend-logout") {
+-    const user = backendUser;
+-    destroySessionManager();
+-    // Record the audit event while the session is still valid, then end the session.
+-    (user ? AuditLogger.logLogout(user.id, user.role) : Promise.resolve())
+-      .then(() => apiRequest("/api/auth/logout", { method: "POST" }))
+-      .then(() => {
+-        backendUser = null;
+-        personalWorkspace = false;
+-        view = "dashboard";
+-        render();
+-      }).catch((error) => {
+-        notify(`Could not sign out: ${error.message}`);
+-      });
++    void signOut(false);
+   }
+   if (target?.hasAttribute("data-open")) {
+     if (target.dataset.open === "course-form") (backendMode ? backendCourseForm() : courseForm());
+@@ -3383,17 +3445,39 @@ if (dropdownNav) {
+   }, { passive: false });
+ }
+ 
+-// Setup session timeout handler
+-window.sessionTimeoutHandler = async function() {
++// Both explicit sign-out and timeout end the server session and Cognito browser session.
++async function signOut(inactivity) {
++  if (signOutInProgress) return;
++  signOutInProgress = true;
+   const user = backendUser;
+-  if (user) {
+-    await AuditLogger.logInactivityLogout(user.id, user.role);
+-  }
+-  destroySessionManager();
+-  backendUser = null;
+-  view = "dashboard";
+-  window.location.href = '/?sessionTimeout=true';
+-};
++  try {
++    if (user) {
++      // A failed or slow best-effort audit must not prevent logout.
++      const audit = inactivity ? AuditLogger.logInactivityLogout(user.id, user.role) : AuditLogger.logLogout(user.id, user.role);
++      await Promise.race([audit, new Promise(resolve => setTimeout(resolve, 1500))]);
++    }
++    const result = await apiRequest("/api/auth/logout", { method: "POST" });
++    if (!inactivity) getSessionManager()?.notifyOtherTabs("logout", {});
++    destroySessionManager();
++    backendUser = null;
++    personalWorkspace = false;
++    view = "dashboard";
++    if (result?.logoutUrl) { window.location.assign(result.logoutUrl); return; }
++    if (inactivity) { window.location.assign("/?sessionTimeout=true"); return; }
++    render();
++  } catch (error) {
++    notify(`Could not complete sign-out: ${error.message}. Try again before leaving this device.`);
++    if (inactivity) {
++      // Hide sensitive data even if the network is unavailable. Do not falsely claim sign-out.
++      nav.innerHTML = "";
++      if (dropdownNav) dropdownNav.innerHTML = "";
++      if (dialog.open) dialog.close();
++      dialog.innerHTML = "";
++      main.innerHTML = '<div class="card notice error">Sign-out could not be completed. Reconnect to the network and use Sign Out before leaving this device.</div>';
++    }
++  } finally { signOutInProgress = false; }
++}
++window.sessionTimeoutHandler = () => signOut(true);
+ 
+ export async function initializeApp({ onAuthenticationRequired: callback = null } = {}) {
+   onAuthenticationRequired = callback;
+diff --git a/assets/auth-manager.js b/assets/auth-manager.js
+index 1b06abc..2d5dacd 100644
+--- a/assets/auth-manager.js
++++ b/assets/auth-manager.js
+@@ -273,10 +273,13 @@ export class AuthManager {
+    */
+   async logout() {
+     try {
+-      await fetch("/api/auth/logout", {
++      const response = await fetch("/api/auth/logout", {
+         method: "POST",
+         credentials: "same-origin"
+       });
++      if (!response.ok) throw new Error("Sign-out failed.");
++      const result = response.status === 204 ? null : await response.json();
++      if (result?.logoutUrl) window.location.assign(result.logoutUrl);
+     } catch (error) {
+       console.error("Logout error:", error);
+     } finally {
+diff --git a/assets/session-manager.js b/assets/session-manager.js
+index d971240..3b50f61 100644
+--- a/assets/session-manager.js
++++ b/assets/session-manager.js
+@@ -127,11 +127,13 @@ class SessionManager {
+     } else {
+       // Fallback: Call API and redirect
+       fetch('/api/auth/logout', { method: 'POST' })
+-        .then(() => {
+-          window.location.href = '/?sessionTimeout=true';
++        .then(async response => {
++          if (!response.ok) throw new Error("Sign-out failed.");
++          const result = response.status === 204 ? null : await response.json();
++          window.location.assign(result?.logoutUrl || "/?sessionTimeout=true");
+         })
+         .catch(() => {
+-          window.location.href = '/?sessionTimeout=true';
++          alert("Sign-out could not be completed. Reconnect and use Sign Out before leaving this device.");
+         });
+     }
+   }
+diff --git a/server/app.js b/server/app.js
+index 37967e7..392f53d 100644
+--- a/server/app.js
++++ b/server/app.js
+@@ -3,6 +3,8 @@ import express from "express";
+ import { config } from "./config.js";
+ import {
+   clearSessionCookie,
++  clearCognitoCookies,
++  cognitoLogoutUrl,
+   createCognitoLogin,
+   createLocalSession,
+   exchangeCognitoCode,
+@@ -97,10 +99,11 @@ import {
+ 
+ import { emailDeliveryConfigured } from "./mailer.js";
+ import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
++import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
+ import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
+ 
+ // Bump when routes change so a stale backend process is easy to spot from /api/health.
+-export const API_VERSION = "2026-12-22.3";
++export const API_VERSION = "2026-12-24.1";
+ const localLoginWindow = new Map();
+ const knownApiEndpoints = new Set([
+   "/api/health",
+@@ -180,16 +183,18 @@ export function cognitoSessionAllowed(user, authTime) {
+   return !user.cognito_auth_not_before || (Number.isFinite(authTime) && authTime * 1000 > new Date(user.cognito_auth_not_before).getTime());
+ }
+ 
+-async function authenticatedUser(db, req) {
++async function authenticatedUser(db, req, sessionVerifier = verifySession) {
+   const token = readCookie(req, config.sessionCookie);
+   if (!token) return null;
+   let identity;
+   try {
+-    identity = await verifySession(token);
++    identity = await sessionVerifier(token);
+   } catch {
+     return null;
+   }
+-  return findUser(db, identity);
++  const user = await findUser(db, identity);
++  if (user) user.sessionIdentity = identity;
++  return user;
+ }
+ 
+ function mapUser(user) {
+@@ -356,9 +361,29 @@ async function updateDriverRecord(db, driverId, input, user = null) {
+   return updated;
+ }
+ 
+-export function createApp({ db, objectStore, staticPath = config.staticPath }) {
++export function createApp({ db, objectStore, staticPath = config.staticPath, sessionVerifier = verifySession, selfMfaProvider = productionSelfMfaProvider() }) {
+   if (!db) throw new Error("A PostgreSQL-compatible database is required.");
+   const app = express();
++  const currentUser = req => authenticatedUser(db, req, sessionVerifier);
++  const selfMfaPaths = new Set(["/security/mfa", "/security/mfa/begin", "/security/mfa/confirm"]);
++  const privileged = user => ["admin", "developer"].includes(staffAccess(user));
++  function hasSelfScope(user) {
++    return user.sessionIdentity?.source === "cognito" &&
++      String(user.sessionIdentity.scope || "").split(/\s+/).includes(COGNITO_SELF_SCOPE);
++  }
++  async function userMfaStatus(req, user) {
++    if (!hasSelfScope(user)) return { enrolled: false, preferred: false, needsSignIn: true, fresh: false };
++    const status = await selfMfaProvider.status(readCookie(req, config.sessionCookie), user.sessionIdentity.cognitoSub);
++    return { ...status, needsSignIn: false, fresh: isFreshAuthentication(user.sessionIdentity.authTime) };
++  }
++  function requireFreshMfaSession(req, res) {
++    if (!mfaEnabled()) { sendError(res, new Error("Cognito MFA enrollment is not enabled."), 404); return false; }
++    if (!hasSelfScope(req.user) || !isFreshAuthentication(req.user.sessionIdentity.authTime)) {
++      sendError(res, new Error("Sign in again before setting up your authenticator, then return to Security Settings."), 403);
++      return false;
++    }
++    return true;
++  }
+   app.disable("x-powered-by");
+   app.set("trust proxy", process.env.TRUST_PROXY === "true");
+   app.use((req, res, next) => {
+@@ -381,6 +406,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       startedAt,
+       apiVersion: API_VERSION,
+       authMode: config.authMode,
++      cognitoMfaEnrollmentEnabled: mfaEnabled(),
+       objectStorage: objectStore?.provider || "local",
+       emailProvider: emailDeliveryConfigured() ? "ses" : "simulated",
+       emailDeliveryEnabled: emailDeliveryConfigured(),
+@@ -436,12 +462,18 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       ]);
+       res.redirect(303, "/");
+     } catch (error) {
+-      res.setHeader("Set-Cookie", "delgado_oauth=; Path=/api/auth/cognito; HttpOnly; SameSite=Lax; Max-Age=0");
+-      res.redirect(303, `/?authError=${encodeURIComponent(error.message)}`);
++      clearCognitoCookies(res);
++      // Do not display provider payloads, tokens or callback details in the browser.
++      res.redirect(303, "/?authError=" + encodeURIComponent("Sign-in could not be completed. Select Sign In to start a new login. If it continues, contact the LMS Developer."));
+     }
+   }));
+ 
+   app.post("/api/auth/logout", validateOrigin, (req, res) => {
++    res.setHeader("Cache-Control", "no-store");
++    if (config.authMode === "cognito") {
++      clearCognitoCookies(res);
++      return res.json({ logoutUrl: cognitoLogoutUrl() });
++    }
+     clearSessionCookie(res);
+     res.status(204).end();
+   });
+@@ -495,7 +527,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   // POST /api/auth/change-password - Change password (authenticated user)
+   app.post("/api/auth/change-password", validateOrigin, asyncRoute(async (req, res) => {
+     if (config.authMode === "cognito") return sendError(res, new Error("Manage passwords through the company sign-in provider."), 409);
+-    const user = await authenticatedUser(db, req);
++    const user = await currentUser(req);
+     if (!user) {
+       return sendError(res, new Error("Sign in to continue."), 401);
+     }
+@@ -528,7 +560,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   // POST /api/users/:userId/mfa/setup - Setup MFA for user (admin or self)
+   app.post("/api/users/:userId/mfa/setup", asyncRoute(async (req, res) => {
+     if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
+-    const user = await authenticatedUser(db, req);
++    const user = await currentUser(req);
+     if (!user) {
+       return sendError(res, new Error("Sign in to continue."), 401);
+     }
+@@ -552,7 +584,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   // POST /api/users/:userId/mfa/verify - Verify MFA setup
+   app.post("/api/users/:userId/mfa/verify", asyncRoute(async (req, res) => {
+     if (config.authMode === "cognito") return sendError(res, new Error("Manage MFA through Cognito, not the LMS local-account interface."), 409);
+-    const user = await authenticatedUser(db, req);
++    const user = await currentUser(req);
+     if (!user) {
+       return sendError(res, new Error("Sign in to continue."), 401);
+     }
+@@ -584,7 +616,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
+     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+-    const admin = await authenticatedUser(db, req);
++    const admin = await currentUser(req);
+     const userId = String(req.params.userId || "");
+     const reason = String(req.body?.reason || "").trim();
+ 
+@@ -618,7 +650,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
+     const protectedAccount = (await db.query("SELECT staff_access FROM users WHERE id=$1", [req.params.userId])).rows[0];
+     if (protectedAccount?.staff_access === "developer") return sendError(res, new Error("Manage the Developer sign-in through the identity provider; this operation is not available."), 403);
+-    const admin = await authenticatedUser(db, req);
++    const admin = await currentUser(req);
+     const userId = String(req.params.userId || "");
+ 
+     try {
+@@ -645,7 +677,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   // POST /api/admin/users - Create new user (admin only)
+   app.post("/api/admin/users", requireRole("developer"), asyncRoute(async (req, res) => {
+     if (config.authMode === "cognito") return sendError(res, new Error("Use Account Management for production accounts."), 409);
+-    const admin = await authenticatedUser(db, req);
++    const admin = await currentUser(req);
+     const email = String(req.body?.email || "").trim().toLowerCase();
+     const userRole = String(req.body?.role || "").trim();
+     const driverId = String(req.body?.driver_id || "").trim() || null;
+@@ -701,7 +733,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+   }));
+ 
+   app.get("/api/session", asyncRoute(async (req, res) => {
+-    const user = await authenticatedUser(db, req);
++    const user = await currentUser(req);
+     if (!user) {
+       clearSessionCookie(res);
+       return sendError(res, new Error("Your session is invalid or has expired."), 401);
+@@ -719,19 +751,63 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       department = person?.department || "";
+       employeeId = person?.employee_id || user.office_employee_id;
+     }
+-    return res.json({ user: { ...mapUser(user), displayName, department, employeeId } });
++    let mfaSetupRequired = false;
++    if (mfaEnabled() && privileged(user)) {
++      try {
++        const state = await userMfaStatus(req, user);
++        mfaSetupRequired = !state.enrolled || !state.preferred;
++      } catch { mfaSetupRequired = true; }
++    }
++    res.setHeader("Cache-Control", "no-store");
++    return res.json({ user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired } });
+   }));
+ 
+   app.use("/api", validateOrigin, asyncRoute(async (req, res, next) => {
+     if (knownApiEndpoints.has(req.path)) return next();
+-    req.user = await authenticatedUser(db, req);
++    req.user = await currentUser(req);
+     if (!req.user) return sendError(res, new Error("Sign in to continue."), 401);
+     if (req.user.account_status === "requires_password_change" && !passwordChangeAllowlist.has(`/api${req.path}`)) {
+       return sendError(res, new Error("Change your temporary password to continue."), 403);
+     }
++    // Privileged accounts without a verified preferred authenticator may reach only security setup,
++    // session, and sign-out. Do not trust browser role switching or a locally stored MFA flag.
++    if (mfaEnabled() && privileged(req.user) && !selfMfaPaths.has(req.path)) {
++      const state = await userMfaStatus(req, req.user);
++      if (!state.enrolled || !state.preferred)
++        return sendError(res, new Error("Enroll in Cognito MFA and sign in again before using Administrator or Developer tools."), 403);
++    }
+     next();
+   }));
+ 
++  app.get("/api/security/mfa", asyncRoute(async (req, res) => {
++    res.setHeader("Cache-Control", "no-store");
++    if (!mfaEnabled()) return sendError(res, new Error("Cognito MFA enrollment is not enabled."), 404);
++    res.json(await userMfaStatus(req, req.user));
++  }));
++  app.post("/api/security/mfa/begin", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
++    res.setHeader("Cache-Control", "no-store");
++    if (!requireFreshMfaSession(req, res)) return;
++    const { secret } = await selfMfaProvider.begin(readCookie(req, config.sessionCookie), req.user.sessionIdentity.cognitoSub);
++    res.json({ secret });
++  }));
++  app.post("/api/security/mfa/confirm", enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
++    res.setHeader("Cache-Control", "no-store");
++    if (!requireFreshMfaSession(req, res)) return;
++    // A successful enrollment requires a subsequent genuinely fresh Cognito authentication.
++    // Reserve the cutoff before enabling the preference, so an old password-only session cannot
++    // become privileged if the DB write fails. Rejected codes never advance the cutoff.
++    if (typeof req.body?.code !== "string" || !/^\d{6}$/.test(req.body.code))
++      return sendError(res, new Error("Enter the current six-digit authenticator code."), 400);
++    const token = readCookie(req, config.sessionCookie);
++    const sub = req.user.sessionIdentity.cognitoSub;
++    await selfMfaProvider.complete(token, sub, req.body.code, async () => {
++      await db.query("UPDATE users SET cognito_auth_not_before=now(), updated_at=now() WHERE id=$1", [req.user.id]);
++    });
++    await recordAudit(db, req.user, "Authenticator MFA enrolled", req.user.id, null, { method: "TOTP" });
++    clearCognitoCookies(res);
++    res.json({ enrolled: true, logoutUrl: cognitoLogoutUrl() });
++  }));
++
+   app.get("/api/developer/diagnostics", requireRole("developer"), asyncRoute(async (req, res) => {
+     await db.query("SELECT 1");
+     res.json({ apiVersion: API_VERSION, startedAt, database: "Connected", authMode: config.authMode,
+@@ -783,7 +859,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+       return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
+     }
+     if (next === "admin" && config.authMode === "cognito") {
+-      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email });
++      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email }, { authenticatorOnly: mfaEnabled() });
+     }
+     // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
+     await db.query(
+@@ -1408,7 +1484,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath }) {
+ 
+   // POST /api/audit-log - Record audit events (login, logout, inactivity)
+   app.post("/api/audit-log", validateOrigin, asyncRoute(async (req, res) => {
+-    const user = await authenticatedUser(db, req);
++    const user = await currentUser(req);
+     const { eventType } = req.body || {};
+     
+     // Map event types to audit action names
+diff --git a/server/auth.js b/server/auth.js
+index 1e0cd90..aedcb84 100644
+--- a/server/auth.js
++++ b/server/auth.js
+@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
+ import { SignJWT, jwtVerify } from "jose";
+ import { CognitoJwtVerifier } from "aws-jwt-verify";
+ import { config } from "./config.js";
++import { COGNITO_SELF_SCOPE, mfaEnabled } from "./cognito-mfa.js";
+ 
+ const issuer = config.cognitoUserPoolId
+   ? `https://cognito-idp.${config.awsRegion}.amazonaws.com/${config.cognitoUserPoolId}`
+@@ -50,7 +51,7 @@ export async function verifySession(token) {
+     return { userId: String(payload.sub), source: "local" };
+   }
+   const claims = await cognitoVerifier.verify(token);
+-  return { cognitoSub: claims.sub, authTime: claims.auth_time, source: "cognito" };
++  return { cognitoSub: claims.sub, authTime: claims.auth_time, scope: claims.scope || "", source: "cognito" };
+ }
+ 
+ export async function createCognitoLogin(res) {
+@@ -63,7 +64,8 @@ export async function createCognitoLogin(res) {
+     response_type: "code",
+     client_id: config.cognitoClientId,
+     redirect_uri: config.cognitoRedirectUri,
+-    scope: "openid email",
++    scope: mfaEnabled() ? `openid email ${COGNITO_SELF_SCOPE}` : "openid email",
++    prompt: "login",
+     state,
+     code_challenge_method: "S256",
+     code_challenge: challenge
+@@ -100,3 +102,20 @@ export async function exchangeCognitoCode(code, oauthState) {
+   return { token: tokens.access_token, cognitoSub: claims.sub, authTime: claims.auth_time };
+ }
+ 
++
++// Cognito requires navigation in the browser, not a back-end fetch, to clear its login cookie.
++// The return URL is derived from our configured callback origin, never request input.
++export function cognitoLogoutUrl() {
++  const url = new URL("/logout", config.cognitoDomain);
++  url.search = new URLSearchParams({
++    client_id: config.cognitoClientId,
++    logout_uri: new URL("/", config.cognitoRedirectUri).toString()
++  });
++  return url.toString();
++}
++
++export function clearCognitoCookies(res) {
++  clearSessionCookie(res);
++  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
++  res.append("Set-Cookie", `delgado_oauth=; Path=/api/auth/cognito; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
++}
+diff --git a/server/cognito-accounts.js b/server/cognito-accounts.js
+index cdb6395..73372c9 100644
+--- a/server/cognito-accounts.js
++++ b/server/cognito-accounts.js
+@@ -65,9 +65,9 @@ export function createCognitoAccountProvider({ send, userPoolId }) {
+       await verify(identity);
+       await invoke(new AdminSetUserPasswordCommand({ UserPoolId: userPoolId, Username: identity.username, Password: password, Permanent: true }));
+     },
+-    async requireMfa(identity) {
++    async requireMfa(identity, { authenticatorOnly = false } = {}) {
+       const current = await verify(identity);
+-      if (!current.UserMFASettingList?.some(method => ["SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"].includes(method)))
++      if (authenticatorOnly ? !(current.UserMFASettingList?.includes("SOFTWARE_TOKEN_MFA") && current.PreferredMfaSetting === "SOFTWARE_TOKEN_MFA") : !current.UserMFASettingList?.some(method => ["SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"].includes(method)))
+         throw new ClientError("The employee must enroll in Cognito MFA before receiving Administrator access.", 409);
+     },
+     async resetPassword(identity) {
+diff --git a/server/cognito-mfa.js b/server/cognito-mfa.js
+new file mode 100644
+index 0000000..7a987f1
+--- /dev/null
++++ b/server/cognito-mfa.js
+@@ -0,0 +1,73 @@
++// Cognito self-service MFA. The access token identifies the signed-in user; no
++// target user ID, admin AWS credentials, password or authenticator secret is stored.
++import {
++  CognitoIdentityProviderClient, GetUserCommand, AssociateSoftwareTokenCommand,
++  VerifySoftwareTokenCommand, SetUserMFAPreferenceCommand
++} from "@aws-sdk/client-cognito-identity-provider";
++import { config } from "./config.js";
++import { ClientError } from "./errors.js";
++
++export const COGNITO_SELF_SCOPE = "aws.cognito.signin.user.admin";
++export const mfaEnabled = () => config.authMode === "cognito" && config.cognitoMfaEnrollmentEnabled;
++export const isFreshAuthentication = (authTime, now = Date.now()) =>
++  Number.isFinite(authTime) && authTime * 1000 <= now + 30_000 && now - authTime * 1000 <= 5 * 60_000;
++
++export function createSelfMfaProvider({ send }) {
++  async function invoke(command) {
++    try { return await send(command); }
++    catch (error) {
++      if (error.name === "CodeMismatchException" || error.name === "EnableSoftwareTokenMFAException")
++        throw new ClientError("The authenticator code was not accepted. Use the current six-digit code and try again.", 400);
++      if (["TooManyRequestsException", "LimitExceededException"].includes(error.name))
++        throw new ClientError("Too many MFA requests. Wait a moment and try again.", 429);
++      if (error.name === "NotAuthorizedException")
++        throw new ClientError("Sign out and sign in again to refresh your Cognito session. If this continues, contact the LMS Developer.", 403);
++      if (error.name === "SoftwareTokenMFANotFoundException")
++        throw new ClientError("Authenticator MFA is not enabled in Cognito. Contact the LMS Developer.", 409);
++      throw new ClientError("Cognito could not complete the MFA request. Try again or contact the LMS Developer.", 502);
++    }
++  }
++  async function status(token, sub) {
++    const user = await invoke(new GetUserCommand({ AccessToken: token }));
++    if (!sub || user.UserAttributes?.find(a => a.Name === "sub")?.Value !== sub)
++      throw new ClientError("The Cognito identity does not match this session.", 403);
++    return { enrolled: user.UserMFASettingList?.includes("SOFTWARE_TOKEN_MFA") === true,
++      preferred: user.PreferredMfaSetting === "SOFTWARE_TOKEN_MFA" };
++  }
++  async function requireNotEnrolled(token, sub) {
++    const current = await status(token, sub);
++    if (current.enrolled) throw new ClientError("An authenticator is already enrolled. Contact the LMS Developer for device recovery.", 409);
++  }
++  return {
++    status,
++    async begin(token, sub) {
++      await requireNotEnrolled(token, sub);
++      const result = await invoke(new AssociateSoftwareTokenCommand({ AccessToken: token }));
++      if (!/^[A-Z2-7]{16,128}$/i.test(result.SecretCode || ""))
++        throw new ClientError("Cognito did not return a valid setup key. Try again.", 502);
++      return { secret: result.SecretCode };
++    },
++    async complete(token, sub, code, beforeEnable = async () => {}) {
++      if (typeof code !== "string" || !/^\d{6}$/.test(code))
++        throw new ClientError("Enter the current six-digit authenticator code.", 400);
++      await requireNotEnrolled(token, sub);
++      const result = await invoke(new VerifySoftwareTokenCommand({ AccessToken: token, UserCode: code, FriendlyDeviceName: "Delgado LMS" }));
++      if (result.Status !== "SUCCESS")
++        throw new ClientError("The authenticator code was not accepted. Try again.", 400);
++      await beforeEnable();
++      await invoke(new SetUserMFAPreferenceCommand({ AccessToken: token, SoftwareTokenMfaSettings: { Enabled: true, PreferredMfa: true } }));
++      const current = await status(token, sub);
++      if (!current.enrolled || !current.preferred)
++        throw new ClientError("Cognito has not confirmed authenticator enrollment. Contact the LMS Developer.", 502);
++      return current;
++    }
++  };
++}
++
++export function productionSelfMfaProvider() {
++  return createSelfMfaProvider({ send: async command => {
++    const client = new CognitoIdentityProviderClient({ region: config.cognitoUserPoolId.split("_")[0], maxAttempts: 1 });
++    try { return await client.send(command, { abortSignal: AbortSignal.timeout(10_000) }); }
++    finally { client.destroy(); }
++  } });
++}
+diff --git a/server/config.js b/server/config.js
+index 97a6fce..e1245ce 100644
+--- a/server/config.js
++++ b/server/config.js
+@@ -27,6 +27,7 @@ export const config = {
+   demoAccountsEnabled: (process.env.AUTH_MODE || (isProduction ? "cognito" : "local")) === "local" && !isProduction,
+   bootstrapDeveloperEmail: (process.env.LMS_DEVELOPER_EMAIL || "").trim().toLowerCase(),
+   cognitoUserPoolId: process.env.COGNITO_USER_POOL_ID || "",
++  cognitoMfaEnrollmentEnabled: process.env.COGNITO_MFA_ENROLLMENT_ENABLED === "true",
+   cognitoProvisioningEnabled: process.env.COGNITO_PROVISIONING_ENABLED === "true",
+   cognitoProvisioningAccessKeyId: process.env.COGNITO_PROVISIONING_ACCESS_KEY_ID || "",
+   cognitoProvisioningSecretAccessKey: process.env.COGNITO_PROVISIONING_SECRET_ACCESS_KEY || "",
+diff --git a/tests/server/cognito-mfa.test.js b/tests/server/cognito-mfa.test.js
+new file mode 100644
+index 0000000..7ab68cf
+--- /dev/null
++++ b/tests/server/cognito-mfa.test.js
+@@ -0,0 +1,151 @@
++import { test, before, after } from "node:test";
++import assert from "node:assert/strict";
++import { once } from "node:events";
++import { PGlite } from "@electric-sql/pglite";
++import { config } from "../../server/config.js";
++import { createSelfMfaProvider, isFreshAuthentication, COGNITO_SELF_SCOPE } from "../../server/cognito-mfa.js";
++import { createCognitoLogin, cognitoLogoutUrl } from "../../server/auth.js";
++import { createApp } from "../../server/app.js";
++import { initializeDatabase } from "../../server/database.js";
++
++test("authenticator enrollment uses only the signed-in user's token, verifies the code, and enables a preferred factor", async () => {
++  const calls = [];
++  let enrolled = false;
++  const provider = createSelfMfaProvider({ send: async command => {
++    calls.push(command);
++    switch (command.constructor.name) {
++      case "GetUserCommand": return { UserAttributes: [{ Name: "sub", Value: "self" }], UserMFASettingList: enrolled ? ["SOFTWARE_TOKEN_MFA"] : [], PreferredMfaSetting: enrolled ? "SOFTWARE_TOKEN_MFA" : undefined };
++      case "AssociateSoftwareTokenCommand": return { SecretCode: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" };
++      case "VerifySoftwareTokenCommand": return { Status: command.input.UserCode === "012345" ? "SUCCESS" : "ERROR" };
++      case "SetUserMFAPreferenceCommand": enrolled = true; return {};
++      default: throw Error("Unexpected command");
++    }
++  } });
++  await assert.rejects(provider.begin("token", "other"), /does not match/);
++  assert.deepEqual(await provider.begin("token", "self"), { secret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" });
++  await assert.rejects(provider.complete("token", "self", "123"), /six-digit/);
++  await assert.rejects(provider.complete("token", "self", "123456"), /not accepted/);
++  assert.equal(enrolled, false);
++  let cutoffSaved = false;
++  const state = await provider.complete("token", "self", "012345", async () => { assert.equal(enrolled, false); cutoffSaved = true; });
++  assert.equal(cutoffSaved, true);
++  assert.deepEqual(state, { enrolled: true, preferred: true });
++  assert.deepEqual(calls.find(c => c.constructor.name === "SetUserMFAPreferenceCommand").input.SoftwareTokenMfaSettings, { Enabled: true, PreferredMfa: true });
++  assert.ok(calls.every(c => c.input.AccessToken === "token" && !c.input.Username && !c.input.UserPoolId));
++  const associates = calls.filter(c => c.constructor.name === "AssociateSoftwareTokenCommand").length;
++  await assert.rejects(provider.begin("token", "self"), /already enrolled/);
++  assert.equal(calls.filter(c => c.constructor.name === "AssociateSoftwareTokenCommand").length, associates);
++});
++
++test("MFA provider errors never expose secrets, access tokens or provider messages", async () => {
++  const provider = createSelfMfaProvider({ send: async () => { throw Object.assign(new Error("secret token text"), { name: "NotAuthorizedException" }); } });
++  await assert.rejects(provider.status("token", "sub"), e => e.status === 403 && !e.message.includes("secret token text"));
++  assert.equal(isFreshAuthentication(undefined), false);
++  assert.equal(isFreshAuthentication(Math.floor(Date.now()/1000)-301), false);
++  assert.equal(isFreshAuthentication(Math.floor(Date.now()/1000)), true);
++});
++
++let db, server, base, original;
++const sessions = {
++  dev: { source: "cognito", cognitoSub: "dev-sub", scope: COGNITO_SELF_SCOPE },
++  boss: { source: "cognito", cognitoSub: "boss-sub", scope: COGNITO_SELF_SCOPE },
++  employee: { source: "cognito", cognitoSub: "employee-sub", scope: COGNITO_SELF_SCOPE },
++  stale: { source: "cognito", cognitoSub: "boss-sub", scope: COGNITO_SELF_SCOPE },
++  unscoped: { source: "cognito", cognitoSub: "boss-sub", scope: "openid email" }
++};
++const enrolled = new Set();
++let begins = 0;
++before(async () => {
++  original = {...config};
++  Object.assign(config, { authMode: "cognito", cognitoMfaEnrollmentEnabled: true, cognitoDomain: "https://example.auth.us-east-2.amazoncognito.com", cognitoClientId: "example-client", cognitoRedirectUri: "https://learning.example.invalid/api/auth/cognito/callback" });
++  db = new PGlite();
++  await initializeDatabase(db, { authMode: "cognito" });
++  await db.query("INSERT INTO office_employees (id,employee_id,first_name,last_name,email) VALUES ('boss-person','EMP-BOSS','Demo','Administrator','boss@example.invalid'),('employee-person','EMP-STAFF','Demo','Employee','employee@example.invalid')");
++  await db.query("INSERT INTO users (id,email,role,cognito_sub,staff_access,office_employee_id) VALUES ('dev','dev@example.invalid','admin','dev-sub','developer',NULL),('boss','boss@example.invalid','office_employee','boss-sub','admin','boss-person'),('employee','employee@example.invalid','office_employee','employee-sub','none','employee-person')");
++  const provider = {
++    async status(token, sub) { return { enrolled: enrolled.has(sub), preferred: enrolled.has(sub) }; },
++    async begin(token, sub) { begins++; return { secret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }; },
++    async complete(token, sub, code, beforeEnable) {
++      assert.equal(token, "boss");
++      assert.equal(sub, "boss-sub");
++      assert.equal(code, "012345");
++      await beforeEnable();
++      enrolled.add(sub);
++    }
++  };
++  const now = Math.floor(Date.now()/1000);
++  for (const [key, identity] of Object.entries(sessions)) identity.authTime = key === "stale" ? now - 301 : now;
++  server = createApp({ db, objectStore: null, staticPath: "/nonexistent-static-directory", selfMfaProvider: provider, sessionVerifier: async token => {
++    if (!sessions[token]) throw Error("invalid");
++    return sessions[token];
++  } }).listen(0, "127.0.0.1");
++  await once(server, "listening");
++  base = "http://127.0.0.1:" + server.address().port;
++});
++after(async () => { if (server) await new Promise(resolve => server.close(resolve)); await db?.close(); Object.assign(config, original); });
++
++async function request(path, token, method = "GET", body) {
++  const response = await fetch(base + path, { method, headers: {
++    ...(token ? { cookie: `delgado_session=${token}` } : {}),
++    ...(body ? { "content-type": "application/json" } : {})
++  }, ...(body ? { body: JSON.stringify(body) } : {}) });
++  return { response, body: await response.json() };
++}
++test("login and logout URLs use configured origin; fresh login requests the self-service scope only when enabled", async () => {
++  const response = { setHeader() {} };
++  const login = new URL(await createCognitoLogin(response));
++  assert.equal(login.searchParams.get("prompt"), "login");
++  assert.ok(login.searchParams.get("scope").includes(COGNITO_SELF_SCOPE));
++  config.cognitoMfaEnrollmentEnabled = false;
++  try { assert.equal(new URL(await createCognitoLogin(response)).searchParams.get("scope"), "openid email"); }
++  finally { config.cognitoMfaEnrollmentEnabled = true; }
++  const logout = new URL(cognitoLogoutUrl());
++  assert.equal(logout.pathname, "/logout");
++  assert.equal(logout.searchParams.get("logout_uri"), "https://learning.example.invalid/");
++});
++test("privileged routes fail closed while setup is incomplete; self-service is scoped, recent and requires real verification", async () => {
++  assert.equal((await request("/api/security/mfa", null)).response.status, 401);
++  assert.equal((await request("/api/session", "dev")).body.user.mfaSetupRequired, true);
++  assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 403);
++  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
++  assert.equal((await request("/api/security/mfa/begin", "stale", "POST")).response.status, 403);
++  assert.equal((await request("/api/security/mfa/begin", "unscoped", "POST")).response.status, 403);
++  assert.equal(begins, 0);
++  const setup = await request("/api/security/mfa/begin", "boss", "POST");
++  assert.equal(setup.response.status, 200);
++  assert.equal(setup.response.headers.get("cache-control"), "no-store");
++  assert.ok(setup.body.secret);
++  assert.equal((await request("/api/security/mfa/confirm", "boss", "POST", { code: "12" })).response.status, 400);
++  const confirmation = await request("/api/security/mfa/confirm", "boss", "POST", { code: "012345", userId: "dev" });
++  assert.equal(confirmation.response.status, 200, JSON.stringify(confirmation.body));
++  assert.equal(confirmation.body.enrolled, true);
++  assert.equal(enrolled.has("dev-sub"), false);
++  assert.ok(confirmation.response.headers.getSetCookie().some(v => v.includes("delgado_session=;")));
++  assert.equal((await request("/api/session", "boss")).response.status, 401);
++  sessions.boss.authTime = Math.ceil(Date.now()/1000)+1;
++  const boss = (await request("/api/session", "boss")).body.user;
++  assert.equal(boss.mfaSetupRequired, false);
++  assert.equal(boss.staffAccess, "admin");
++  assert.equal(boss.officeEmployeeId, "boss-person");
++  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 200);
++  assert.equal((await request("/api/admin/accounts", "boss")).response.status, 403);
++  enrolled.add("dev-sub");
++  assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 200);
++  enrolled.delete("dev-sub");
++  assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 403);
++});
++test("ordinary office accounts remain optional, retain training, and cannot access admin tools", async () => {
++  const result = await request("/api/session", "employee");
++  assert.equal(result.response.status, 200);
++  assert.equal(result.body.user.mfaSetupRequired, false);
++  assert.equal(result.body.user.staffAccess, "none");
++  assert.equal((await request("/api/my/courses", "employee")).response.status, 200);
++  assert.equal((await request("/api/admin/dashboard", "employee")).response.status, 403);
++  assert.equal((await request("/api/security/mfa", "employee")).body.enrolled, false);
++});
++test("Cognito logout clears both cookies and returns a browser-navigation URL", async () => {
++  const { response, body } = await request("/api/auth/logout", "boss", "POST", { logoutUrl: "https://malicious.invalid" });
++  assert.equal(response.status, 200);
++  assert.equal(body.logoutUrl, cognitoLogoutUrl());
++  assert.equal(response.headers.getSetCookie().filter(v => /Max-Age=0/.test(v)).length, 2);
++});
