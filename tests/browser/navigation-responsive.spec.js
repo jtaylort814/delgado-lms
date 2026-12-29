@@ -44,9 +44,9 @@ for (const size of compactSizes) {
     expect(await page.locator("#sidebar").evaluate((element) => getComputedStyle(element).display)).toBe("none");
     expect(await page.evaluate(() => document.body.classList.contains("nav-open"))).toBe(false);
 
-    // Role-based items are intact (driver: My training, My tests, My certificates) with their icons.
+    // Role-based items are intact (driver: My training, My tests, My certificates, My achievements) with their icons.
     const items = page.locator("#dropdown-nav .dropdown-menu-item");
-    await expect(items).toHaveText(["📚My training", "📝My tests", "🏆My certificates"]);
+    await expect(items).toHaveText(["📚My training", "📝My tests", "🏆My certificates", "🏅My achievements"]);
     expect(await page.locator("#dropdown-nav").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(255, 255, 255)");
 
     // It overlays the page: the content area did not move or resize and the page did not grow sideways.
@@ -92,7 +92,7 @@ test("phone: a long administrator menu scrolls inside the dropdown while the pag
   await page.locator("#nav-toggle").click();
   const menu = page.locator("#dropdown-nav");
   await expect(menu).toHaveClass(/is-open/);
-  await expect(menu.locator(".dropdown-menu-item")).toHaveCount(14);
+  await expect(menu.locator(".dropdown-menu-item")).toHaveCount(15);
   const metrics = await menu.evaluate((element) => ({ scrollable: element.scrollHeight > element.clientHeight + 1, bottom: Math.round(element.getBoundingClientRect().bottom) }));
   expect(metrics.scrollable).toBe(true);
   expect(metrics.bottom).toBeLessThanOrEqual(560);
@@ -123,7 +123,7 @@ test("desktop: the blue sidebar overlay works as before, the dropdown stays clos
   await expect.poll(async () => (await rect(page.locator("#sidebar"))).width).toBe(340);
   expect(await rect(page.locator("#main"))).toEqual(mainBefore);
   expect(await page.locator("#sidebar").evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(17, 39, 64)");
-  await expect(page.locator("#nav .nav-btn")).toHaveCount(14);
+  await expect(page.locator("#nav .nav-btn")).toHaveCount(15);
   expect(await page.locator("#nav").evaluate((element) => getComputedStyle(element).overflowY)).toBe("auto");
 
   // Clicking a destination closes the overlay; clicking outside closes it too.

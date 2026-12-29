@@ -96,12 +96,25 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 - Responsive course viewer for uploaded PowerPoint presentations, PDFs, images, videos, documents, and lesson text, with a "Course outline · N of M steps complete" header
 - Take the course assessment (generated server-side from the course's own question bank) once required materials are complete
 - **My certificates**: Print Certificate (dedicated `@page` print styles: US Letter, landscape, 0.5in margins, exactly one page per certificate, navigation/buttons/footer hidden) and Download PDF (generated in the browser with pdf-lib on the same 8.5×11in landscape page, with the Delgado logo and certificate data)
-- Navigation: **My training · My tests · My certificates** (identical geometry on the desktop sidebar and the compact dropdown); on phones a fixed **bottom tab bar** with the same three destinations sits within thumb reach (participants only; the administrator workspace keeps the dropdown)
+- **My achievements** (Phase 2 gamification): achievement badges, completion milestones, personal learning goals, and monthly learning / safety challenges — see [Learner achievements](#learner-achievements-drivers-and-office-employees) below
+- Navigation: **My training · My tests · My certificates · My achievements** (identical geometry on the desktop sidebar and the compact dropdown); on phones a fixed **bottom tab bar** with the same four destinations sits within thumb reach (participants only; the administrator workspace keeps the dropdown)
 - **Accessible, colour-blind-safe status**: every status is a text label plus a shape glyph (✓ Completed, ◐ In progress, ○ Not started, ! Overdue, ✕ Failed, ⏱ Expired) on a palette chosen to stay distinct under deuteranopia, protanopia, and tritanopia; rings and progress bars repeat the percentage as text
 
 #### Office Employee Portal
-- Same learner experience as drivers (dashboard, course cards, Resume Course, history, viewer, assessments, certificates)
+- Same learner experience as drivers (dashboard, course cards, Resume Course, history, viewer, assessments, certificates, achievements)
 - Employee ID and department shown from the office employee record
+
+#### Learner achievements (drivers and office employees)
+- **Derived only from verified training records.** Every badge, milestone, goal, and challenge is evaluated by the server from the learner's own `training_assignments` (status `Completed` with a recorded completion date) and graded `test_attempts`. Nothing is awarded for speed: there is no "fastest completion", no time-on-page, and no way to earn anything without passing the course assessment. No sample learners, badges, or records are seeded.
+- **Badge catalogue** (`server/achievements.js`, reviewed in code): completion milestones (1 / 5 / 10 / 25 courses, *Fully Current*), consistency (*On-Time Finisher*, *Deadline Dependable*, courses completed in 3 / 6 different months), assessment quality (*Prepared and Passed* for first-attempt passes, *High Marks* ≥ 90%, *Perfect Score*), safety & compliance (*Safety Focused*; drivers: *Road Safety Champion*; office employees: *Compliance Ready*), and challenge badges. Badges limited to one role are only ever shown to that role.
+- **My achievements page**: earned badges with the date the criteria were met, locked badges with their earning criteria and numeric progress, an "Up next" strip with the closest achievements, the milestone track, this month's challenges, and personal goals. Filter chips (All / Earned / Locked) only show or hide cards.
+- **Dashboard strip**: badge count and progress toward the next available achievement on the learner's training portal, plus a brief celebration card for awards not yet acknowledged ("Got it").
+- **Celebrations** are brief and professional: a card listing what was earned appears with the assessment result and on the portal until acknowledged. No confetti or looping motion; the single fade-in is disabled under `prefers-reduced-motion`.
+- **Personal learning goals**: "Complete N courses" (optionally in one category) or "Complete everything currently assigned to me" (snapshots the open assignments), with an optional target date; up to three active goals. Only completions recorded *after* a goal is set count toward it.
+- **Monthly learning and safety challenges**: administrators and the Developer schedule challenges from **Monthly challenges** (title, learning / safety, audience Drivers / Office Employees / Both, criteria, target, month or date range, description) with role-appropriate presets. Criteria: complete courses, complete courses on or before the due date, pass on the first attempt, complete courses in a category, pass with a minimum score. Completion is evaluated from completions inside the period only; a challenge for another audience is never shown or awarded.
+- **Automatic evaluation** runs when a course assessment is passed (the response includes `achievements`) and as a catch-up on the learner's own visit to the portal, so historical completions earn their badges with the original completion date as `earned_at`. Awards are persisted once per learner (`UNIQUE (user_id, achievement_key)`, `UNIQUE (challenge_id, user_id)`, inserted with `ON CONFLICT DO NOTHING`), so re-evaluation can never duplicate a badge. Awards are audited (`Achievement earned`, `Challenge completed`, `Learning goal created/archived`, `Learning challenge created/updated`).
+- **Accessible and colour-blind safe**: earned / locked / new are text labels with glyphs (✓ / 🔒) and each badge category has its own emblem shape (circle, diamond, rounded square, shield, hexagon); progress bars repeat the numbers as text and carry `role="progressbar"`. Responsive single-column layout on phones.
+- **View as learner** (Developer preview) shows the learner's achievements exactly as they see them, read-only: the preview never evaluates, awards, acknowledges, or changes goals (`/api/my/achievements` returns `readOnly: true`; every write is refused with `403 { previewReadOnly: true }`).
 
 #### Course delivery (drivers and office employees)
 - **Assigned courses only**: the portal lists the training assignments that belong to the signed-in employee; the backend (`/api/my/*`) resolves every request through the employee's own driver / office employee record, so another person's assignments, progress, attempts, or course files cannot be read or changed (unknown or foreign assignment ids return 404, content files for unassigned courses return 403, administrators are not participants).
@@ -317,11 +330,23 @@ AWS_REGION=us-east-1
 - `POST /api/my/courses/:assignmentId/attempts/:attemptId/submit` - Submit answers (`{ "answers": { questionId: optionIndex }, "acknowledged": true }`); returns the graded result and the updated course record
 - `GET /api/courses/:courseId/content/:contentId/file` - Course material file (administrators, or employees assigned to the course)
 
+### Learner achievements (drivers and office employees; scoped to the signed-in employee)
+- `GET /api/my/achievements` - Badges (earned / locked, criteria, dates, progress), milestone track, "up next", monthly challenges, and goals; the learner's own visit first awards anything their record qualifies for. During a Developer preview the previewed learner's view is returned read-only without evaluating or awarding
+- `POST /api/my/achievements/acknowledge` - Mark newly earned badges and challenge completions as seen
+- `POST /api/my/goals` - Create a personal goal (`{ "type": "complete_courses", "target": 3, "category": "Safety", "targetDate": "2026-03-31" }` or `{ "type": "clear_assigned" }`); at most three active goals
+- `DELETE /api/my/goals/:goalId` - Archive one of your goals
+- `POST /api/my/courses/:assignmentId/attempts/:attemptId/submit` - Now also returns `achievements: { earned, challengesCompleted, goalsAchieved }` for a passed attempt
+
+### Monthly challenges (administrators and the Developer)
+- `GET /api/learning-challenges` - All scheduled challenges with completion counts
+- `POST /api/learning-challenges` - Schedule a challenge (`{ "title", "description", "type": "learning|safety", "audience": "Drivers|Office Employees|Both", "rule": "completed_courses|on_time_completions|first_attempt_passes|category_completions|high_scores", "target": 1-50, "config": { "category" | "minScore" }, "month": "YYYY-MM" }` or `periodStart` / `periodEnd`)
+- `PATCH /api/learning-challenges/:challengeId` - Update any field or set `active: false`
+
 ### View as learner (Developer only)
 - `POST /api/developer/learner-preview` - Start a read-only, time-limited preview of a driver or office employee account (`{ "userId": "…" }`); sets the `delgado_preview` cookie, returns `{ preview: { id, expiresAt, learner: {…} } }`. Administrators and learners receive 403 (audited)
 - `POST /api/developer/learner-preview/exit` - End the active preview and clear its cookie
 - `GET /api/session` - Includes `preview` (or `null`) so the banner survives reloads
-- While a preview is active, `GET /api/my/courses`, `GET /api/my/courses/:assignmentId` and `GET /api/driver|office/tests` return the previewed learner's records, and every non-read request is refused with `403 { previewReadOnly: true }`
+- While a preview is active, `GET /api/my/courses`, `GET /api/my/courses/:assignmentId`, `GET /api/my/achievements` and `GET /api/driver|office/tests` return the previewed learner's records, and every non-read request is refused with `403 { previewReadOnly: true }`
 
 ### Audit & Monitoring
 - `GET /api/health` - Health check
@@ -370,6 +395,9 @@ npm run db:up
 ---
 
 ## Database Management
+
+### Schema migrations
+`server/schema.sql` is applied on every backend start (`initializeDatabase`) and is written to be re-runnable (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`), so an existing database is upgraded in place without data loss. The Phase 2 gamification tables (`learner_achievements`, `learning_challenges`, `learner_challenge_completions`, `learner_goals`) are additive: no existing table, column, or record is modified, and existing training records earn their badges on the learner's next visit.
 
 ### Reset Database (Erases All Data)
 ```sh

@@ -96,6 +96,16 @@ import {
   startCourseAssessment,
   submitCourseAssessment
 } from "./learning.js";
+import {
+  acknowledgeAchievements,
+  archiveGoal,
+  createChallenge,
+  createGoal,
+  evaluateAchievements,
+  getAchievementOverview,
+  listChallenges,
+  updateChallenge
+} from "./achievements.js";
 
 import { emailDeliveryConfigured } from "./mailer.js";
 import {
@@ -117,7 +127,7 @@ import { authenticatorQr } from "./mfa-qr.js";
 import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-28.2";
+export const API_VERSION = "2026-12-29.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -1863,14 +1873,23 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     await recordAudit(db, req.user, result.passed ? "Course completed" : "Course assessment attempt failed", assignmentId, null, {
       attemptId, courseId: course.courseId, title: course.title, score: result.score, passed: result.passed, status: course.status
     });
+    let achievements = { earned: [], challengesCompleted: [], goalsAchieved: [] };
     if (result.passed) {
       await queueNotification(db, req.user, { type: "completion", assignmentId });
       await cancelPendingReminders(db, assignmentId);
+      // A verified completion is the qualifying event for achievements. Gamification must never make a
+      // graded, recorded assessment fail: any evaluation error is logged and picked up by the catch-up
+      // evaluation on the learner's next visit.
+      try {
+        achievements = await evaluateAchievements(db, req.user, { trigger: "course_completed", assignmentId });
+      } catch (error) {
+        console.error("Achievement evaluation failed:", error);
+      }
     } else if (course.status === "Failed") {
       await queueNotification(db, req.user, { type: "remedial", assignmentId });
       await cancelPendingReminders(db, assignmentId);
     }
-    return res.json({ result, course });
+    return res.json({ result, course, achievements });
   }
 
   // "My tests": the participant's assigned assessments (same records as /api/my/courses).
@@ -1923,6 +1942,47 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
 
   app.post("/api/my/courses/:assignmentId/attempts/:attemptId/submit", participant, asyncRoute(async (req, res) =>
     submitAssignedAttempt(req, res, req.params.assignmentId, req.params.attemptId)));
+
+  // Learner gamification. Reads are served for the previewed learner during a Developer preview without
+  // evaluating or awarding anything; the learner's own visit first awards what their record qualifies for.
+  app.get("/api/my/achievements", participantOrPreview, asyncRoute(async (req, res) => {
+    const { user, options } = portalReader(req);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ achievements: await getAchievementOverview(db, user, options) });
+  }));
+
+  app.post("/api/my/achievements/acknowledge", participant, asyncRoute(async (req, res) => {
+    res.json({ acknowledged: await acknowledgeAchievements(db, req.user) });
+  }));
+
+  app.post("/api/my/goals", participant, asyncRoute(async (req, res) => {
+    const goal = await createGoal(db, req.user, req.body || {});
+    await recordAudit(db, req.user, "Learning goal created", goal.id, null, { type: goal.type, target: goal.target, category: goal.category, targetDate: goal.targetDate });
+    res.status(201).json({ goal, achievements: await getAchievementOverview(db, req.user) });
+  }));
+
+  app.delete("/api/my/goals/:goalId", participant, asyncRoute(async (req, res) => {
+    await archiveGoal(db, req.user, req.params.goalId);
+    await recordAudit(db, req.user, "Learning goal archived", req.params.goalId);
+    res.status(204).end();
+  }));
+
+  // Monthly learning / safety challenges are configured by staff; learners only ever read their own view.
+  app.get("/api/learning-challenges", requireRole("admin"), asyncRoute(async (req, res) => {
+    res.json({ challenges: await listChallenges(db) });
+  }));
+
+  app.post("/api/learning-challenges", requireRole("admin"), asyncRoute(async (req, res) => {
+    const challenge = await createChallenge(db, req.user, req.body || {});
+    await recordAudit(db, req.user, "Learning challenge created", challenge.id, null, challenge);
+    res.status(201).json({ challenge });
+  }));
+
+  app.patch("/api/learning-challenges/:challengeId", requireRole("admin"), asyncRoute(async (req, res) => {
+    const { previous, challenge } = await updateChallenge(db, req.params.challengeId, req.body || {});
+    await recordAudit(db, req.user, "Learning challenge updated", challenge.id, previous, challenge);
+    res.json({ challenge });
+  }));
 
   app.use("/api", (req, res) => sendError(res, new Error("API route not found."), 404));
   app.use((error, req, res, next) => {

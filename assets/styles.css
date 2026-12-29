@@ -1809,3 +1809,131 @@ dialog::backdrop { background: rgba(17, 39, 64, .58); }
   .mobile-nav, .course-filters, .resume-card-actions, .history-actions { display: none !important; }
   body.has-mobile-nav .body { padding-bottom: 0; }
 }
+
+/* ------------------------------------------------------------------------------------------------
+   Learner gamification: achievements, milestones, goals, challenges, celebrations.
+   Earned / locked and category are always conveyed by text + glyph + shape; colour is reinforcement only,
+   using the same colour-blind-safe status palette as the rest of the learner portal.
+   ------------------------------------------------------------------------------------------------ */
+.achievement-progress { display: grid; gap: .3rem; min-width: 0; }
+.achievement-progress small { color: var(--muted); font-weight: 600; }
+
+/* Dashboard strip */
+.achievement-strip { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 1.25rem 2rem; align-items: center; margin-bottom: 1.5rem; border-left: 6px solid var(--navy); }
+.achievement-strip .eyebrow { display: block; margin-bottom: .2rem; }
+.achievement-strip h2 { margin: 0 0 .3rem; font-size: 1.25rem; }
+.achievement-strip p { margin: 0; }
+.achievement-strip-next { display: grid; gap: .3rem; min-width: 0; }
+.achievement-strip-next strong { overflow-wrap: anywhere; }
+.strip-label { color: var(--muted); font-size: .72rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+.achievement-strip-actions .btn { white-space: nowrap; }
+
+/* Brief celebration: a card that fades in once; no confetti, no looping motion. */
+.celebration { margin-bottom: 1.5rem; border-left: 6px solid var(--gold); background: linear-gradient(135deg, #ffffff 0%, var(--gold-soft) 100%); animation: celebration-enter .45s ease-out both; }
+.celebration-head .eyebrow { display: block; color: var(--amber); }
+.celebration-head h2 { margin: .2rem 0 .75rem; font-size: 1.2rem; }
+.celebration-list { list-style: none; display: grid; gap: .6rem; margin: 0 0 .9rem; padding: 0; }
+.celebration-list li { display: flex; align-items: center; gap: .8rem; }
+.celebration-list li div { display: grid; gap: .1rem; min-width: 0; }
+.celebration-list li span:not(.celebration-glyph) { color: var(--muted); font-size: .88rem; }
+.celebration-glyph { display: inline-grid; flex: 0 0 44px; place-items: center; width: 44px; height: 44px; border: 2px solid var(--navy); border-radius: 50%; background: #fff; color: var(--navy); font-size: 1rem; font-weight: 800; }
+.celebration-actions { margin: 0; }
+@keyframes celebration-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Summary + milestone track */
+.achievement-summary { display: grid; gap: 1.5rem; margin-bottom: 1.5rem; }
+.achievement-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1rem; }
+.summary-item { display: grid; gap: .2rem; padding: .9rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.summary-value { color: var(--navy); font-size: 1.9rem; font-weight: 800; line-height: 1; }
+.summary-of { color: var(--muted); font-size: 1rem; font-weight: 700; }
+.summary-label { color: var(--muted); font-size: .78rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.achievement-milestones h2 { margin: 0 0 .25rem; font-size: 1.1rem; }
+.achievement-milestones p { margin: 0 0 .9rem; }
+.milestone-track { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; margin: 0; padding: 0; position: relative; }
+.milestone-track::before { content: ""; position: absolute; top: 18px; right: 12.5%; left: 12.5%; height: 3px; background: var(--line); }
+.milestone { position: relative; display: grid; justify-items: center; gap: .3rem; text-align: center; }
+.milestone-marker { display: inline-grid; place-items: center; width: 38px; height: 38px; border: 3px solid var(--status-neutral); border-radius: 50%; background: #fff; color: var(--status-neutral); font-size: .9rem; font-weight: 800; }
+.milestone.reached .milestone-marker { border-color: var(--status-completed); background: var(--status-completed); color: #fff; }
+.milestone-label { font-size: .8rem; font-weight: 700; }
+.milestone-date { color: var(--muted); font-size: .72rem; }
+
+/* Badge grid. Each category uses a distinct emblem shape: milestone = circle, quality = diamond,
+   consistency = rounded square, safety = shield, challenge = hexagon. */
+.achievement-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; }
+.achievement-badge { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1rem; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
+.achievement-badge[hidden] { display: none; }
+.achievement-badge.locked { background: #f7f9fb; }
+.achievement-badge.locked .badge-emblem { border-style: dashed; color: var(--status-neutral); background: #fff; }
+.achievement-badge.earned .badge-emblem, .achievement-badge.new .badge-emblem { border-color: var(--status-completed); background: var(--status-completed-soft); color: var(--status-completed); }
+.achievement-badge.new { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold-soft), var(--shadow); }
+.badge-emblem { position: relative; display: grid; flex: 0 0 auto; place-items: center; width: 64px; height: 64px; border: 3px solid var(--status-neutral); border-radius: 50%; background: #fff; }
+.badge-glyph { font-size: 1.25rem; font-weight: 800; line-height: 1; }
+.badge-check, .badge-lock { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid currentColor; font-size: .75rem; font-weight: 900; line-height: 1; }
+.category-quality .badge-emblem { border-radius: 14px; transform: rotate(45deg); }
+.category-quality .badge-emblem > * { transform: rotate(-45deg); }
+.category-consistency .badge-emblem { border-radius: 14px; }
+.category-safety .badge-emblem { border-radius: 50% 50% 50% 50% / 30% 30% 70% 70%; }
+.category-challenge .badge-emblem { border-radius: 24% / 40%; }
+.badge-body { display: grid; gap: .35rem; min-width: 0; }
+.badge-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .3rem .6rem; }
+.badge-state { font-size: .74rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--status-neutral); }
+.achievement-badge.earned .badge-state, .achievement-badge.new .badge-state { color: var(--status-completed); }
+.achievement-badge.new .badge-state { color: var(--amber); }
+.badge-category { color: var(--muted); font-size: .74rem; font-weight: 700; }
+.badge-body h3 { margin: 0; font-size: 1.02rem; overflow-wrap: anywhere; }
+.badge-description, .badge-criteria, .badge-date { margin: 0; font-size: .88rem; line-height: 1.45; }
+.badge-description { color: var(--muted); }
+.badge-date { color: var(--status-completed); font-weight: 700; }
+.next-up .achievement-badge { border-left: 5px solid var(--gold); }
+
+/* Challenges */
+.challenge-list { display: grid; gap: 1rem; }
+.challenge-card { border-left: 5px solid var(--status-neutral); }
+.challenge-card.open { border-left-color: var(--status-progress); }
+.challenge-card.completed { border-left-color: var(--status-completed); }
+.challenge-card.ended { border-left-color: var(--status-expired); }
+.challenge-head .tag { color: var(--blue-dark); font-size: .72rem; font-weight: 780; text-transform: uppercase; letter-spacing: .07em; }
+.challenge-card.safety .tag { color: var(--red); }
+.challenge-table .badge { white-space: nowrap; }
+.challenge-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem .8rem; margin-bottom: .4rem; }
+.challenge-card h3 { margin: 0 0 .3rem; }
+.challenge-card p { margin: 0 0 .5rem; }
+.challenge-card .badge { gap: .32rem; padding: .28rem .6rem; }
+.past-challenges { margin-top: 1rem; }
+.past-challenges summary { cursor: pointer; font-weight: 700; margin-bottom: .75rem; }
+
+/* Goals */
+.goal-list { list-style: none; display: grid; gap: .6rem; margin: 0 0 1rem; padding: 0; }
+.goal-item { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .6rem 1rem; padding: .85rem 1rem; border: 1px solid var(--line); border-left-width: 5px; border-left-color: var(--status-progress); border-radius: 10px; background: #fff; }
+.goal-item.achieved { border-left-color: var(--status-completed); }
+.goal-item.past-due { border-left-color: var(--status-overdue); }
+.goal-main { display: grid; gap: .35rem; flex: 1 1 320px; min-width: 0; }
+.goal-main .badge { justify-self: start; gap: .32rem; padding: .28rem .6rem; }
+.goal-actions { flex: 0 0 auto; }
+.goal-form-card { padding: 1rem 1.1rem; }
+.goal-form .field[hidden] { display: none; }
+.challenge-category-field[hidden], .challenge-score-field[hidden] { display: none; }
+.challenge-table td { vertical-align: top; }
+
+@media (max-width: 1024px) {
+  .achievement-strip { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .achievement-strip-actions { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+  .achievement-strip { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .achievement-strip-actions .btn, .celebration-actions .btn { width: 100%; }
+  .celebration-actions { flex-direction: column; }
+  .achievement-grid { grid-template-columns: minmax(0, 1fr); }
+  .achievement-badge { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+  .milestone-track { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem .5rem; }
+  .milestone-track::before { display: none; }
+  .summary-value { font-size: 1.6rem; }
+  .goal-actions { width: 100%; }
+  .goal-actions .btn { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .celebration { animation: none; }
+}
+@media print {
+  .celebration-actions, .achievement-strip-actions, .goal-form-card, .goal-actions { display: none !important; }
+}

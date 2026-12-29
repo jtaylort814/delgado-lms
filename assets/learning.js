@@ -7,6 +7,7 @@
 // scopes to the signed-in participant's own assignments.
 import * as pdfjs from "./vendor/pdf.mjs";
 import { apiRequest } from "./backend.js?v=20261229";
+import { celebrationMarkup } from "./achievements.js?v=20261229";
 
 const ASSESSMENT_ITEM = "assessment";
 // `readOnly` is supplied by the shell for Developer "View as learner" previews: nothing is saved, no
@@ -787,13 +788,13 @@ async function submitAssessment(form, expired = false) {
   const submit = form.querySelector("[type='submit']");
   if (submit) submit.disabled = true;
   try {
-    const { result, course } = await apiRequest(`/api/my/courses/${encodeURIComponent(active.assignmentId)}/attempts/${encodeURIComponent(attempt.id)}/submit`, {
+    const { result, course, achievements } = await apiRequest(`/api/my/courses/${encodeURIComponent(active.assignmentId)}/attempts/${encodeURIComponent(attempt.id)}/submit`, {
       method: "POST", body: { answers, acknowledged }
     });
     attempt = null;
     active = course;
     refreshChrome();
-    renderResult(result);
+    renderResult(result, achievements);
   } catch (error) {
     if (expired || /time limit has expired/i.test(error.message)) {
       attempt = null;
@@ -810,10 +811,13 @@ async function submitAssessment(form, expired = false) {
   }
 }
 
-function renderResult(result) {
+// `achievements` is the server's list of awards this completion earned (badges, challenges, goals); the
+// brief celebration is shown only when the record actually changed, never for a failed attempt.
+function renderResult(result, achievements = null) {
   const target = document.querySelector("#training-content");
   if (!target) return;
   const course = active;
+  const celebration = result.passed ? celebrationMarkup(achievements) : "";
   target.innerHTML = `<div class="viewer-title"><div><span class="tag">Assessment result</span><h2>${escapeHtml(course.title)}</h2></div></div>
     <div class="card result-card ${result.passed ? "result-passed" : "result-failed"}">
       <strong class="metric-value">${result.score}%</strong>
@@ -821,12 +825,14 @@ function renderResult(result) {
       <p>${result.correctCount} of ${result.questionCount} correct · Passing score ${result.passingScore}%</p>
       <p class="muted">${result.passed ? `Course completed ${formatDateTime(course.completedAt)}. Your training record has been updated.` : course.status === "Failed" ? "All allowed attempts have been used. Your administrator has been notified." : `${course.attemptsRemaining} attempt${course.attemptsRemaining === 1 ? "" : "s"} remaining. Review the training content and try again.`}</p>
     </div>
+    ${celebration}
     <div class="actions">
       ${!result.passed && course.canStartAssessment ? '<button class="btn" type="button" data-learning-action="start-assessment">Retake assessment</button>' : ""}
       <button class="btn secondary" type="button" data-learning-action="item" data-item-id="${ASSESSMENT_ITEM}">View attempt history</button>
       <button class="btn secondary" type="button" data-learning-action="back">Back to my training</button>
     </div>`;
-  announce(result.passed ? `Passed with ${result.score}%.` : `Score ${result.score}%.`);
+  const earnedCount = result.passed ? (achievements?.earned?.length || 0) + (achievements?.challengesCompleted?.length || 0) : 0;
+  announce(result.passed ? `Passed with ${result.score}%.${earnedCount ? ` ${earnedCount} achievement${earnedCount === 1 ? "" : "s"} earned.` : ""}` : `Score ${result.score}%.`);
 }
 
 // ---------------------------------------------------------------------------------------------

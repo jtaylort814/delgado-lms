@@ -70,7 +70,7 @@ for (const scenario of scenarios) {
     expect(metrics.overflowX).toBe("hidden");
     expect(metrics.overflowY).toBe("auto");
     expect(metrics.overscroll).toBe("contain");
-    expect(await page.locator(items).count()).toBe(14);
+    expect(await page.locator(items).count()).toBe(15);
 
     const lastItem = page.locator(items).last();
     await expect(lastItem).toHaveText(/System settings/);
@@ -138,12 +138,13 @@ test("desktop sidebar keeps the brand header and footer fixed while only the lis
   expect(await rect(page.locator(".sidefoot"))).toEqual(footBefore);
   await expect(page.locator("#nav .nav-btn").last()).toBeInViewport();
 
-  // Growing the window hands the extra height to the list; shrinking it brings scrolling back.
-  await page.setViewportSize({ width: 1280, height: 1000 });
+  // Growing the window hands the extra height to the list (15 Developer destinations fit at 1100px);
+  // shrinking it brings scrolling back.
+  await page.setViewportSize({ width: 1280, height: 1100 });
   await page.locator("#sidebar-brand-toggle").hover();
   await settled(page.locator("#nav"));
   expect(await page.locator("#nav").evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(false);
-  expect(await page.locator("#sidebar").evaluate((element) => Math.round(element.getBoundingClientRect().height))).toBe(1000);
+  expect(await page.locator("#sidebar").evaluate((element) => Math.round(element.getBoundingClientRect().height))).toBe(1100);
   await page.setViewportSize({ width: 1280, height: 480 });
   await page.locator("#sidebar-brand-toggle").hover();
   await settled(page.locator("#nav"));
