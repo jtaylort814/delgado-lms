@@ -636,7 +636,7 @@ function renderAdminDashboardUI(stats = calculateAdminDashboardStats(), activity
   setupDashboardHandlers({
     onAdminUsers: () => setView(backendMode && isDeveloperWorkspace() ? "accounts" : "drivers"),
     onAdminReports: () => setView("reports"),
-    onCreateCourse: () => (backendMode ? backendCourseForm() : courseForm()),
+    onCreateCourse: () => (backendMode ? startBackendCourseBuilder() : courseForm()),
     onAssignTraining: () => setView("assignments"),
     onViewReports: () => setView("reports"),
     onManageUsers: () => setView(backendMode && isDeveloperWorkspace() ? "accounts" : "drivers"),
@@ -782,6 +782,41 @@ let backendCourses = [];
 let visualInteractiveDraft = null;
 let visualInteractiveDirty = false;
 let visualInteractiveSnapshot = "";
+let initializingCourseBuilder = false;
+const backendCourseFields = ["title", "category", "audience", "description", "lesson", "durationMinutes", "expirationDays", "acknowledgmentRequired", "requireUploads", "questionCount", "passingScore", "maxAttempts", "timeLimitMinutes", "randomSelection", "randomizeQuestions", "randomizeAnswers"];
+
+function backendCourseValues(form) {
+  return backendCourseFields.map((name) => {
+    const field = form.elements.namedItem(name);
+    return [name, field.type === "checkbox" ? field.checked : field.value];
+  });
+}
+
+function confirmLeavingCourseBuilder() {
+  const form = dialog.open && dialog.querySelector("#backend-course-form");
+  if (visualInteractiveDirty && visualInteractiveDraft && !window.confirm("Discard unsaved component changes?")) return false;
+  if (form && JSON.stringify(backendCourseValues(form)) !== form.dataset.savedValues &&
+      !window.confirm("Discard unsaved course information and assessment settings? Saved components and files remain in the draft.")) return false;
+  return true;
+}
+
+async function startBackendCourseBuilder() {
+  if (initializingCourseBuilder) return;
+  initializingCourseBuilder = true;
+  openDialog("Create course", '<div id="course-builder-loading" class="notice">Preparing your course builder…</div>', true);
+  const loading = dialog.querySelector("#course-builder-loading");
+  try {
+    const { course } = await apiRequest("/api/courses/drafts", { method: "POST" });
+    backendCourses = [...backendCourses, course];
+    if (dialog.open && loading.isConnected) backendCourseForm(course);
+    if (view === "courses") await loadBackendCourses();
+  } catch (error) {
+    if (dialog.open && loading.isConnected) loading.textContent = `Unable to prepare the course builder: ${error.message}`;
+    else notify(error.message);
+  } finally {
+    initializingCourseBuilder = false;
+  }
+}
 
 function assessmentSummary(course) {
   const settings = course.assessment;
@@ -912,25 +947,24 @@ async function loadBackendCourses() {
           ? `<button class="btn small" data-course-action="restore" data-course-id="${escapeHtml(course.id)}">Restore</button>`
           : course.published
             ? `<button class="btn secondary small" data-course-action="unpublish" data-course-id="${escapeHtml(course.id)}">Unpublish</button><button class="btn danger small" data-course-action="archive" data-course-id="${escapeHtml(course.id)}">Archive</button>`
-            : `<button class="btn small" data-course-action="publish" data-course-id="${escapeHtml(course.id)}" ${course.readyToPublish ? "" : `disabled title="Add at least ${course.assessment.questionCount} active questions first"`}>Publish</button><button class="btn danger small" data-course-action="archive" data-course-id="${escapeHtml(course.id)}">Archive</button>`}
+            : `<button class="btn small" data-course-action="publish" data-course-id="${escapeHtml(course.id)}" ${course.readyToPublish ? "" : `disabled title="${course.source === "builder-draft" ? "Save course information first" : `Add at least ${course.assessment.questionCount} active questions first`}"`}>Publish</button><button class="btn danger small" data-course-action="archive" data-course-id="${escapeHtml(course.id)}">Archive</button>`}
       </div>
     </article>`).join("") : '<div class="card empty">No courses yet. Create a course to provision its question bank and assessment.</div>';
 }
 
 function backendCourseForm(course = null, { preserveChanges = false } = {}) {
   const previousForm = dialog.querySelector("#backend-course-form");
-  const fields = ["title", "category", "audience", "description", "lesson", "durationMinutes", "expirationDays", "acknowledgmentRequired", "requireUploads", "questionCount", "passingScore", "maxAttempts", "timeLimitMinutes", "randomSelection", "randomizeQuestions", "randomizeAnswers"];
+  if (preserveChanges && (!dialog.open || previousForm?.dataset.courseId !== course?.id)) return;
+  const savedValues = previousForm?.dataset.savedValues;
   const values = preserveChanges && previousForm?.dataset.courseId === course?.id
-    ? fields.map((name) => {
-      const field = previousForm.elements.namedItem(name);
-      return [name, field.type === "checkbox" ? field.checked : field.value];
-    })
+    ? backendCourseValues(previousForm)
     : [];
   const scrollTop = values.length ? dialog.scrollTop : 0;
   const settings = course?.assessment || { questionCount: 10, passingScore: 80, randomSelection: true, randomizeQuestions: true, randomizeAnswers: true, maxAttempts: 3, timeLimitMinutes: null };
-  openDialog(course ? "Edit course" : "Create course", `
+  openDialog(course?.source === "builder-draft" ? "Create course" : "Edit course", `
     <form id="backend-course-form" class="form-grid" data-course-id="${escapeHtml(course?.id || "")}">
-      <div class="field full"><label for="course-title">Course title</label><input id="course-title" name="title" value="${escapeHtml(course?.title || "")}" required></div>
+      ${course?.source === "builder-draft" ? '<div class="field full notice">This unpublished draft is saved in the course library. Components and files save as you add them; course information and assessment settings require Save course. Cancel or closing keeps the draft, which can be archived from the library.</div>' : ""}
+      <div class="field full"><label for="course-title">Course title</label><input id="course-title" name="title" value="${escapeHtml(course?.source === "builder-draft" ? "" : course?.title || "")}" required></div>
       <div class="field"><label for="course-category">Category</label><input id="course-category" name="category" value="${escapeHtml(course?.category || "General")}"></div>
       <div class="field"><label for="course-audience">Training audience</label><select id="course-audience" name="audience"><option value="Drivers" ${course?.audience === "Drivers" ? "selected" : ""}>Drivers</option><option value="Office Employees" ${course?.audience === "Office Employees" ? "selected" : ""}>Office Employees</option><option value="Both" ${(course?.audience || "Both") === "Both" ? "selected" : ""}>Both</option></select></div>
       <div class="field full"><label for="course-description">Description</label><textarea id="course-description" name="description">${escapeHtml(course?.description || "")}</textarea></div>
@@ -980,6 +1014,7 @@ function backendCourseForm(course = null, { preserveChanges = false } = {}) {
     if (field.type === "checkbox") field.checked = value;
     else field.value = value;
   }
+  form.dataset.savedValues = values.length ? savedValues : JSON.stringify(backendCourseValues(form));
   if (values.length) dialog.scrollTop = scrollTop;
 }
 
@@ -1147,6 +1182,7 @@ function refreshVisualHotspotCanvas() {
 }
 
 async function submitBackendCourseForm(form) {
+  if (visualInteractiveDirty && visualInteractiveDraft && !window.confirm("Discard unsaved component changes and save course settings?")) return;
   const data = new FormData(form);
   const body = {
     title: data.get("title"),
@@ -1171,11 +1207,9 @@ async function submitBackendCourseForm(form) {
   submitButton.disabled = true;
   try {
     const result = await apiRequest(courseId ? `/api/courses/${encodeURIComponent(courseId)}` : "/api/courses", { method: courseId ? "PATCH" : "POST", body });
-    if (!courseId) backendCourses = [...backendCourses, result.course];
-    notify(result.warning ? result.warning : courseId ? "Course saved." : `Course created with its own question bank. Add at least ${result.course.assessment.questionCount} questions, then publish.`);
+    notify(result.warning || "Course saved.");
     if (view === "courses") await loadBackendCourses();
-    if (courseId) dialog.close();
-    else backendCourseForm(result.course);
+    dialog.close();
   } catch (error) {
     notify(error.message);
   } finally {
@@ -1452,6 +1486,7 @@ async function handleCourseAction(target) {
       backendCourseForm(fresh);
     }
     if (action === "manage-bank") {
+      if (!confirmLeavingCourseBuilder()) return;
       const { course: fresh } = course ? { course } : await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
       if (dialog.open) dialog.close();
       focusQuestionBank(fresh.questionBankId);
@@ -2821,7 +2856,25 @@ async function initializeBackendMode() {
 
 // One-time credentials must not linger in the DOM once their dialog is dismissed.
 dialog.addEventListener("close", () => {
+  visualInteractiveDirty = false;
+  visualInteractiveDraft = null;
   if (dialog.querySelector(".temporary-password")) dialog.innerHTML = "";
+});
+
+dialog.addEventListener("cancel", (event) => {
+  if (!confirmLeavingCourseBuilder()) event.preventDefault();
+  else {
+    visualInteractiveDirty = false;
+    visualInteractiveDraft = null;
+  }
+});
+
+window.addEventListener("beforeunload", (event) => {
+  const form = dialog.open && dialog.querySelector("#backend-course-form");
+  if ((form && JSON.stringify(backendCourseValues(form)) !== form.dataset.savedValues) || (visualInteractiveDirty && visualInteractiveDraft)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
 });
 
 function openDialog(title, body, wide = false, dialogClass = "") {
@@ -3490,7 +3543,7 @@ document.addEventListener("click", (event) => {
     void signOut(false);
   }
   if (target?.hasAttribute("data-open")) {
-    if (target.dataset.open === "course-form") (backendMode ? backendCourseForm() : courseForm());
+    if (target.dataset.open === "course-form") (backendMode ? startBackendCourseBuilder() : courseForm());
     if (target.dataset.open === "driver-form") driverForm();
     if (target.dataset.open === "office-employee-form") officeEmployeeForm();
     if (target.dataset.open === "assignment-form") (backendMode ? backendAssignmentForm() : assignmentForm());
@@ -3688,7 +3741,7 @@ document.addEventListener("click", (event) => {
   }
   if (target?.hasAttribute("data-assignment-due") && backendMode) changeBackendAssignmentDueDate(target.dataset.assignmentDue);
   if (target?.hasAttribute("data-close-dialog")) {
-    if (visualInteractiveDirty && visualInteractiveDraft && !window.confirm("Discard unsaved component changes?")) return;
+    if (!confirmLeavingCourseBuilder()) return;
     visualInteractiveDirty = false;
     visualInteractiveDraft = null;
     dialog.close();

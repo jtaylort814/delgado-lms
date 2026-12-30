@@ -9,15 +9,17 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await clickNavigation(page, "Course library");
     await page.getByRole("button", { name: "Create course" }).click();
     const form = page.locator("#backend-course-form");
+    await expect(page.locator("#visual-interactive-builder")).toBeVisible();
+    await expect(page.locator("#backend-course-files")).toBeAttached();
+    await expect(form.getByRole("button", { name: "Preview course" })).toBeVisible();
+    await expect(form.getByLabel("Number of questions to include")).toBeVisible();
+    await expect(form.getByRole("button", { name: "Create course", exact: true })).toHaveCount(0);
     const title = `New builder ${viewport.width} ${Date.now()}`;
     await form.getByLabel("Course title").fill(title);
     await form.getByLabel("Training audience").selectOption("Drivers");
     await form.getByLabel("Number of questions to include").fill("3");
     await form.getByLabel("Minimum passing percentage").fill("75");
     await form.getByLabel("Require acknowledgment").check();
-    await form.getByRole("button", { name: "Create course", exact: true }).click();
-
-    await expect(page.locator("#visual-interactive-builder")).toBeVisible();
     await expect(form.getByLabel("Training audience")).toHaveValue("Drivers");
     await expect(form.getByLabel("Require acknowledgment")).toBeChecked();
     await expect(form.getByLabel(/Require all uploaded/)).toBeChecked();
@@ -61,6 +63,63 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
   });
 }
 
+test("dashboard opens the builder and an abandoned draft can be resumed and archived", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+  await page.locator("#admin-action-create-course").click();
+  await expect(page.locator("#visual-interactive-builder")).toBeVisible();
+  const draftId = await page.locator("#backend-course-form").getAttribute("data-course-id");
+  await page.reload();
+  await expect(page.locator("#nav").getByRole("button", { name: "Course library", includeHidden: true })).toHaveCount(1);
+  await clickNavigation(page, "Course library");
+  const draft = page.locator(`[data-course-card="${draftId}"]`);
+  await expect(draft).toContainText("Untitled course draft");
+  await expect(draft.getByRole("button", { name: "Publish" })).toBeDisabled();
+  await draft.getByRole("button", { name: "Edit course" }).click();
+  await expect(page.locator("#visual-interactive-builder")).toBeVisible();
+  await page.getByLabel("Course title").fill("Unsaved course information");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator("#backend-course-form")).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(draft).toContainText("Untitled course draft");
+  page.once("dialog", (dialog) => dialog.accept());
+  await draft.getByRole("button", { name: "Archive" }).click();
+  await expect(draft).toHaveCount(0);
+});
+
+test("finishing an upload after cancel does not reopen the builder", async ({ page }) => {
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+  await clickNavigation(page, "Course library");
+  await page.getByRole("button", { name: "Create course" }).click();
+  const form = page.locator("#backend-course-form");
+  const draftId = await form.getAttribute("data-course-id");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let received;
+  const started = new Promise((resolve) => { received = resolve; });
+  await page.route(`**/api/courses/${draftId}/content`, async (route) => {
+    const response = await route.fetch();
+    received();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.locator("#backend-course-files").setInputFiles({ name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("Draft content") });
+  await started;
+  await form.getByRole("button", { name: "Cancel" }).click();
+  const uploadFinished = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().includes(`/api/courses/${draftId}/content/`));
+  release();
+  expect((await uploadFinished).ok()).toBeTruthy();
+  await expect(page.locator("#toast")).toContainText("1 file uploaded.");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.locator(`[data-course-card="${draftId}"]`).getByRole("button", { name: "Edit course" }).click();
+  await expect(page.locator("#backend-course-content")).toContainText("draft.txt");
+  await page.getByRole("button", { name: "Cancel" }).click();
+});
+
 test("developer can add, preview, reorder, and remove interactive lesson components", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -68,13 +127,13 @@ test("developer can add, preview, reorder, and remove interactive lesson compone
   await clickNavigation(page, "Course library");
 
   await page.getByRole("button", { name: "Create course" }).click();
+  const draftId = await page.locator("#backend-course-form").getAttribute("data-course-id");
   const stamp = Date.now();
   const title = `Interactive Browser ${stamp}`;
   await page.getByLabel("Course title").fill(title);
   await page.getByLabel("Category").fill("Safety");
   await page.getByLabel("Description").fill("A professional interactive learning exercise.");
   await page.getByLabel("Optional introductory text").fill("Review the instructions before continuing.");
-  await page.locator("#backend-course-form").getByRole("button", { name: "Create course", exact: true }).click();
   await expect(page.locator("#visual-interactive-builder")).toBeVisible();
   const components = page.locator("#backend-interactive-list");
   await expect(components.getByText("No interactive components yet.")).toBeVisible();
@@ -106,6 +165,13 @@ test("developer can add, preview, reorder, and remove interactive lesson compone
   await components.locator(".visual-component-card").filter({ hasText: "Securement knowledge check (Copy)" }).getByRole("button", { name: "Remove" }).click();
   await expect(components.locator(".visual-component-name strong")).toHaveText(["Securement knowledge check"]);
 
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Cancel" }).click();
+  const draft = page.locator(`[data-course-card="${draftId}"]`);
+  await expect(draft).toContainText("Draft");
+  await draft.getByRole("button", { name: "Edit course" }).click();
+  await expect(page.locator("#backend-interactive-list")).toContainText("Securement knowledge check");
+  await expect(page.getByLabel("Course title")).toHaveValue("");
   await page.getByRole("button", { name: "Cancel" }).click();
 });
 
@@ -127,7 +193,6 @@ test("developer previews all ten component types and the complete course without
   await page.getByLabel("Course title").fill(title);
   await page.getByLabel("Category").fill("Safety");
   await page.getByLabel("Description").fill("No-assignment visual preview verification.");
-  await page.locator("#backend-course-form").getByRole("button", { name: "Create course", exact: true }).click();
   await expect(page.locator("#visual-interactive-builder")).toBeVisible();
 
   for (const [label, type] of [["Text lesson", "text"], ["Image lesson", "image"], ["Video lesson", "video"], ["Multiple choice", "multiple-choice"], ["True / false", "true-false"], ["Multiple selection", "multiple-selection"], ["Sorting activity", "sorting"], ["Image hotspot", "hotspot"], ["Decision scenario", "scenario"], ["Matching activity", "matching"]]) {

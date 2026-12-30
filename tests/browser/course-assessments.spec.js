@@ -108,8 +108,8 @@ test.describe.serial("course-specific question banks and assessments", () => {
     await form.getByLabel("Minimum passing percentage").fill("67");
     await form.getByLabel("Maximum allowed attempts").fill("2");
     await expect(form.getByLabel(/Randomly select questions/)).toBeChecked();
-    await form.getByRole("button", { name: "Create course" }).click();
-    await expect(page.locator("#toast")).toContainText("Course created with its own question bank");
+    await form.getByRole("button", { name: "Save course" }).click();
+    await expect(page.locator("#toast")).toContainText("Course saved");
 
     const card = page.locator(".course-card").filter({ hasText: courseTitle });
     await expect(card).toContainText("Draft");
@@ -117,7 +117,7 @@ test.describe.serial("course-specific question banks and assessments", () => {
     await expect(card).toContainText("3 questions per assessment · 67% to pass · 2 attempts · random selection");
     await expect(card.getByRole("button", { name: "Publish" })).toBeDisabled();
 
-    // The full course editor opens immediately after creating the draft.
+    await card.getByRole("button", { name: "Edit course" }).click();
     await expect(page.locator("#backend-course-form").getByLabel("Number of questions to include")).toHaveValue("3");
     await page.locator("#backend-course-form").getByRole("button", { name: "Manage question bank" }).click();
     await expect(page.getByRole("heading", { name: "Question bank" })).toBeVisible();

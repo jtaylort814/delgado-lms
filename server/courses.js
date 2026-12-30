@@ -110,7 +110,7 @@ export function mapCourse(row) {
     },
     activeQuestionCount: active,
     totalQuestionCount: Number(row.total_question_count || 0),
-    readyToPublish: active >= Number(row.question_count || 0),
+    readyToPublish: row.source !== "builder-draft" && active >= Number(row.question_count || 0),
     assignmentCount: Number(row.assignment_count || 0),
     completedAssignmentCount: Number(row.completed_assignment_count || 0),
     attemptCount: Number(row.attempt_count || 0),
@@ -201,17 +201,26 @@ async function insertCourseRow(db, id, course, userId, source) {
 
 export async function updateCourse(db, courseId, input, userId) {
   const current = await getCourse(db, courseId);
+  if (current.source === "builder-draft" && input.title !== undefined && !text(input.title)) {
+    throw new ClientError("Course title is required.");
+  }
   const course = normalizeCourse(input, { ...current, ...current.assessment });
+  const source = current.source === "builder-draft" && input.title !== undefined ? "server" : current.source;
   await db.query(
     `UPDATE courses SET title=$2, category=$3, description=$4, lesson=$5, audience=$6, question_count=$7, passing_score=$8,
        random_selection=$9, randomize_questions=$10, randomize_answers=$11, max_attempts=$12, time_limit_minutes=$13,
-       duration_minutes=$14, expiration_days=$15, acknowledgment_required=$16, require_uploads=$17, resource_url=$18, updated_at=now()
+       duration_minutes=$14, expiration_days=$15, acknowledgment_required=$16, require_uploads=$17, resource_url=$18, source=$19, updated_at=now()
      WHERE id=$1`,
     [courseId, course.title, course.category, course.description, course.lesson, course.audience, course.questionCount,
       course.passingScore, course.randomSelection, course.randomizeQuestions, course.randomizeAnswers, course.maxAttempts,
       course.timeLimitMinutes, course.durationMinutes, course.expirationDays, course.acknowledgmentRequired, course.requireUploads,
-      course.resourceUrl]
+      course.resourceUrl, source]
   );
+  if (current.source === "builder-draft" && source === "server") {
+    await db.query("UPDATE question_banks SET name=$2 WHERE course_id=$1 AND name=$3", [
+      courseId, `${course.title} question bank`, "Untitled course draft question bank"
+    ]);
+  }
   const bankId = await ensureCourseBank(db, { id: courseId, ...course }, userId);
   const { warning } = await syncCourseAssessment(db, { id: courseId, ...course }, bankId, userId);
   return { course: await getCourse(db, courseId), warning };

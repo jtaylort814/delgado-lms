@@ -74,6 +74,33 @@ after(async () => {
   await db?.close();
 });
 
+test("builder drafts are recoverable and cannot be published before valid course information is saved", async () => {
+  const unauthorized = await request("/api/courses/drafts", { cookie: driverCookie, method: "POST" });
+  assert.equal(unauthorized.response.status, 403);
+  const created = await request("/api/courses/drafts", { method: "POST" });
+  assert.equal(created.response.status, 201);
+  const course = created.body.course;
+  assert.equal(course.source, "builder-draft");
+  assert.equal(course.published, false);
+  for (let index = 0; index < 10; index += 1) await addQuestion(course.questionBankId, `Draft question ${index}`);
+  const fetched = await request(`/api/courses/${course.id}`);
+  assert.equal(fetched.body.course.readyToPublish, false);
+  for (const path of [`/api/courses/${course.id}/publish`, `/api/tests/${course.testId}/publish`]) {
+    const blocked = await request(path, { method: "POST" });
+    assert.equal(blocked.response.status, 409);
+    assert.match(blocked.body.error, /Save the course information/);
+  }
+  const invalid = await request(`/api/courses/${course.id}`, { method: "PATCH", body: JSON.stringify({ title: null }) });
+  assert.equal(invalid.response.status, 400);
+  const partial = await request(`/api/courses/${course.id}`, { method: "PATCH", body: JSON.stringify({ description: "In progress" }) });
+  assert.equal(partial.body.course.source, "builder-draft");
+  const saved = await request(`/api/courses/${course.id}`, { method: "PATCH", body: JSON.stringify({ title: "Finished draft" }) });
+  assert.equal(saved.body.course.readyToPublish, true);
+  assert.equal(saved.body.course.source, "server");
+  assert.equal(saved.body.course.questionBankName, "Finished draft question bank");
+  assert.equal((await request(`/api/courses/${course.id}/publish`, { method: "POST" })).response.status, 200);
+});
+
 test("creating a course provisions its dedicated question bank and assessment draft; publishing requires enough questions", async () => {
   const course = await createCourse({ title: "Hours of Service", category: "Compliance", description: "HOS rules", questionCount: 3, passingScore: 70, maxAttempts: 2 });
   assert.ok(course.questionBankId, "bank created automatically");

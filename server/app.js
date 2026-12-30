@@ -1739,6 +1739,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     res.json({ course });
   }));
 
+  app.post("/api/courses/drafts", requireRole("developer"), asyncRoute(async (req, res) => {
+    const result = await createCourse(db, { title: "Untitled course draft", source: "builder-draft" }, req.user.id);
+    await recordAudit(db, req.user, "Course draft created", result.course.id, null, { title: result.course.title });
+    res.status(201).json(result);
+  }));
+
   app.post("/api/courses", requireRole("developer"), asyncRoute(async (req, res) => {
     const result = await createCourse(db, req.body || {}, req.user.id);
     await recordAudit(db, req.user, "Course created", result.course.id, null, { title: result.course.title, questionBankId: result.course.questionBankId, assessment: result.course.assessment });

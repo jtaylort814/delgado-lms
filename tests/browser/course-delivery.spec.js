@@ -57,9 +57,6 @@ test.describe.serial("course delivery for drivers and office employees", () => {
     await form.getByLabel("Number of questions to include").fill("3");
     await form.getByLabel("Minimum passing percentage").fill("67");
     await form.getByLabel("Maximum allowed attempts").fill("2");
-    await form.getByRole("button", { name: "Create course" }).click();
-    await expect(page.locator("#toast")).toContainText("Course created");
-
     // Upload the training materials from the course editor.
     await page.locator("#backend-course-files").setInputFiles([
       { name: "dock-guide.pdf", mimeType: "application/pdf", buffer: samplePdf() },
@@ -73,7 +70,9 @@ test.describe.serial("course delivery for drivers and office employees", () => {
     await expect(contentList).toContainText("Image");
     await expect(contentList).toContainText("PowerPoint presentation");
 
-    await page.locator("#backend-course-form").getByRole("button", { name: "Manage question bank" }).click();
+    await form.getByRole("button", { name: "Save course" }).click();
+    await expect(page.locator("#toast")).toContainText("Course saved");
+    await page.locator(".course-card").filter({ hasText: courseTitle }).getByRole("button", { name: "Manage question bank" }).click();
     await expect(page.locator("#question-bank-context")).toContainText(`Managing the question bank for “${courseTitle}”`);
     for (const question of questions) await addQuestion(page, question);
     await page.locator("#question-bank-context").getByRole("button", { name: "Back to course library" }).click();
