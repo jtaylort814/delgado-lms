@@ -378,12 +378,82 @@ function normalizeInteractiveComponent(input, current = null) {
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new ClientError("Component configuration must be an object.");
   const serialized = JSON.stringify(config);
   if (serialized.length > 50000) throw new ClientError("Component configuration is too large.");
+
+  const requireArray = (value, label, min = 1) => {
+    if (!Array.isArray(value) || value.length < min) throw new ClientError(`${label} must contain at least ${min} item${min === 1 ? "" : "s"}.`);
+  };
+  if (componentType === "multiple-choice") {
+    requireArray(config.options, "Answer choices", 2);
+    if (!Number.isInteger(config.correctAnswer) || config.correctAnswer < 0 || config.correctAnswer >= config.options.length) throw new ClientError("Select one valid correct answer.");
+  }
+  if (componentType === "true-false") {
+    if (!String(config.statement || "").trim()) throw new ClientError("Enter a true/false statement.");
+    if (typeof config.correctAnswer !== "boolean") throw new ClientError("Select the correct true or false response.");
+  }
+  if (componentType === "multiple-selection") {
+    requireArray(config.options, "Choices", 2);
+    if (!Array.isArray(config.correctAnswers) || !config.correctAnswers.length) throw new ClientError("Select at least one correct choice.");
+    if (config.correctAnswers.some((index) => !Number.isInteger(index) || index < 0 || index >= config.options.length)) throw new ClientError("Multiple-selection answers contain an invalid choice.");
+  }
+  if (componentType === "sorting") {
+    requireArray(config.items, "Sortable items", 2);
+    if (!Array.isArray(config.correctOrder) || config.correctOrder.length !== config.items.length) throw new ClientError("Define a complete correct sort order.");
+    const ids = config.items.map((item) => String(item.id));
+    if (new Set(config.correctOrder.map(String)).size !== ids.length || config.correctOrder.some((id) => !ids.includes(String(id)))) throw new ClientError("The sort order must reference every sortable item exactly once.");
+  }
+  if (componentType === "hotspot") {
+    requireArray(config.hotspots, "Hotspots", 1);
+    if (!Array.isArray(config.correctHotspots) || !config.correctHotspots.length) throw new ClientError("Identify at least one correct hotspot.");
+    for (const spot of config.hotspots) {
+      for (const key of ["x", "y", "width", "height"]) {
+        if (spot[key] === undefined) continue;
+        const number = Number(spot[key]);
+        if (!Number.isFinite(number) || number < 0 || number > 1) throw new ClientError("Hotspot coordinates must be normalized between 0 and 1.");
+      }
+    }
+  }
+  if (componentType === "matching") {
+    requireArray(config.pairs, "Matching pairs", 1);
+    if (!config.correctPairs || typeof config.correctPairs !== "object" || Array.isArray(config.correctPairs)) throw new ClientError("Define matching pair answers visually.");
+  }
+  if (componentType === "scenario" && Array.isArray(config.steps)) {
+    requireArray(config.steps, "Scenario steps", 1);
+    const ids = new Set(config.steps.map((step) => String(step.id)));
+    if (!config.startStepId || !ids.has(String(config.startStepId))) throw new ClientError("Choose a valid starting scenario step.");
+    const adjacency = new Map();
+    for (const step of config.steps) {
+      if (!String(step.id || "").trim() || !String(step.title || "").trim() || !String(step.body || "").trim()) throw new ClientError("Every scenario step needs an identifier, title, and instruction.");
+      adjacency.set(String(step.id), []);
+      for (const choice of step.choices || []) {
+        if (choice.nextStepId) {
+          if (!ids.has(String(choice.nextStepId))) throw new ClientError("A scenario choice references a missing step.");
+          adjacency.get(String(step.id)).push(String(choice.nextStepId));
+        }
+      }
+    }
+    const visited = new Set();
+    const stack = new Set();
+    function visit(id) {
+      if (stack.has(id)) throw new ClientError("Scenario choices must not create an infinite loop.");
+      if (visited.has(id)) return;
+      visited.add(id);
+      stack.add(id);
+      for (const next of adjacency.get(id) || []) visit(next);
+      stack.delete(id);
+    }
+    visit(String(config.startStepId));
+    for (const step of config.steps) if (!visited.has(String(step.id))) throw new ClientError("Every scenario step must be reachable from the starting step.");
+  }
   return {
     title,
     componentType,
     config,
     required: input.required === true || input.required === "true" || input.required === 1 || input.required === "1"
   };
+}
+
+function draftTypeNeedsMedia(type) {
+  return type === "image" || type === "video" || type === "hotspot";
 }
 
 export async function createInteractiveComponent(db, courseId, input, userId) {

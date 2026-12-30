@@ -21,23 +21,150 @@ test("developer can add, preview, reorder, and remove interactive lesson compone
   await courseCard.getByRole("button", { name: "Edit course" }).click();
   const components = page.locator("#backend-interactive-list");
   await expect(components.getByText("No interactive components yet.")).toBeVisible();
+  await page.getByRole("button", { name: /Multiple choice/ }).click();
   await page.getByLabel("Component title").fill("Securement knowledge check");
-  await page.getByLabel("Component type").selectOption("multiple-choice");
-  await page.getByLabel("Component configuration (JSON)").fill(JSON.stringify({ body: "Choose the correct first step.", options: ["Inspect cargo", "Drive away"], correctAnswer: 0, correctFeedback: "Correct.", incorrectFeedback: "Review the securement procedure." }));
+  await page.getByLabel("Instructions").fill("Choose the correct first step.");
+  await page.locator("#visual-choice-list").getByLabel("Answer choice 1").fill("Inspect cargo");
+  await page.locator("#visual-choice-list").getByLabel("Answer choice 2").fill("Drive away");
+  await page.locator("#visual-choice-list").getByRole("radio", { name: "Correct" }).first().check();
   await page.getByText("Required for assessment access").click();
   await page.getByRole("button", { name: "Add component" }).click();
 
-  await expect(components.locator(".course-content-name strong")).toHaveText(["Securement knowledge check"]);
-  await expect(components.getByText("multiple-choice · Required")).toBeVisible();
+  await expect(components.locator(".visual-component-name strong")).toHaveText(["Securement knowledge check"]);
+  await expect(components.getByText("Multiple choice · Required")).toBeVisible();
+  await components.getByRole("button", { name: "Preview" }).click();
+  await expect(page.locator("#visual-individual-preview")).toBeVisible();
+  await expect(page.locator("#visual-individual-preview").getByText(/no learner record is modified/i)).toBeVisible();
+  await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+  for (const [label, type] of [["Text lesson", "text"], ["Image lesson", "image"], ["Video lesson", "video"], ["True / false", "true-false"], ["Multiple selection", "multiple-selection"], ["Sorting activity", "sorting"], ["Image hotspot", "hotspot"], ["Decision scenario", "scenario"], ["Matching activity", "matching"]]) {
+    await page.getByRole("button", { name: new RegExp(label) }).click();
+    await expect(page.locator("#visual-component-type")).toHaveValue(type);
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+  }
   await components.getByRole("button", { name: "Duplicate" }).click();
-  await expect(components.locator(".course-content-name strong")).toHaveText(["Securement knowledge check", "Securement knowledge check (Copy)"]);
-  await components.locator(".course-content-row").filter({ hasText: "Securement knowledge check (Copy)" }).getByRole("button", { name: "Move up" }).click();
-  await expect(components.locator(".course-content-name strong")).toHaveText(["Securement knowledge check (Copy)", "Securement knowledge check"]);
+  await expect(components.locator(".visual-component-name strong")).toHaveText(["Securement knowledge check", "Securement knowledge check (Copy)"]);
+  await components.locator(".visual-component-card").filter({ hasText: "Securement knowledge check (Copy)" }).getByRole("button", { name: /Move .* up/ }).click();
+  await expect(components.locator(".visual-component-name strong")).toHaveText(["Securement knowledge check (Copy)", "Securement knowledge check"]);
   page.once("dialog", (dialog) => dialog.accept());
-  await components.locator(".course-content-row").filter({ hasText: "Securement knowledge check (Copy)" }).getByRole("button", { name: "Remove" }).click();
-  await expect(components.locator(".course-content-name strong")).toHaveText(["Securement knowledge check"]);
+  await components.locator(".visual-component-card").filter({ hasText: "Securement knowledge check (Copy)" }).getByRole("button", { name: "Remove" }).click();
+  await expect(components.locator(".visual-component-name strong")).toHaveText(["Securement knowledge check"]);
 
   await page.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("developer previews all ten component types and the complete course without learner writes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+
+  const prohibitedWrites = [];
+  page.on("request", (request) => {
+    const method = request.method();
+    const url = request.url();
+    if (method !== "GET" && /\/api\/my\/|\/attempts|\/notifications|\/achievements|\/assignments/.test(url)) prohibitedWrites.push(`${method} ${url}`);
+  });
+
+  await clickNavigation(page, "Course library");
+  await page.getByRole("button", { name: "Create course" }).click();
+  const title = `Preview Verification ${Date.now()}`;
+  await page.getByLabel("Course title").fill(title);
+  await page.getByLabel("Category").fill("Safety");
+  await page.getByLabel("Description").fill("No-assignment visual preview verification.");
+  await page.locator("#backend-course-form").getByRole("button", { name: "Create course", exact: true }).click();
+  await expect(page.getByText(title)).toBeVisible();
+
+  const card = page.locator(".course-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  await card.getByRole("button", { name: "Edit course" }).click();
+
+  for (const [label, type] of [["Text lesson", "text"], ["Image lesson", "image"], ["Video lesson", "video"], ["Multiple choice", "multiple-choice"], ["True / false", "true-false"], ["Multiple selection", "multiple-selection"], ["Sorting activity", "sorting"], ["Image hotspot", "hotspot"], ["Decision scenario", "scenario"], ["Matching activity", "matching"]]) {
+    await page.getByRole("button", { name: new RegExp(label) }).click();
+    await expect(page.locator("#visual-component-type")).toHaveValue(type);
+    await expect(page.locator("#interactive-editor-panel")).toBeVisible();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+  }
+
+  await page.getByRole("button", { name: "Preview course" }).click();
+  await expect(page.locator("#interactive-editor-panel")).toBeVisible();
+  await expect(page.locator("#interactive-editor-panel").getByText(/Developer course preview|loading components/i).first()).toBeVisible();
+  await page.locator("#interactive-editor-panel").getByRole("button", { name: "Back to editor" }).click();
+  expect(prohibitedWrites).toEqual([]);
+});
+
+test("visual component previews exercise feedback, hotspots, sorting, matching, and branches", async ({ page }) => {
+  await page.goto("/");
+  await signIn(page, accounts.admin);
+
+  const stamp = Date.now();
+  const created = await page.evaluate(async ({ stamp }) => {
+    const headers = { "content-type": "application/json" };
+    const courseResponse = await fetch("/api/courses", { method: "POST", headers, body: JSON.stringify({ title: `Preview Interactions ${stamp}`, category: "Safety", audience: "Both", questionCount: 1, passingScore: 80, requireUploads: false }) });
+    const coursePayload = await courseResponse.json();
+    const course = coursePayload.course;
+    const specs = [
+      ["multiple-choice", { body: "Choose the correct response.", options: ["Correct option", "Wrong option"], correctAnswer: 0, correctFeedback: "Correct preview.", incorrectFeedback: "Incorrect preview." }],
+      ["true-false", { body: "Choose the correct value.", statement: "This is true.", correctAnswer: true, correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }],
+      ["multiple-selection", { body: "Choose all correct items.", options: ["One", "Two"], correctAnswers: [0, 1], correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }],
+      ["sorting", { body: "Put the items in order.", items: [{ id: "a", label: "Inspect" }, { id: "b", label: "Secure" }], correctOrder: ["a", "b"], correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }],
+      ["hotspot", { body: "Identify the correct area.", imageUrl: "/favicon.ico", alt: "Preview hotspot image", hotspots: [{ id: "correct-area", label: "Correct area", x: .5, y: .5, width: .12, height: .12, correct: true }], correctHotspots: ["correct-area"], correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }],
+      ["scenario", { body: "Choose the safest response.", steps: [{ id: "start", title: "Decision point", body: "A cargo issue is discovered.", choices: [{ id: "stop", label: "Stop and inspect", consequence: "The load is secured safely.", feedback: "Correct path.", outcome: "correct", nextStepId: "" }] }], startStepId: "start", correctChoice: "stop", correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }],
+      ["matching", { body: "Match each item.", pairs: [{ id: "pair-a", left: "First", right: "A" }], rightOptions: [{ id: "right-a", label: "A" }], correctPairs: { "pair-a": "right-a" }, correctFeedback: "Correct.", incorrectFeedback: "Incorrect." }]
+    ];
+    for (const [index, [type, config]] of specs.entries()) {
+      await fetch(`/api/courses/${course.id}/interactive`, { method: "POST", headers, body: JSON.stringify({ title: `${type}-${stamp}-${index}`, type, required: false, config }) });
+    }
+    return course;
+  }, { stamp });
+
+  await clickNavigation(page, "Course library");
+  const card = page.locator(".course-card").filter({ has: page.getByRole("heading", { name: created.title, exact: true }) });
+  await card.getByRole("button", { name: "Edit course" }).click();
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(page.locator("#visual-interactive-builder")).toBeVisible();
+
+    const mc = page.locator(".visual-component-card").filter({ hasText: `multiple-choice-${stamp}-0` });
+    await mc.getByRole("button", { name: "Preview" }).click();
+    await expect(page.locator("#visual-individual-preview")).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("radio").first().check();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Check response" }).click();
+    await expect(page.locator("#visual-individual-preview").locator(".preview-feedback")).toContainText(/Correct|completed/i);
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+
+    const sorting = page.locator(".visual-component-card").filter({ hasText: `sorting-${stamp}-3` });
+    await sorting.getByRole("button", { name: "Preview" }).click();
+    await expect(page.locator("#visual-individual-preview").locator("[data-preview-sort]")).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Check response" }).click();
+    await expect(page.locator("#visual-individual-preview").locator(".preview-feedback")).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+
+    const hotspot = page.locator(".visual-component-card").filter({ hasText: `hotspot-${stamp}-4` });
+    await hotspot.getByRole("button", { name: "Preview" }).click();
+    await expect(page.locator("#visual-individual-preview").locator("[data-preview-hotspot-id]")).toBeVisible();
+    await page.locator("#visual-individual-preview").locator("[data-preview-hotspot-id]").click();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Check response" }).click();
+    await expect(page.locator("#visual-individual-preview").locator(".preview-feedback")).toContainText(/Correct|completed/i);
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+
+    const matching = page.locator(".visual-component-card").filter({ hasText: `matching-${stamp}-6` });
+    await matching.getByRole("button", { name: "Preview" }).click();
+    await page.locator("#visual-individual-preview").getByRole("combobox").selectOption("right-a");
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Check response" }).click();
+    await expect(page.locator("#visual-individual-preview").locator(".preview-feedback")).toContainText(/Correct|completed/i);
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+
+    const scenario = page.locator(".visual-component-card").filter({ hasText: `scenario-${stamp}-5` });
+    await scenario.getByRole("button", { name: "Preview" }).click();
+    await expect(page.locator("#visual-individual-preview").getByText("Decision point")).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: /Stop and inspect/ }).click();
+    await expect(page.locator("#visual-individual-preview").getByText(/Correct path selected/i)).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+  }
+
+  await page.getByRole("button", { name: "Preview course" }).click();
+  await expect(page.locator("#visual-course-preview")).toBeVisible({ timeout: 15000 });
+  await expect(page.locator("#visual-course-preview").locator(".visual-course-preview-step")).toHaveCount(7);
+  await page.locator("#visual-course-preview").getByRole("button", { name: "Back to editor" }).click();
 });
 
 test("learner preview read-only banner remains visible on mobile", async ({ page }) => {

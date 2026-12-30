@@ -340,8 +340,15 @@ export async function submitInteractiveResponse(db, user, assignmentId, componen
     const expected = Array.isArray(config.correctHotspots) ? config.correctHotspots : [];
     correct = Array.isArray(answer) && expected.length === answer.length && expected.every((value) => answer.includes(value));
   } else if (component.component_type === "scenario") {
-    const expected = config.correctChoice ?? config.correctChoiceId;
-    correct = String(answer) === String(expected);
+    const chosen = typeof answer === "object" && answer !== null ? (answer.choiceId ?? answer.choice ?? answer.answer) : answer;
+    const preferred = config.correctChoice ?? config.correctChoiceId;
+    if (Array.isArray(config.steps) && typeof answer === "object" && answer !== null) {
+      const step = config.steps.find((candidate) => candidate.id === answer.stepId) || config.steps.find((candidate) => candidate.id === config.startStepId);
+      const choice = step?.choices?.find((candidate) => candidate.id === chosen);
+      correct = choice?.outcome === "correct" || (preferred && String(chosen) === String(preferred));
+    } else {
+      correct = String(chosen) === String(preferred);
+    }
   } else if (component.component_type === "matching") {
     const expected = config.correctPairs && typeof config.correctPairs === "object" ? config.correctPairs : {};
     correct = answer && typeof answer === "object" && !Array.isArray(answer)

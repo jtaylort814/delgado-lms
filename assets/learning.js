@@ -530,12 +530,36 @@ function renderInteractive(item, target) {
   if (item.type === "true-false") controls = ['true', 'false'].map((option) => `<label class="interactive-option"><input type="radio" name="interactive-answer" value="${option}"> ${option === 'true' ? 'True' : 'False'}</label>`).join("");
   if (item.type === "multiple-selection") controls = (config.options || []).map((option, index) => `<label class="interactive-option"><input type="checkbox" name="interactive-answer" value="${index}"> ${escapeHtml(option)}</label>`).join("");
   if (item.type === "sorting") {
-    const values = Array.isArray(config.items) ? config.items : [];
+    const values = [...(Array.isArray(config.items) ? config.items : [])];
+    const seed = [...String(item.id)].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+    for (let index = values.length - 1; index > 0; index -= 1) {
+      const swapIndex = (seed + index * 5) % (index + 1);
+      [values[index], values[swapIndex]] = [values[swapIndex], values[index]];
+    }
     controls = `<ol class="interactive-sort-list">${values.map((value, index) => `<li data-sort-id="${escapeHtml(value.id ?? value)}"><span>${escapeHtml(value.label || value)}</span><button type="button" class="btn secondary small" data-sort-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="Move item up">↑</button><button type="button" class="btn secondary small" data-sort-direction="1" ${index === values.length - 1 ? 'disabled' : ''} aria-label="Move item down">↓</button></li>`).join("")}</ol>`;
   }
-  if (item.type === "hotspot") controls = `${config.imageUrl ? `<img class="interactive-image" src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || item.title)}">` : ""}<div class="interactive-hotspots">${(config.hotspots || []).map((spot) => `<button type="button" class="btn secondary small" data-hotspot-id="${escapeHtml(spot.id)}">${escapeHtml(spot.label)}</button>`).join("")}</div>`;
-  if (item.type === "scenario") controls = (config.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-scenario-choice="${escapeHtml(choice.id)}"><strong>${escapeHtml(choice.label)}</strong>${choice.description ? `<span>${escapeHtml(choice.description)}</span>` : ""}</button>`).join("");
-  if (item.type === "matching") controls = (config.pairs || []).map((pair) => `<label class="interactive-match"><span>${escapeHtml(pair.left)}</span><select data-match-key="${escapeHtml(pair.id)}"><option value="">Choose a match</option>${(config.rightOptions || pair.rightOptions || []).map((right) => `<option value="${escapeHtml(right.id)}">${escapeHtml(right.label)}</option>`).join("")}</select></label>`).join("");
+  if (item.type === "hotspot") controls = config.imageUrl
+    ? `<div class="learner-hotspot-canvas"><img class="interactive-image" src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || item.title)}"><div class="learner-hotspot-overlay">${(config.hotspots || []).map((spot) => spot.x != null
+      ? `<button type="button" class="learner-hotspot-marker" style="left:${Number(spot.x) * 100}%;top:${Number(spot.y) * 100}%;width:${Number(spot.width || .1) * 100}%;height:${Number(spot.height || .1) * 100}%" data-hotspot-id="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.label || "Interactive hotspot")}" aria-pressed="false"></button>`
+      : `<button type="button" class="btn secondary small" data-hotspot-id="${escapeHtml(spot.id)}" aria-pressed="false">${escapeHtml(spot.label)}</button>`).join("")}</div></div>`
+    : '<p class="muted">No image has been configured.</p>';
+  if (item.type === "scenario") {
+    if (Array.isArray(config.steps) && config.steps.length) {
+      const start = config.steps.find((step) => step.id === config.startStepId) || config.steps[0];
+      controls = `<section class="branching-scenario" data-scenario-start="${escapeHtml(start.id)}" data-scenario-component="${escapeHtml(item.id)}"><h3>${escapeHtml(start.title)}</h3>${start.mediaUrl ? `<img class="interactive-image" src="${escapeHtml(start.mediaUrl)}" alt="${escapeHtml(start.title)}">` : ""}<p>${escapeHtml(start.body).replaceAll("\n", "<br>")}</p><div class="branching-choices">${(start.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-scenario-choice="${escapeHtml(choice.id)}" data-scenario-step="${escapeHtml(start.id)}" data-scenario-next="${escapeHtml(choice.nextStepId || "")}" data-scenario-outcome="${escapeHtml(choice.outcome || "alternative")}"><strong>${escapeHtml(choice.label)}</strong>${choice.consequence ? `<span>${escapeHtml(choice.consequence)}</span>` : ""}</button>`).join("")}</div><div class="branching-feedback" aria-live="polite"></div></section>`;
+    } else {
+      controls = (config.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-scenario-choice="${escapeHtml(choice.id)}"><strong>${escapeHtml(choice.label)}</strong>${choice.description ? `<span>${escapeHtml(choice.description)}</span>` : ""}</button>`).join("");
+    }
+  }
+  if (item.type === "matching") {
+    const options = [...(config.rightOptions || [])];
+    const seed = [...String(item.id)].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+    for (let index = options.length - 1; index > 0; index -= 1) {
+      const swapIndex = (seed + index * 7) % (index + 1);
+      [options[index], options[swapIndex]] = [options[swapIndex], options[index]];
+    }
+    controls = (config.pairs || []).map((pair) => `<label class="interactive-match"><span>${escapeHtml(pair.left)}</span><select data-match-key="${escapeHtml(pair.id)}"><option value="">Choose a match</option>${options.map((right) => `<option value="${escapeHtml(right.id)}">${escapeHtml(right.label)}</option>`).join("")}</select></label>`).join("");
+  }
 
   if (!["text", "image", "video"].includes(item.type)) target.insertAdjacentHTML("beforeend", `<div class="interactive-controls" data-component-id="${escapeHtml(item.id)}">${controls}</div>`);
   else target.insertAdjacentHTML("beforeend", `<div class="interactive-controls" data-component-id="${escapeHtml(item.id)}">${controls}</div>`);
@@ -908,7 +932,8 @@ document.addEventListener("click", async (event) => {
       } else if (component.type === "hotspot") {
         answer = [...(container?.querySelectorAll("[data-hotspot-id][aria-pressed='true']") || [])].map((button) => button.dataset.hotspotId);
       } else if (component.type === "scenario") {
-        answer = container?.querySelector("[data-scenario-choice][aria-pressed='true']")?.dataset.scenarioChoice;
+        const selected = container?.querySelector("[data-scenario-choice][aria-pressed='true']");
+        answer = selected ? { stepId: selected.dataset.scenarioStep, choiceId: selected.dataset.scenarioChoice } : undefined;
       } else if (component.type === "matching") {
         answer = {};
         for (const select of container?.querySelectorAll("[data-match-key]") || []) answer[select.dataset.matchKey] = select.value;
@@ -925,6 +950,10 @@ document.addEventListener("click", async (event) => {
       }
       button.disabled = outcome.completed;
       button.textContent = outcome.completed ? "Completed" : "Check response";
+      const achievementMarkup = celebrationMarkup(outcome.achievements);
+      if (achievementMarkup) {
+        feedback.insertAdjacentHTML("afterend", achievementMarkup);
+      }
       announce(outcome.correct ? "Correct response recorded." : "Response submitted. Review the feedback and try again.", !outcome.correct);
     }
     if (action === "complete-item") {
@@ -979,6 +1008,33 @@ document.addEventListener("click", (event) => {
   if (scenario) {
     document.querySelectorAll("[data-scenario-choice]").forEach((button) => button.setAttribute("aria-pressed", "false"));
     scenario.setAttribute("aria-pressed", "true");
+  }
+});
+
+document.addEventListener("click", (event) => {
+  const choice = event.target.closest("[data-scenario-next]");
+  if (!choice || isReadOnly()) return;
+  const section = choice.closest(".branching-scenario");
+  if (!section) return;
+  const componentId = section.dataset.scenarioComponent;
+  const component = active?.interactive?.find((item) => item.id === componentId);
+  const config = component?.config || {};
+  const feedback = section.querySelector(".branching-feedback");
+  if (feedback) feedback.textContent = choice.dataset.scenarioOutcome === "correct"
+    ? "Correct path selected."
+    : choice.dataset.scenarioOutcome === "incorrect"
+      ? "Alternative or incorrect path selected. Review the consequence."
+      : "Alternative outcome selected.";
+  const nextId = choice.dataset.scenarioNext;
+  if (nextId) {
+    const next = (config.steps || []).find((step) => step.id === nextId);
+    if (next) {
+      section.querySelector("h3").textContent = next.title;
+      const body = section.querySelector(":scope > p");
+      if (body) body.innerHTML = escapeHtml(next.body).replaceAll("\n", "<br>");
+      const choices = section.querySelector(".branching-choices");
+      if (choices) choices.innerHTML = (next.choices || []).map((item) => `<button type="button" class="btn secondary interactive-choice" data-scenario-choice="${escapeHtml(item.id)}" data-scenario-step="${escapeHtml(next.id)}" data-scenario-next="${escapeHtml(item.nextStepId || "")}" data-scenario-outcome="${escapeHtml(item.outcome || "alternative")}"><strong>${escapeHtml(item.label)}</strong>${item.consequence ? `<span>${escapeHtml(item.consequence)}</span>` : ""}</button>`).join("");
+    }
   }
 });
 
