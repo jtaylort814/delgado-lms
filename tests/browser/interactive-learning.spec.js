@@ -1,6 +1,66 @@
 import { expect, test } from "@playwright/test";
 import { accounts, clickNavigation, signIn } from "./helpers.js";
 
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`new course opens the full builder and preserves work at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+    await signIn(page, accounts.admin);
+    await clickNavigation(page, "Course library");
+    await page.getByRole("button", { name: "Create course" }).click();
+    const form = page.locator("#backend-course-form");
+    const title = `New builder ${viewport.width} ${Date.now()}`;
+    await form.getByLabel("Course title").fill(title);
+    await form.getByLabel("Training audience").selectOption("Drivers");
+    await form.getByLabel("Number of questions to include").fill("3");
+    await form.getByLabel("Minimum passing percentage").fill("75");
+    await form.getByLabel("Require acknowledgment").check();
+    await form.getByRole("button", { name: "Create course", exact: true }).click();
+
+    await expect(page.locator("#visual-interactive-builder")).toBeVisible();
+    await expect(form.getByLabel("Training audience")).toHaveValue("Drivers");
+    await expect(form.getByLabel("Require acknowledgment")).toBeChecked();
+    await expect(form.getByLabel(/Require all uploaded/)).toBeChecked();
+    await form.getByLabel("Description").fill("Unsaved settings survive component changes.");
+    await form.getByLabel("Minimum passing percentage").fill("85");
+    await page.getByRole("button", { name: /Multiple choice/ }).click();
+    await page.getByLabel("Component title").fill("New course check");
+    await page.getByLabel("Instructions").fill("Choose the safe action.");
+    await page.getByLabel("Answer choice 1").fill("Inspect");
+    await page.getByLabel("Answer choice 2").fill("Depart");
+    await page.locator("#visual-choice-list").getByRole("radio", { name: "Correct" }).first().check();
+    await page.getByText("Required for assessment access").click();
+    await page.getByRole("button", { name: "Add component" }).click();
+
+    const components = page.locator("#backend-interactive-list");
+    await expect(components).toContainText("New course check");
+    await expect(form.getByLabel("Description")).toHaveValue("Unsaved settings survive component changes.");
+    await expect(form.getByLabel("Minimum passing percentage")).toHaveValue("85");
+    await components.getByRole("button", { name: "Preview" }).click();
+    await page.locator("#visual-individual-preview").getByRole("radio").first().check();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Check response" }).click();
+    await expect(page.locator("#visual-individual-preview .preview-feedback")).toBeVisible();
+    await page.locator("#visual-individual-preview").getByRole("button", { name: "Back to editor" }).click();
+    await page.getByRole("button", { name: "Preview course" }).click();
+    await expect(page.locator("#visual-course-preview")).toContainText("New course check");
+    await page.locator("#visual-course-preview").getByRole("button", { name: "Back to editor" }).click();
+    await form.getByRole("button", { name: "Save course" }).click();
+
+    const card = page.locator(".course-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    await expect(card).toContainText("Draft");
+    await expect(card.getByRole("button", { name: "Publish" })).toBeDisabled();
+    await card.getByRole("button", { name: "Edit course" }).click();
+    await expect(form.getByLabel("Description")).toHaveValue("Unsaved settings survive component changes.");
+    await expect(form.getByLabel("Minimum passing percentage")).toHaveValue("85");
+    await expect(form.getByLabel("Number of questions to include")).toHaveValue("3");
+    await expect(form.getByLabel("Training audience")).toHaveValue("Drivers");
+    await expect(form.getByLabel("Require acknowledgment")).toBeChecked();
+    await expect(form.getByLabel(/Require all uploaded/)).toBeChecked();
+    await expect(components).toContainText("New course check");
+    await expect(components).toContainText("Required");
+  });
+}
+
 test("developer can add, preview, reorder, and remove interactive lesson components", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -15,10 +75,7 @@ test("developer can add, preview, reorder, and remove interactive lesson compone
   await page.getByLabel("Description").fill("A professional interactive learning exercise.");
   await page.getByLabel("Optional introductory text").fill("Review the instructions before continuing.");
   await page.locator("#backend-course-form").getByRole("button", { name: "Create course", exact: true }).click();
-  await expect(page.getByText(title)).toBeVisible();
-
-  const courseCard = page.locator(".course-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
-  await courseCard.getByRole("button", { name: "Edit course" }).click();
+  await expect(page.locator("#visual-interactive-builder")).toBeVisible();
   const components = page.locator("#backend-interactive-list");
   await expect(components.getByText("No interactive components yet.")).toBeVisible();
   await page.getByRole("button", { name: /Multiple choice/ }).click();
@@ -71,10 +128,7 @@ test("developer previews all ten component types and the complete course without
   await page.getByLabel("Category").fill("Safety");
   await page.getByLabel("Description").fill("No-assignment visual preview verification.");
   await page.locator("#backend-course-form").getByRole("button", { name: "Create course", exact: true }).click();
-  await expect(page.getByText(title)).toBeVisible();
-
-  const card = page.locator(".course-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
-  await card.getByRole("button", { name: "Edit course" }).click();
+  await expect(page.locator("#visual-interactive-builder")).toBeVisible();
 
   for (const [label, type] of [["Text lesson", "text"], ["Image lesson", "image"], ["Video lesson", "video"], ["Multiple choice", "multiple-choice"], ["True / false", "true-false"], ["Multiple selection", "multiple-selection"], ["Sorting activity", "sorting"], ["Image hotspot", "hotspot"], ["Decision scenario", "scenario"], ["Matching activity", "matching"]]) {
     await page.getByRole("button", { name: new RegExp(label) }).click();

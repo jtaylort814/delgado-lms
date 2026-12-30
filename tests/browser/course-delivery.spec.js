@@ -61,8 +61,6 @@ test.describe.serial("course delivery for drivers and office employees", () => {
     await expect(page.locator("#toast")).toContainText("Course created");
 
     // Upload the training materials from the course editor.
-    const card = page.locator(".course-card").filter({ hasText: courseTitle });
-    await card.getByRole("button", { name: "Edit course" }).click();
     await page.locator("#backend-course-files").setInputFiles([
       { name: "dock-guide.pdf", mimeType: "application/pdf", buffer: samplePdf() },
       { name: "dock-diagram.png", mimeType: "image/png", buffer: samplePng() },

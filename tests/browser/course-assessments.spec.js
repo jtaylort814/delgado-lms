@@ -117,8 +117,7 @@ test.describe.serial("course-specific question banks and assessments", () => {
     await expect(card).toContainText("3 questions per assessment · 67% to pass · 2 attempts · random selection");
     await expect(card.getByRole("button", { name: "Publish" })).toBeDisabled();
 
-    // Course editing interface exposes assessment settings and the Manage Question Bank button.
-    await card.getByRole("button", { name: "Edit course" }).click();
+    // The full course editor opens immediately after creating the draft.
     await expect(page.locator("#backend-course-form").getByLabel("Number of questions to include")).toHaveValue("3");
     await page.locator("#backend-course-form").getByRole("button", { name: "Manage question bank" }).click();
     await expect(page.getByRole("heading", { name: "Question bank" })).toBeVisible();
