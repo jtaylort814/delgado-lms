@@ -62,7 +62,11 @@ export const ACHIEVEMENT_CATALOG = [
   { key: "challenge-1", title: "Challenge Accepted", category: "challenge", audience: "Both", rule: "challenges_completed", target: 1, glyph: "◆",
     description: "A monthly learning or safety challenge completed.", criteria: "Complete 1 monthly challenge." },
   { key: "challenge-3", title: "Challenge Champion", category: "challenge", audience: "Both", rule: "challenges_completed", target: 3, glyph: "◆",
-    description: "Three monthly challenges completed.", criteria: "Complete 3 monthly challenges." }
+    description: "Three monthly challenges completed.", criteria: "Complete 3 monthly challenges." },
+  { key: "interactive-1", title: "Interactive Learner", category: "milestone", audience: "Both", rule: "interactive_completions", target: 1, glyph: "▶",
+    description: "Completed your first interactive learning activity.", criteria: "Complete 1 interactive practice activity." },
+  { key: "interactive-5", title: "Learning Explorer", category: "milestone", audience: "Both", rule: "interactive_completions", target: 5, glyph: "5",
+    description: "Completed five interactive learning activities.", criteria: "Complete 5 interactive practice activities." }
 ];
 
 export const CHALLENGE_RULES = {
@@ -70,7 +74,8 @@ export const CHALLENGE_RULES = {
   on_time_completions: { label: "Complete courses on time", describe: (target) => `Complete ${count(target, "course")} on or before the due date` },
   first_attempt_passes: { label: "Pass on the first attempt", describe: (target) => `Pass ${count(target, "course assessment")} on the first attempt` },
   category_completions: { label: "Complete courses in a category", describe: (target, cfg) => `Complete and pass ${count(target, `${cfg.category || "category"} course`)}` },
-  high_scores: { label: "Score at or above a minimum", describe: (target, cfg) => `Pass ${count(target, "course assessment")} with a score of ${cfg.minScore ?? 90}% or higher` }
+  high_scores: { label: "Score at or above a minimum", describe: (target, cfg) => `Pass ${count(target, "course assessment")} with a score of ${cfg.minScore ?? 90}% or higher` },
+  interactive_completions: { label: "Complete interactive activities", describe: (target) => `Complete ${count(target, "interactive practice activity")}` }
 };
 
 function count(number, singular) {
@@ -142,7 +147,12 @@ export async function loadTrainingRecord(db, user) {
       firstAttemptPass: Boolean(completedAt) && Number(row.attempts_used || 0) === 1 && row.has_passed_attempt === true
     };
   });
-  return { assignments, completions: assignments.filter((item) => item.completedAt).sort((a, b) => a.completedAt - b.completedAt) };
+  const interactiveRows = (await db.query(
+    `SELECT updated_at FROM course_interactive_responses WHERE user_id=$1 AND completed=true ORDER BY updated_at`,
+    [user.id]
+  )).rows;
+  const interactiveCompletions = interactiveRows.map((row) => ({ completedAt: new Date(row.updated_at) }));
+  return { assignments, completions: assignments.filter((item) => item.completedAt).sort((a, b) => a.completedAt - b.completedAt), interactiveCompletions };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -167,7 +177,8 @@ const RULES = {
     }
     return [...firstInMonth.values()].sort((a, b) => a - b);
   },
-  challenges_completed: ({ challengeCompletions }) => challengeCompletions.map((item) => item.completedAt).sort((a, b) => a - b)
+  challenges_completed: ({ challengeCompletions }) => challengeCompletions.map((item) => item.completedAt).sort((a, b) => a - b),
+  interactive_completions: ({ interactiveCompletions }) => (interactiveCompletions || []).map((item) => item.completedAt).sort((a, b) => a - b)
 };
 
 /** Progress toward a rule: how many qualifying records exist, how many are needed, and when the target was met. */

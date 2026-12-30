@@ -73,7 +73,16 @@ test("developer CRUD supports all interactive component types and role authoriza
   const course = await createCourse("Interactive Component Matrix");
   const types = ["text", "image", "video", "multiple-choice", "true-false", "multiple-selection", "sorting", "hotspot", "scenario", "matching"];
   for (const type of types) {
-    const created = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: `${type} activity`, type, required: false, config: {} }) });
+    const validConfig = {
+      "multiple-choice": { options: ["A", "B"], correctAnswer: 0 },
+      "true-false": { statement: "This statement is true.", correctAnswer: true },
+      "multiple-selection": { options: ["A", "B"], correctAnswers: [0] },
+      "sorting": { items: [{ id: "a", label: "A" }, { id: "b", label: "B" }], correctOrder: ["a", "b"] },
+      "hotspot": { hotspots: [{ id: "a", label: "A", correct: true }], correctHotspots: ["a"] },
+      "scenario": { choices: [{ id: "a", label: "A" }], correctChoice: "a" },
+      "matching": { pairs: [{ id: "p", left: "A", right: "A" }], correctPairs: { p: "right-p" } }
+    }[type] || { body: `${type} instructional content` };
+    const created = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: `${type} activity`, type, required: false, config: validConfig }) });
     assert.equal(created.response.status, 201, `${type}: ${JSON.stringify(created.body)}`);
   }
   const unauthorized = await request(`/api/courses/${course.id}/interactive`, { cookie: driverCookie, method: "POST", body: JSON.stringify({ title: "Denied", type: "text", config: {} }) });
@@ -136,10 +145,22 @@ test("branching, sorting, matching, hotspot, and multiple-selection responses ar
   }
 });
 
+test("visual hotspot coordinates and scenario graphs reject invalid configuration server-side", async () => {
+  const course = await createCourse("Invalid Visual Configuration Check");
+  const badHotspot = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "Bad hotspot", type: "hotspot", config: { imageUrl: "/test-image.jpg", hotspots: [{ id: "a", label: "A", x: 1.5, y: .5, width: .1, height: .1, correct: true }], correctHotspots: ["a"] } }) });
+  assert.equal(badHotspot.response.status, 400);
+
+  const brokenScenario = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "Broken scenario", type: "scenario", config: { startStepId: "start", steps: [{ id: "start", title: "Start", body: "Choose", choices: [{ id: "a", label: "A", outcome: "alternative", nextStepId: "missing" }] }] } }) });
+  assert.equal(brokenScenario.response.status, 400);
+
+  const loopScenario = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "Loop scenario", type: "scenario", config: { startStepId: "start", steps: [{ id: "start", title: "Start", body: "Choose", choices: [{ id: "a", label: "A", outcome: "alternative", nextStepId: "start" }] }] } }) });
+  assert.equal(loopScenario.response.status, 400);
+});
+
 test("duplicate component actions and reorder are deterministic and preview writes remain blocked", async () => {
   const course = await createCourse("Interactive Reorder And Preview");
   const first = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "First", type: "text", config: { body: "Review this content." } }) });
-  const second = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "Second", type: "true-false", config: { correctAnswer: true } }) });
+  const second = await request(`/api/courses/${course.id}/interactive`, { method: "POST", body: JSON.stringify({ title: "Second", type: "true-false", config: { statement: "True statement", correctAnswer: true } }) });
   const ids = [first.body.course.interactive[0].id, second.body.course.interactive[1].id];
   const reordered = await request(`/api/courses/${course.id}/interactive-order`, { method: "PATCH", body: JSON.stringify({ componentIds: [ids[1], ids[0]] }) });
   assert.equal(reordered.response.status, 200);

@@ -779,6 +779,9 @@ function renderCourses() {
 // an assessment generated exclusively from that bank.
 // ---------------------------------------------------------------------------------------------
 let backendCourses = [];
+let visualInteractiveDraft = null;
+let visualInteractiveDirty = false;
+let visualInteractiveSnapshot = "";
 
 function assessmentSummary(course) {
   const settings = course.assessment;
@@ -925,25 +928,25 @@ function backendCourseForm(course = null) {
       <div class="field full"><label for="course-lesson">Optional introductory text</label><textarea id="course-lesson" name="lesson">${escapeHtml(course?.lesson || "")}</textarea></div>
       <div class="field"><label for="course-duration">Duration (minutes)</label><input id="course-duration" name="durationMinutes" type="number" min="1" max="10000" value="${course?.durationMinutes ?? 10}" required></div>
       <div class="field"><label for="course-expiration">Default expiration (days)</label><input id="course-expiration" name="expirationDays" type="number" min="1" max="3650" value="${course?.expirationDays ?? 365}" required></div>
-      <div class="field full"><label class="checkbox"><input name="acknowledgmentRequired" type="checkbox" ${course?.acknowledgmentRequired ? "checked" : ""}> Require acknowledgment</label><label class="checkbox"><input name="requireUploads" type="checkbox" ${course?.requireUploads !== false ? "checked" : ""}> Require uploaded content before assessment</label></div>
+      <div class="field full"><label class="checkbox"><input name="acknowledgmentRequired" type="checkbox" ${course?.acknowledgmentRequired ? "checked" : ""}> Require acknowledgment</label><label class="checkbox"><input name="requireUploads" type="checkbox" ${course?.requireUploads !== false ? "checked" : ""}> Require all uploaded/interactive training content before assessment</label><small class="muted">This setting gates required course files and required interactive activities before the official assessment can start.</small></div>
       ${course ? `<div class="field full"><strong>Training content</strong>
         <ol class="course-edit-list" id="backend-course-content">${course.content.length ? course.content.map((item) => `<li class="course-content-row"><div class="course-content-name"><strong>${escapeHtml(item.fileName || item.title)}</strong><small>${contentLabel(item.type)}${item.size ? ` · ${Math.round(item.size / 1024)} KB` : ""}${item.hasFile ? "" : item.type === "text" ? "" : " · no file uploaded"}</small></div><div class="course-content-actions">${item.hasFile ? `<a class="btn secondary small" href="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file" target="_blank" rel="noopener">Open</a>` : ""}<button class="btn danger small" type="button" data-course-action="remove-content" data-course-id="${escapeHtml(course.id)}" data-content-id="${escapeHtml(item.id)}">Remove</button></div></li>`).join("") : '<li class="muted">No training content yet.</li>'}</ol>
         <label for="backend-course-files" class="btn secondary small csv-picker">Add training files</label><input id="backend-course-files" class="sr-only" type="file" accept=".ppt,.pptx,.pdf,.mp4,.webm,.png,.jpg,.jpeg,.gif,.webp,.svg,.doc,.docx,.xls,.xlsx,.txt" multiple data-course-id="${escapeHtml(course.id)}"><small class="muted">PowerPoint, PDF, image, video (MP4/WebM), and document files are stored on the server and shown to employees in the course viewer.</small></div>` : ""}
-      ${course ? `<div class="field full"><strong>Interactive lesson components</strong>
-        <ol class="course-edit-list" id="backend-interactive-list">${course.interactive?.length ? course.interactive.map((item, index) => `<li class="course-content-row">
-          <span class="course-content-order">${index + 1}</span><div class="course-content-name"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.type)}${item.required ? " · Required" : " · Optional"}</small></div>
-          <div class="course-content-actions">
-            <button class="btn secondary small" type="button" data-course-action="move-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}" data-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Move up">↑</button>
-            <button class="btn secondary small" type="button" data-course-action="move-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}" data-direction="1" ${index === course.interactive.length - 1 ? "disabled" : ""} aria-label="Move down">↓</button>
-            <button class="btn secondary small" type="button" data-course-action="edit-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Edit</button>
-            <button class="btn secondary small" type="button" data-course-action="duplicate-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Duplicate</button>
-            <button class="btn danger small" type="button" data-course-action="remove-interactive" data-course-id="${escapeHtml(course.id)}" data-component-id="${escapeHtml(item.id)}">Remove</button>
-          </div></li>`).join("") : '<li class="muted">No interactive components yet.</li>'}</ol>
-        <div class="form-grid"><div class="field"><label for="interactive-title">Component title</label><input id="interactive-title" name="interactiveTitle"></div>
-        <div class="field"><label for="interactive-type">Component type</label><select id="interactive-type" name="interactiveType"><option value="text">Text / instruction</option><option value="image">Image</option><option value="video">Video</option><option value="multiple-choice">Multiple choice</option><option value="true-false">True / false</option><option value="multiple-selection">Multiple selection</option><option value="sorting">Drag-and-drop sorting</option><option value="hotspot">Image hotspot</option><option value="scenario">Branching scenario</option><option value="matching">Matching</option></select></div>
-        <div class="field full"><label for="interactive-config">Component configuration (JSON)</label><textarea id="interactive-config" name="interactiveConfig" rows="7" placeholder='{"body":"Instruction text","options":["A","B"],"correctAnswer":0,"correctFeedback":"Correct","incorrectFeedback":"Review and try again"}'></textarea></div>
-        <div class="field full"><label class="checkbox"><input id="interactive-required" type="checkbox"> Required for assessment access</label></div>
-        <div class="actions field full"><button class="btn secondary" type="button" data-course-action="add-interactive" data-course-id="${escapeHtml(course.id)}">Add component</button></div></div></div>` : ""}
+      ${course ? `<div class="field full visual-interactive-builder" id="visual-interactive-builder" data-course-id="${escapeHtml(course.id)}">
+        <div class="visual-builder-head"><div><strong>Interactive lesson components</strong><small class="muted">Visual authoring · no JSON required</small></div><button class="btn secondary small" type="button" data-course-action="preview-course-interactive" data-course-id="${escapeHtml(course.id)}">Preview course</button></div>
+        <div class="visual-builder-layout">
+          <aside class="visual-component-library" aria-label="Component library">
+            <strong>Add a component</strong>
+            <div class="visual-component-grid">
+              ${visualComponentCatalog().map((item) => `<button type="button" class="visual-component-button" data-course-action="new-interactive" data-course-id="${escapeHtml(course.id)}" data-component-type="${item.type}" title="${escapeHtml(item.description)}"><span aria-hidden="true">${item.icon}</span><span><strong>${escapeHtml(item.label)}</strong><small>${escapeHtml(item.description)}</small></span></button>`).join("")}
+            </div>
+          </aside>
+          <div class="visual-component-canvas">
+            <ol class="visual-component-list" id="backend-interactive-list">${course.interactive?.length ? course.interactive.map((item, index) => visualComponentListMarkup(item, index, course.interactive.length)).join("") : '<li class="muted visual-empty">No interactive components yet. Choose a component type to begin.</li>'}</ol>
+          </div>
+        </div>
+        <div id="interactive-editor-panel" class="visual-editor-panel" hidden></div>
+      </div>` : ""}
       <fieldset class="field full assessment-settings">
         <legend>Assessment settings</legend>
         <div class="form-grid">
@@ -962,6 +965,169 @@ function backendCourseForm(course = null) {
       ${course ? `<div class="field full"><div class="notice">${course.activeQuestionCount} active question${course.activeQuestionCount === 1 ? "" : "s"} in <strong>${escapeHtml(course.questionBankName || "the course question bank")}</strong>. <button class="btn secondary small" type="button" data-course-action="manage-bank" data-course-id="${escapeHtml(course.id)}">Manage question bank</button></div></div>` : '<div class="field full"><p class="muted">A dedicated question bank and an assessment draft are created automatically for this course.</p></div>'}
       <div class="actions field full"><button class="btn" type="submit">${course ? "Save course" : "Create course"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
+}
+
+function visualComponentCatalog() {
+  return [
+    { type: "text", label: "Text lesson", icon: "T", description: "Instructional text" },
+    { type: "image", label: "Image lesson", icon: "I", description: "Image with guidance" },
+    { type: "video", label: "Video lesson", icon: "V", description: "Hosted course video" },
+    { type: "multiple-choice", label: "Multiple choice", icon: "MC", description: "One correct answer" },
+    { type: "true-false", label: "True / false", icon: "TF", description: "Statement check" },
+    { type: "multiple-selection", label: "Multiple selection", icon: "MS", description: "Several correct answers" },
+    { type: "sorting", label: "Sorting activity", icon: "S", description: "Sequence items in order" },
+    { type: "hotspot", label: "Image hotspot", icon: "H", description: "Click regions on an image" },
+    { type: "scenario", label: "Decision scenario", icon: "D", description: "Branching consequences" },
+    { type: "matching", label: "Matching activity", icon: "M", description: "Match related items" }
+  ];
+}
+
+function visualComponentName(type) {
+  return visualComponentCatalog().find((item) => item.type === type)?.label || type;
+}
+
+function visualComponentListMarkup(item, index, count) {
+  const catalog = visualComponentCatalog().find((entry) => entry.type === item.type);
+  return `<li class="visual-component-card" draggable="true" data-visual-component-id="${escapeHtml(item.id)}">
+    <span class="visual-component-drag" aria-hidden="true">⋮⋮</span>
+    <span class="visual-component-icon" aria-hidden="true">${catalog?.icon || "•"}</span>
+    <div class="visual-component-name"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(catalog?.label || item.type)}${item.required ? " · Required" : " · Optional"}</small></div>
+    <div class="visual-component-actions">
+      <button class="btn secondary small" type="button" data-course-action="move-interactive" data-component-id="${escapeHtml(item.id)}" data-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Move ${escapeHtml(item.title)} up">↑</button>
+      <button class="btn secondary small" type="button" data-course-action="move-interactive" data-component-id="${escapeHtml(item.id)}" data-direction="1" ${index === count - 1 ? "disabled" : ""} aria-label="Move ${escapeHtml(item.title)} down">↓</button>
+      <button class="btn secondary small" type="button" data-course-action="edit-interactive" data-component-id="${escapeHtml(item.id)}">Edit</button>
+      <button class="btn secondary small" type="button" data-course-action="preview-interactive" data-component-id="${escapeHtml(item.id)}">Preview</button>
+      <button class="btn secondary small" type="button" data-course-action="duplicate-interactive" data-component-id="${escapeHtml(item.id)}">Duplicate</button>
+      <button class="btn danger small" type="button" data-course-action="remove-interactive" data-component-id="${escapeHtml(item.id)}">Remove</button>
+    </div>
+  </li>`;
+}
+
+function defaultVisualConfig(type) {
+  if (type === "multiple-choice") return { body: "", options: ["First answer", "Second answer"], correctAnswer: 0, correctFeedback: "Correct.", incorrectFeedback: "That is not correct. Review the instruction and try again.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "true-false") return { body: "", statement: "", correctAnswer: true, correctFeedback: "Correct.", incorrectFeedback: "That is not correct.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "multiple-selection") return { body: "", options: ["First choice", "Second choice"], correctAnswers: [0], correctFeedback: "Correct.", incorrectFeedback: "Review all choices and try again.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "sorting") return { body: "", items: [{ id: "item-1", label: "First item" }, { id: "item-2", label: "Second item" }], correctOrder: ["item-1", "item-2"], correctFeedback: "Correct.", incorrectFeedback: "The sequence is not complete. Try again.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "hotspot") return { body: "", imageUrl: "", alt: "", hotspots: [], correctFeedback: "Correct.", incorrectFeedback: "Try another area.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "scenario") return { body: "", steps: [{ id: "start", title: "Decision point", body: "", mediaUrl: "", choices: [{ id: "choice-1", label: "First choice", consequence: "", feedback: "", outcome: "alternative", nextStepId: "", correct: false }] }], startStepId: "start", correctChoice: "choice-1", correctFeedback: "Correct.", incorrectFeedback: "That choice is not the preferred response.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "matching") return { body: "", pairs: [{ id: "pair-1", left: "First item", right: "Matching item" }], rightOptions: [{ id: "right-1", label: "Matching item" }], correctPairs: { "pair-1": "right-1" }, correctFeedback: "Correct.", incorrectFeedback: "One or more matches are incorrect.", allowIncorrectComplete: false, retryEnabled: true };
+  if (type === "image" || type === "video") return { body: "", mediaUrl: "", alt: "", description: "", allowIncorrectComplete: false, retryEnabled: true };
+  return { body: "", text: "", correctFeedback: "Reviewed.", incorrectFeedback: "", allowIncorrectComplete: false, retryEnabled: true };
+}
+
+function visualMediaOptions(course, type) {
+  const wanted = type === "video" ? "video" : "image";
+  const items = (course.content || []).filter((item) => item.type === wanted && item.hasFile);
+  return items.map((item) => `<option value="/api/courses/${encodeURIComponent(course.id)}/content/${encodeURIComponent(item.id)}/file">${escapeHtml(item.fileName || item.title)}</option>`).join("");
+}
+
+function visualEditorMediaMarkup(course, type, config) {
+  if (!["image", "video", "hotspot", "scenario"].includes(type)) return "";
+  const mediaType = type === "video" ? "video" : "image";
+  const isScenario = type === "scenario";
+  return `<fieldset class="visual-editor-section"><legend>${isScenario ? "Scenario media" : "Media"}</legend>
+    <div class="form-grid">
+      <div class="field"><label for="visual-media-select">Select course media</label><select id="visual-media-select"><option value="">Choose uploaded media</option>${visualMediaOptions(course, mediaType)}</select></div>
+      <div class="field"><label for="visual-media-upload">Upload ${mediaType}</label><input id="visual-media-upload" type="file" accept="${mediaType === "video" ? "video/mp4,video/webm" : "image/png,image/jpeg,image/webp,image/gif,image/svg+xml"}"><progress id="visual-upload-progress" max="100" value="0" hidden></progress><small id="visual-upload-status" class="muted"></small></div>
+      ${mediaType === "image" ? `<div class="field full"><label for="visual-media-alt">Alternative text</label><input id="visual-media-alt" value="${escapeHtml(config.alt || config.description || "")}"></div>` : `<div class="field full"><label for="visual-media-description">Video description</label><textarea id="visual-media-description" rows="2">${escapeHtml(config.description || "")}</textarea></div>`}
+      <div class="field full visual-media-preview" id="visual-media-preview"></div>
+    </div>
+  </fieldset>`;
+}
+
+function visualChoiceListMarkup(type, config) {
+  if (type === "multiple-choice") {
+    const options = Array.isArray(config.options) ? config.options : [];
+    return `<fieldset class="visual-editor-section"><legend>Answer choices</legend><div id="visual-choice-list" class="visual-choice-list">${options.map((option, index) => `<div class="visual-choice-row" data-choice-index="${index}" draggable="true"><span class="visual-choice-drag" aria-hidden="true">⋮⋮</span><input class="visual-choice-text" value="${escapeHtml(String(option))}" aria-label="Answer choice ${index + 1}"><label class="visual-choice-correct"><input type="radio" name="visual-correct-choice" value="${index}" ${Number(config.correctAnswer) === index ? "checked" : ""}> Correct</label><button type="button" class="btn danger small" data-visual-remove-choice="${index}" ${options.length <= 2 ? "disabled" : ""}>Remove</button></div>`).join("")}</div><button type="button" class="btn secondary small" id="visual-add-choice">Add answer choice</button></fieldset>`;
+  }
+  if (type === "multiple-selection") {
+    const options = Array.isArray(config.options) ? config.options : [];
+    const correct = Array.isArray(config.correctAnswers) ? config.correctAnswers : [];
+    return `<fieldset class="visual-editor-section"><legend>Choices and correct responses</legend><div id="visual-choice-list" class="visual-choice-list">${options.map((option, index) => `<div class="visual-choice-row" data-choice-index="${index}" draggable="true"><span class="visual-choice-drag" aria-hidden="true">⋮⋮</span><input class="visual-choice-text" value="${escapeHtml(String(option))}" aria-label="Choice ${index + 1}"><label class="visual-choice-correct"><input type="checkbox" value="${index}" ${correct.includes(index) ? "checked" : ""}> Correct</label><button type="button" class="btn danger small" data-visual-remove-choice="${index}">Remove</button></div>`).join("")}</div><button type="button" class="btn secondary small" id="visual-add-choice">Add choice</button></fieldset>`;
+  }
+  if (type === "sorting") {
+    const items = Array.isArray(config.items) ? config.items : [];
+    return `<fieldset class="visual-editor-section"><legend>Correct sequence</legend><p class="muted">Arrange items in the required learning order. Learners receive the same items in a shuffled starting position.</p><ol id="visual-sort-list" class="visual-sort-editor">${items.map((item, index) => `<li draggable="true" data-sort-id="${escapeHtml(item.id)}"><span>${escapeHtml(item.label)}</span><input class="visual-sort-label" value="${escapeHtml(item.label)}" aria-label="Sortable item ${index + 1}"><button type="button" class="btn secondary small" data-sort-edit-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Move item up">↑</button><button type="button" class="btn secondary small" data-sort-edit-direction="1" ${index === items.length - 1 ? "disabled" : ""} aria-label="Move item down">↓</button><button type="button" class="btn danger small" data-sort-remove="${escapeHtml(item.id)}">Remove</button></li>`).join("")}</ol><button type="button" class="btn secondary small" id="visual-add-sort-item">Add sortable item</button></fieldset>`;
+  }
+  if (type === "matching") {
+    const pairs = Array.isArray(config.pairs) ? config.pairs : [];
+    return `<fieldset class="visual-editor-section"><legend>Matching pairs</legend><div id="visual-match-list" class="visual-match-list">${pairs.map((pair, index) => `<div class="visual-match-row" data-pair-id="${escapeHtml(pair.id)}"><input class="visual-match-left" value="${escapeHtml(pair.left)}" aria-label="Left item ${index + 1}"><span aria-hidden="true">→</span><input class="visual-match-right" value="${escapeHtml(pair.right)}" aria-label="Right item ${index + 1}"><button type="button" class="btn danger small" data-match-remove="${escapeHtml(pair.id)}">Remove</button></div>`).join("")}</div><button type="button" class="btn secondary small" id="visual-add-match">Add matching pair</button></fieldset>`;
+  }
+  return "";
+}
+
+function visualHotspotMarkup(config) {
+  const hotspots = Array.isArray(config.hotspots) ? config.hotspots : [];
+  return `<fieldset class="visual-editor-section"><legend>Hotspots</legend>
+    <p class="muted">Click on the selected image to add a hotspot. Locations use normalized coordinates for responsive layouts.</p>
+    <div id="visual-hotspot-canvas" class="visual-hotspot-canvas"><div class="visual-hotspot-placeholder">Select or upload an image first.</div></div>
+    <div id="visual-hotspot-list" class="visual-hotspot-list">${hotspots.map((spot, index) => `<div class="visual-hotspot-row" data-hotspot-id="${escapeHtml(spot.id)}"><input class="visual-hotspot-label" value="${escapeHtml(spot.label || `Hotspot ${index + 1}`)}" aria-label="Hotspot label"><select class="visual-hotspot-correct" aria-label="Hotspot classification"><option value="true" ${spot.correct !== false ? "selected" : ""}>Correct area</option><option value="false" ${spot.correct === false ? "selected" : ""}>Incorrect area</option></select><input class="visual-hotspot-feedback" value="${escapeHtml(spot.feedback || "")}" aria-label="Hotspot feedback" placeholder="Individual feedback"><button type="button" class="btn danger small" data-hotspot-remove="${escapeHtml(spot.id)}">Remove</button></div>`).join("")}</div>
+  </fieldset>`;
+}
+
+function visualScenarioMarkup(config) {
+  const steps = Array.isArray(config.steps) ? config.steps : [];
+  const startStepId = config.startStepId || steps[0]?.id || "";
+  return `<fieldset class="visual-editor-section"><legend>Branching scenario</legend>
+    <div class="form-grid"><div class="field"><label for="visual-scenario-start">Starting step</label><select id="visual-scenario-start"><option value="">Choose start</option>${steps.map((step) => `<option value="${escapeHtml(step.id)}" ${step.id === startStepId ? "selected" : ""}>${escapeHtml(step.title || step.id)}</option>`).join("")}</select></div><div class="field"><label for="visual-scenario-completion">Completion condition</label><select id="visual-scenario-completion"><option value="preferred">Preferred choice completes activity</option><option value="any">Any complete outcome completes activity</option><option value="end">Reach an ending step</option></select></div></div>
+    <div id="visual-scenario-steps" class="visual-scenario-steps">${steps.map((step, stepIndex) => `<article class="visual-scenario-step" data-step-id="${escapeHtml(step.id)}"><div class="visual-scenario-step-head"><strong>Step ${stepIndex + 1}</strong><button type="button" class="btn danger small" data-scenario-remove-step="${escapeHtml(step.id)}" ${steps.length <= 1 ? "disabled" : ""}>Remove step</button></div><div class="form-grid"><div class="field"><label>Step title</label><input class="visual-step-title" value="${escapeHtml(step.title || "")}"></div><div class="field full"><label>Scenario text</label><textarea class="visual-step-body" rows="3">${escapeHtml(step.body || step.text || "")}</textarea></div><div class="field full"><label>Step options</label><div class="visual-scenario-choices">${(step.choices || []).map((choice, choiceIndex) => `<div class="visual-scenario-choice" data-choice-id="${escapeHtml(choice.id)}"><input class="visual-choice-label" value="${escapeHtml(choice.label || "")}" aria-label="Choice ${choiceIndex + 1}" placeholder="Decision label"><input class="visual-choice-consequence" value="${escapeHtml(choice.consequence || "")}" aria-label="Consequences" placeholder="Consequence"><input class="visual-choice-feedback" value="${escapeHtml(choice.feedback || "")}" aria-label="Feedback" placeholder="Feedback"><select class="visual-choice-outcome" aria-label="Outcome"><option value="correct" ${choice.outcome === "correct" ? "selected" : ""}>Correct</option><option value="incorrect" ${choice.outcome === "incorrect" ? "selected" : ""}>Incorrect</option><option value="alternative" ${choice.outcome === "alternative" || !choice.outcome ? "selected" : ""}>Alternative</option></select><select class="visual-choice-next" aria-label="Next step"><option value="">End scenario</option>${steps.map((next) => `<option value="${escapeHtml(next.id)}" ${choice.nextStepId === next.id ? "selected" : ""}>${escapeHtml(next.title || next.id)}</option>`).join("")}</select><button type="button" class="btn danger small" data-scenario-remove-choice="${escapeHtml(choice.id)}">Remove</button></div>`).join("")}</div><button type="button" class="btn secondary small" data-scenario-add-choice="${escapeHtml(step.id)}">Add choice</button></div></div></article>`).join("")}</div>
+    <button type="button" class="btn secondary" id="visual-add-scenario-step">Add scenario step</button>
+  </fieldset>`;
+}
+
+function visualEditorMarkup(course, component) {
+  const type = component?.type;
+  const config = component?.config || defaultVisualConfig(type);
+  const catalog = visualComponentCatalog().find((item) => item.type === type);
+  return `<div class="visual-editor-head"><div><span class="visual-component-icon">${catalog?.icon || "•"}</span><div><strong>Edit ${escapeHtml(catalog?.label || type)}</strong><small class="muted">Visual configuration</small></div></div><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Close</button></div>
+    <div class="form-grid visual-editor-fields">
+      <div class="field"><label for="visual-component-title">Component title</label><input id="visual-component-title" value="${escapeHtml(component?.title || catalog?.label || "")}"></div>
+      <div class="field"><label for="visual-component-type">Component type</label><select id="visual-component-type">${visualComponentCatalog().map((item) => `<option value="${item.type}" ${item.type === type ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}</select></div>
+      <div class="field full"><label for="visual-component-instructions">Instructions</label><textarea id="visual-component-instructions" rows="3">${escapeHtml(config.body || config.text || "")}</textarea></div>
+      ${type === "text" ? `<div class="field full"><label for="visual-text-content">Lesson text</label><textarea id="visual-text-content" rows="8">${escapeHtml(config.text || config.body || "")}</textarea></div>` : ""}
+      ${visualEditorMediaMarkup(course, type, config)}
+      ${type === "true-false" ? `<div class="field full"><label for="visual-true-false-statement">Statement</label><textarea id="visual-true-false-statement" rows="3">${escapeHtml(config.statement || "")}</textarea></div><div class="field full"><label>Correct response</label><div class="visual-inline-options"><label><input type="radio" name="visual-true-false-answer" value="true" ${config.correctAnswer !== false ? "checked" : ""}> True</label><label><input type="radio" name="visual-true-false-answer" value="false" ${config.correctAnswer === false ? "checked" : ""}> False</label></div></div>` : ""}
+      ${visualChoiceListMarkup(type, config)}
+      ${type === "hotspot" ? visualHotspotMarkup(config) : ""}
+      ${type === "scenario" ? visualScenarioMarkup(config) : ""}
+      ${["multiple-choice", "true-false", "multiple-selection", "sorting", "hotspot", "scenario", "matching"].includes(type) ? `<div class="field full"><label for="visual-correct-feedback">Correct feedback</label><textarea id="visual-correct-feedback" rows="2">${escapeHtml(config.correctFeedback || "")}</textarea></div><div class="field full"><label for="visual-incorrect-feedback">Incorrect feedback</label><textarea id="visual-incorrect-feedback" rows="2">${escapeHtml(config.incorrectFeedback || "")}</textarea></div>` : ""}
+      <div class="field full visual-builder-checks"><label class="checkbox"><input id="visual-component-required" type="checkbox" ${component?.required ? "checked" : ""}> Required for assessment access</label><label class="checkbox"><input id="visual-allow-incorrect" type="checkbox" ${config.allowIncorrectComplete ? "checked" : ""}> Allow completion after an incorrect response</label><label class="checkbox"><input id="visual-retry-enabled" type="checkbox" ${config.retryEnabled !== false ? "checked" : ""}> Allow learners to retry</label></div>
+    </div>
+    <div class="notice error" id="visual-editor-errors" role="alert" hidden></div>
+    <div class="actions visual-editor-actions"><button type="button" class="btn secondary" data-course-action="preview-current-interactive">Preview component</button><button type="button" class="btn" data-course-action="save-visual-interactive" ${component?.id ? "" : ""}>${component?.id ? "Save changes" : "Add component"}</button></div>`;
+}
+
+function openVisualInteractiveEditor(course, component = null, type = component?.type || null) {
+  if (!type) return;
+  const draft = component ? { ...component, config: JSON.parse(JSON.stringify(component.config || defaultVisualConfig(type))) } : { id: null, title: visualComponentName(type), type, required: false, config: defaultVisualConfig(type) };
+  visualInteractiveDraft = draft;
+  visualInteractiveDirty = false;
+  const panel = document.querySelector("#interactive-editor-panel");
+  if (!panel) return;
+  panel.hidden = false;
+  panel.innerHTML = visualEditorMarkup(course, draft);
+  visualInteractiveSnapshot = JSON.stringify(draft);
+  refreshVisualMediaPreview(course, draft.type, draft.config);
+  refreshVisualHotspotCanvas();
+}
+
+function refreshVisualMediaPreview(course, type, config) {
+  const preview = document.querySelector("#visual-media-preview");
+  if (!preview) return;
+  const url = config.mediaUrl || config.imageUrl || config.videoUrl || "";
+  if (!url) { preview.innerHTML = '<span class="muted">No media selected.</span>'; return; }
+  if (type === "video") preview.innerHTML = `<video controls src="${escapeHtml(url)}" aria-label="Uploaded video preview"></video>`;
+  else preview.innerHTML = `<img src="${escapeHtml(url)}" alt="${escapeHtml(config.alt || "Selected media preview")}">`;
+}
+
+function refreshVisualHotspotCanvas() {
+  const canvas = document.querySelector("#visual-hotspot-canvas");
+  if (!canvas) return;
+  const config = visualInteractiveDraft?.config || {};
+  const url = config.mediaUrl || config.imageUrl || "";
+  if (!url) { canvas.innerHTML = '<div class="visual-hotspot-placeholder">Select or upload an image first.</div>'; return; }
+  const hotspots = Array.isArray(config.hotspots) ? config.hotspots : [];
+  canvas.innerHTML = `<img src="${escapeHtml(url)}" alt="${escapeHtml(config.alt || "Hotspot authoring image")}"><div class="visual-hotspot-overlay">${hotspots.map((spot) => `<button type="button" class="visual-hotspot-marker ${spot.correct === false ? "incorrect" : "correct"}" style="left:${Number(spot.x) * 100}%;top:${Number(spot.y) * 100}%;width:${Number(spot.width || .1) * 100}%;height:${Number(spot.height || .1) * 100}%" data-hotspot-id="${escapeHtml(spot.id)}" aria-label="${escapeHtml(spot.label || "Hotspot")}"></button>`).join("")}</div>`;
 }
 
 async function submitBackendCourseForm(form) {
@@ -995,42 +1161,239 @@ async function submitBackendCourseForm(form) {
   }
 }
 
+function showVisualEditorError(message) {
+  const target = document.querySelector("#visual-editor-errors");
+  if (!target) return;
+  target.hidden = false;
+  target.textContent = message;
+}
+
+function collectVisualInteractiveDraft() {
+  if (!visualInteractiveDraft) throw new Error("Open a component before saving.");
+  const draft = JSON.parse(JSON.stringify(visualInteractiveDraft));
+  draft.title = document.querySelector("#visual-component-title")?.value.trim() || "";
+  draft.type = document.querySelector("#visual-component-type")?.value || draft.type;
+  draft.required = document.querySelector("#visual-component-required")?.checked === true;
+  const config = draft.config && typeof draft.config === "object" ? draft.config : {};
+  config.body = document.querySelector("#visual-component-instructions")?.value.trim() || "";
+  config.allowIncorrectComplete = document.querySelector("#visual-allow-incorrect")?.checked === true;
+  config.retryEnabled = document.querySelector("#visual-retry-enabled")?.checked !== false;
+  config.correctFeedback = document.querySelector("#visual-correct-feedback")?.value.trim() || "";
+  config.incorrectFeedback = document.querySelector("#visual-incorrect-feedback")?.value.trim() || "";
+
+  if (draft.type === "text") config.text = document.querySelector("#visual-text-content")?.value.trim() || config.body;
+  if (draft.type === "image" || draft.type === "video" || draft.type === "hotspot") {
+    const selectedUrl = document.querySelector("#visual-media-select")?.value || "";
+    if (selectedUrl) config.mediaUrl = selectedUrl;
+    if (draft.type === "image") config.imageUrl = config.mediaUrl || config.imageUrl || "";
+    if (draft.type === "video") config.videoUrl = config.mediaUrl || config.videoUrl || "";
+    if (draft.type === "hotspot") config.imageUrl = config.mediaUrl || config.imageUrl || "";
+  }
+  if (draft.type === "image" || draft.type === "hotspot") config.alt = document.querySelector("#visual-media-alt")?.value.trim() || "";
+  if (draft.type === "video") config.description = document.querySelector("#visual-media-description")?.value.trim() || "";
+
+  if (draft.type === "true-false") {
+    config.statement = document.querySelector("#visual-true-false-statement")?.value.trim() || "";
+    config.correctAnswer = document.querySelector("input[name='visual-true-false-answer']:checked")?.value === "true";
+  }
+  if (draft.type === "multiple-choice") {
+    config.options = [...document.querySelectorAll("#visual-choice-list .visual-choice-text")].map((input) => input.value.trim()).filter(Boolean);
+    const checked = document.querySelector("input[name='visual-correct-choice']:checked")?.value;
+    config.correctAnswer = checked === undefined ? -1 : Number(checked);
+  }
+  if (draft.type === "multiple-selection") {
+    config.options = [...document.querySelectorAll("#visual-choice-list .visual-choice-text")].map((input) => input.value.trim()).filter(Boolean);
+    config.correctAnswers = [...document.querySelectorAll("#visual-choice-list .visual-choice-correct input:checked")].map((input) => Number(input.value));
+  }
+  if (draft.type === "sorting") {
+    config.items = [...document.querySelectorAll("#visual-sort-list li")].map((row, index) => ({ id: row.dataset.sortId || `item-${index + 1}`, label: row.querySelector(".visual-sort-label")?.value.trim() || "" })).filter((item) => item.label);
+    config.correctOrder = config.items.map((item) => item.id);
+  }
+  if (draft.type === "hotspot") {
+    const existing = Array.isArray(config.hotspots) ? config.hotspots : [];
+    config.hotspots = [...document.querySelectorAll("#visual-hotspot-list .visual-hotspot-row")].map((row, index) => {
+      const previous = existing.find((spot) => spot.id === row.dataset.hotspotId) || {};
+      return { ...previous, id: row.dataset.hotspotId, label: row.querySelector(".visual-hotspot-label")?.value.trim() || `Hotspot ${index + 1}`, correct: row.querySelector(".visual-hotspot-correct")?.value === "true", feedback: row.querySelector(".visual-hotspot-feedback")?.value.trim() || "", x: Number(previous.x || .5), y: Number(previous.y || .5), width: Number(previous.width || .1), height: Number(previous.height || .1) };
+    });
+    config.correctHotspots = config.hotspots.filter((spot) => spot.correct).map((spot) => spot.id);
+  }
+  if (draft.type === "matching") {
+    config.pairs = [...document.querySelectorAll("#visual-match-list .visual-match-row")].map((row, index) => ({ id: row.dataset.pairId, left: row.querySelector(".visual-match-left")?.value.trim() || "", right: row.querySelector(".visual-match-right")?.value.trim() || "" })).filter((pair) => pair.left && pair.right);
+    config.rightOptions = config.pairs.map((pair, index) => ({ id: `right-${index + 1}-${pair.id}`, label: pair.right }));
+    config.correctPairs = Object.fromEntries(config.pairs.map((pair, index) => [pair.id, config.rightOptions[index].id]));
+  }
+  if (draft.type === "scenario") {
+    config.steps = [...document.querySelectorAll("#visual-scenario-steps .visual-scenario-step")].map((stepRow) => {
+      const stepId = stepRow.dataset.stepId;
+      return {
+        id: stepId,
+        title: stepRow.querySelector(".visual-step-title")?.value.trim() || "",
+        body: stepRow.querySelector(".visual-step-body")?.value.trim() || "",
+        mediaUrl: config.steps?.find((step) => step.id === stepId)?.mediaUrl || "",
+        choices: [...stepRow.querySelectorAll(".visual-scenario-choice")].map((choiceRow) => ({
+          id: choiceRow.dataset.choiceId,
+          label: choiceRow.querySelector(".visual-choice-label")?.value.trim() || "",
+          consequence: choiceRow.querySelector(".visual-choice-consequence")?.value.trim() || "",
+          feedback: choiceRow.querySelector(".visual-choice-feedback")?.value.trim() || "",
+          outcome: choiceRow.querySelector(".visual-choice-outcome")?.value || "alternative",
+          nextStepId: choiceRow.querySelector(".visual-choice-next")?.value || ""
+        }))
+      };
+    });
+    config.startStepId = document.querySelector("#visual-scenario-start")?.value || (config.steps?.[0]?.id || "");
+    config.completionCondition = document.querySelector("#visual-scenario-completion")?.value || "preferred";
+    const firstStep = config.steps.find((step) => step.id === config.startStepId) || config.steps[0];
+    const preferred = firstStep?.choices?.find((choice) => choice.outcome === "correct") || firstStep?.choices?.[0];
+    config.correctChoice = preferred?.id || "";
+  }
+  draft.config = config;
+  visualInteractiveDraft = draft;
+  return draft;
+}
+
+function validateVisualInteractiveDraft(draft) {
+  if (!draft.title) return "Enter a component title.";
+  const config = draft.config || {};
+  if (draft.type === "text" && !(config.text || config.body)) return "Enter lesson text.";
+  if ((draft.type === "image" || draft.type === "hotspot") && !(config.mediaUrl || config.imageUrl)) return "Select or upload an image.";
+  if (draft.type === "video" && !(config.mediaUrl || config.videoUrl)) return "Select or upload a video.";
+  if (draft.type === "multiple-choice" && (config.options?.length < 2 || config.correctAnswer < 0)) return "Provide at least two answers and select one correct answer.";
+  if (draft.type === "true-false" && !String(config.statement || "").trim()) return "Enter a true/false statement.";
+  if (draft.type === "multiple-selection" && (config.options?.length < 2 || !config.correctAnswers?.length)) return "Provide at least two choices and select at least one correct choice.";
+  if (draft.type === "sorting" && config.items?.length < 2) return "Add at least two sortable items.";
+  if (draft.type === "hotspot" && (!config.hotspots?.length || !config.correctHotspots?.length)) return "Add at least one hotspot and identify at least one correct area.";
+  if (draft.type === "matching" && config.pairs?.length < 2) return "Add at least two matching pairs.";
+  if (draft.type === "scenario") {
+    const steps = config.steps || [];
+    if (!steps.length) return "Add at least one scenario step.";
+    if (!config.startStepId || !steps.some((step) => step.id === config.startStepId)) return "Choose a valid starting scenario step.";
+    const ids = new Set(steps.map((step) => step.id));
+    for (const step of steps) {
+      if (!String(step.title || "").trim() || !String(step.body || "").trim()) return "Enter a title and scenario text for every step.";
+      for (const choice of step.choices || []) if (choice.nextStepId && !ids.has(choice.nextStepId)) return "Remove broken references from scenario choices.";
+    }
+  }
+  return "";
+}
+
+async function uploadVisualMedia(courseId, file) {
+  if (!file) return;
+  const status = document.querySelector("#visual-upload-status");
+  const progress = document.querySelector("#visual-upload-progress");
+  const allowedImages = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"];
+  const allowedVideos = ["video/mp4", "video/webm"];
+  if (!allowedImages.includes(file.type) && !allowedVideos.includes(file.type)) throw new Error("Choose an approved image or video file.");
+  if (file.size > 300 * 1024 * 1024) throw new Error("Media exceeds the 300 MB upload limit.");
+  if (status) status.textContent = "Uploading securely…";
+  if (progress) { progress.hidden = false; progress.value = 0; }
+  const metadata = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/content`, { method: "POST", body: { title: file.name, fileName: file.name, mimeType: file.type, size: file.size, required: false } });
+  const url = `/api/courses/${encodeURIComponent(courseId)}/content/${encodeURIComponent(metadata.contentId)}/file`;
+  await new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url, true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
+    xhr.setRequestHeader("x-file-name", encodeURIComponent(file.name));
+    xhr.upload.addEventListener("progress", (event) => { if (progress && event.lengthComputable) progress.value = Math.round(event.loaded / event.total * 100); });
+    xhr.addEventListener("load", () => xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.responseText) : reject(new Error("The media upload failed.")));
+    xhr.addEventListener("error", () => reject(new Error("The media upload could not reach the server.")));
+    xhr.send(file);
+  });
+  if (progress) progress.value = 100;
+  if (status) status.textContent = "Upload complete.";
+  return url;
+}
+
+function visualPreviewMarkup(draft) {
+  const config = draft.config || {};
+  const body = escapeHtml(config.body || config.text || config.instruction || "");
+  let controls = "";
+  if (draft.type === "multiple-choice") controls = (config.options || []).map((option, index) => `<label class="interactive-option"><input type="radio" name="preview-answer" data-correct="${Number(config.correctAnswer) === index ? "true" : "false"}"> ${escapeHtml(option)}</label>`).join("");
+  if (draft.type === "true-false") controls = ["True", "False"].map((label) => `<label class="interactive-option"><input type="radio" name="preview-answer" data-correct="${(label === "True") === config.correctAnswer ? "true" : "false"}"> ${label}</label>`).join("");
+  if (draft.type === "multiple-selection") controls = (config.options || []).map((option, index) => `<label class="interactive-option"><input type="checkbox" data-correct="${config.correctAnswers?.includes(index) ? "true" : "false"}"> ${escapeHtml(option)}</label>`).join("");
+  if (draft.type === "sorting") controls = `<ol class="interactive-sort-list" data-preview-sort>${(config.items || []).map((item, index) => `<li data-preview-sort-id="${escapeHtml(item.id)}"><span>${escapeHtml(item.label)}</span><button type="button" class="btn secondary small" data-preview-sort-direction="-1" ${index === 0 ? "disabled" : ""} aria-label="Move preview item up">↑</button><button type="button" class="btn secondary small" data-preview-sort-direction="1" ${index === (config.items || []).length - 1 ? "disabled" : ""} aria-label="Move preview item down">↓</button></li>`).join("")}</ol>`;
+  if (draft.type === "hotspot") controls = `${config.imageUrl ? `<div class="visual-preview-hotspot"><img src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || draft.title)}"><div class="visual-hotspot-overlay">${(config.hotspots || []).map((spot) => `<button type="button" class="visual-hotspot-marker ${spot.correct === false ? "incorrect" : "correct"}" style="left:${Number(spot.x) * 100}%;top:${Number(spot.y) * 100}%;width:${Number(spot.width || .1) * 100}%;height:${Number(spot.height || .1) * 100}%" data-preview-hotspot-id="${escapeHtml(spot.id)}" data-preview-hotspot-correct="${spot.correct === false ? "false" : "true"}" aria-label="${escapeHtml(spot.label)}" aria-pressed="false"></button>`).join("")}</div></div>` : '<p class="muted">No image configured.</p>'}`;
+  if (draft.type === "scenario") {
+    const start = config.steps?.find((step) => step.id === config.startStepId) || config.steps?.[0];
+    controls = start ? `<section class="branching-scenario visual-preview-scenario" data-preview-start-step="${escapeHtml(start.id)}"><h3>${escapeHtml(start.title)}</h3><p>${escapeHtml(start.body).replaceAll("\n", "<br>")}</p><div class="branching-choices">${(start.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-preview-scenario-choice="${escapeHtml(choice.id)}" data-preview-scenario-next="${escapeHtml(choice.nextStepId || "")}" data-preview-scenario-outcome="${escapeHtml(choice.outcome || "alternative")}"><strong>${escapeHtml(choice.label)}</strong><span>${escapeHtml(choice.consequence || choice.feedback || "")}</span></button>`).join("")}</div><div class="branching-feedback" aria-live="polite"></div></section>` : (config.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-preview-scenario-choice="${escapeHtml(choice.id)}" data-preview-scenario-outcome="${escapeHtml(choice.outcome || "alternative")}"><strong>${escapeHtml(choice.label)}</strong><span>${escapeHtml(choice.consequence || choice.feedback || "")}</span></button>`).join("");
+  }
+  if (draft.type === "matching") controls = (config.pairs || []).map((pair, pairIndex) => `<label class="interactive-match"><span>${escapeHtml(pair.left)}</span><select data-preview-match-key="${escapeHtml(pair.id)}" data-preview-match-index="${pairIndex}"><option value="">Choose a match</option>${(config.rightOptions || []).map((right) => `<option value="${escapeHtml(right.id)}" data-preview-right="${escapeHtml(right.label)}">${escapeHtml(right.label)}</option>`).join("")}</select></label>`).join("");
+  if (draft.type === "image") controls = config.imageUrl ? `<img class="interactive-image" src="${escapeHtml(config.imageUrl)}" alt="${escapeHtml(config.alt || draft.title)}">` : "";
+  if (draft.type === "video") controls = config.videoUrl ? `<video class="interactive-video" controls src="${escapeHtml(config.videoUrl)}" aria-label="${escapeHtml(config.description || draft.title)}"></video>` : "";
+  if (draft.type === "text") controls = `<div class="interactive-instruction">${escapeHtml(config.text || body)}</div>`;
+  return `<div data-preview-mode="developer" data-preview-type="${escapeHtml(draft.type)}"><div class="notice warning">Developer preview · no learner record is modified</div><div class="viewer-title"><span class="tag">${escapeHtml(visualComponentName(draft.type))}</span><h2>${escapeHtml(draft.title)}</h2></div>${body ? `<p>${body}</p>` : ""}<div class="interactive-controls">${controls}</div><div class="actions"><button type="button" class="btn preview-check-answer">${["text", "image", "video"].includes(draft.type) ? "Mark reviewed" : "Check response"}</button></div><div class="notice preview-feedback" hidden></div></div>`;
+}
+
 async function handleCourseAction(target) {
   const action = target.dataset.courseAction;
-  const courseId = target.dataset.courseId;
-  const course = backendCourses.find((item) => item.id === courseId);
+  const courseId = target.dataset.courseId || dialog.querySelector("#visual-interactive-builder")?.dataset.courseId;
+  let course = backendCourses.find((item) => item.id === courseId);
   try {
     if (action === "import-local") {
       if (!window.confirm("Import this browser's prototype courses, personnel, assignments, and completions to the server? Nothing is deleted and a JSON backup downloads first.")) return;
       target.disabled = true;
       await importLocalWorkspace();
     }
-    if (action === "add-interactive") {
-      const title = dialog.querySelector("#interactive-title")?.value.trim();
-      const type = dialog.querySelector("#interactive-type")?.value;
-      const configText = dialog.querySelector("#interactive-config")?.value.trim() || "{}";
-      if (!title) throw new Error("Enter an interactive component title.");
-      let config;
-      try { config = JSON.parse(configText); } catch { throw new Error("Interactive component configuration must be valid JSON."); }
-      const required = dialog.querySelector("#interactive-required")?.checked === true;
-      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive`, { method: "POST", body: { title, type, config, required } });
-      notify("Interactive component added.");
-      backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
-      backendCourseForm(result.course);
+    if (action === "new-interactive") {
+      const fresh = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
+      openVisualInteractiveEditor(fresh.course, null, target.dataset.componentType);
     }
     if (action === "edit-interactive") {
       const component = course?.interactive?.find((item) => item.id === target.dataset.componentId);
-      if (!component) throw new Error("Interactive component not found.");
-      const title = window.prompt("Component title", component.title);
-      if (title === null) return;
-      const configText = window.prompt("Component configuration JSON", JSON.stringify(component.config, null, 2));
-      if (configText === null) return;
-      let config;
-      try { config = JSON.parse(configText); } catch { throw new Error("Interactive component configuration must be valid JSON."); }
-      const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(component.id)}`, { method: "PATCH", body: { title: title.trim(), type: component.type, config, required: component.required } });
-      notify("Interactive component updated.");
+      if (!component) {
+        const fresh = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
+        course = fresh.course;
+        const found = course.interactive.find((item) => item.id === target.dataset.componentId);
+        if (found) openVisualInteractiveEditor(course, found, found.type);
+        return;
+      }
+      openVisualInteractiveEditor(course, component, component.type);
+    }
+    if (action === "close-interactive-editor") {
+      const previewPanel = document.querySelector("[data-preview-panel]");
+      if (!previewPanel && visualInteractiveDirty && !window.confirm("Discard unsaved component changes?")) return;
+      document.querySelector("#interactive-editor-panel").hidden = true;
+      visualInteractiveDraft = null;
+      visualInteractiveDirty = false;
+    }
+    if (action === "save-visual-interactive") {
+      let draft;
+      try { draft = collectVisualInteractiveDraft(); } catch (error) { showVisualEditorError(error.message); return; }
+      const validation = validateVisualInteractiveDraft(draft);
+      if (validation) { showVisualEditorError(validation); return; }
+      const result = draft.id
+        ? await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(draft.id)}`, { method: "PATCH", body: { title: draft.title, type: draft.type, config: draft.config, required: draft.required } })
+        : await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive`, { method: "POST", body: { title: draft.title, type: draft.type, config: draft.config, required: draft.required } });
+      notify(draft.id ? "Interactive component updated." : "Interactive component added.");
+      visualInteractiveDraft = null;
+      visualInteractiveDirty = false;
       backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
       backendCourseForm(result.course);
+    }
+    if (action === "preview-current-interactive") {
+      const draft = collectVisualInteractiveDraft();
+      const validation = validateVisualInteractiveDraft(draft);
+      if (validation) { showVisualEditorError(validation); return; }
+      const panel = document.querySelector("#interactive-editor-panel");
+      if (panel) panel.innerHTML = `<div id="visual-individual-preview" data-preview-panel="individual"><div class="actions"><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Back to editor</button></div>${visualPreviewMarkup(draft)}</div>`;
+    }
+    if (action === "preview-interactive") {
+      const component = course?.interactive?.find((item) => item.id === target.dataset.componentId);
+      if (component) {
+        const panel = document.querySelector("#interactive-editor-panel");
+        if (panel) { panel.hidden = false; panel.innerHTML = `<div id="visual-individual-preview" data-preview-panel="individual"><div class="actions"><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Back to editor</button></div>${visualPreviewMarkup({ title: component.title, type: component.type, config: component.config, required: component.required })}</div>`; }
+      }
+    }
+    if (action === "preview-course-interactive") {
+      const panel = document.querySelector("#interactive-editor-panel");
+      if (panel) { panel.hidden = false; panel.innerHTML = '<div class="notice warning">Developer course preview · loading components.</div><div class="actions"><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Back to editor</button></div>'; }
+      const fresh = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}`);
+      const components = fresh.course.interactive || [];
+      const previewPanel = document.querySelector("#interactive-editor-panel");
+      if (previewPanel) {
+        previewPanel.hidden = false;
+        previewPanel.innerHTML = `<div id="visual-course-preview" data-preview-panel="course"><div class="actions"><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Back to editor</button></div><div class="notice warning">Developer course preview · no learner record, progress, score, achievement, or notification is modified.</div>${components.map((item, index) => `<section class="visual-course-preview-step"><strong>${index + 1}. ${escapeHtml(item.title)}</strong>${visualPreviewMarkup({ title: item.title, type: item.type, config: item.config, required: item.required }).replace(/<div class="notice warning">Developer preview · no learner record is modified<\/div>/, '')}</section>`).join("") || '<p class="muted">No interactive components have been added.</p>'}</div>`;
+      }
     }
     if (action === "duplicate-interactive") {
       const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(target.dataset.componentId)}/duplicate`, { method: "POST" });
@@ -3302,7 +3665,12 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (target?.hasAttribute("data-assignment-due") && backendMode) changeBackendAssignmentDueDate(target.dataset.assignmentDue);
-  if (target?.hasAttribute("data-close-dialog")) dialog.close();
+  if (target?.hasAttribute("data-close-dialog")) {
+    if (visualInteractiveDirty && visualInteractiveDraft && !window.confirm("Discard unsaved component changes?")) return;
+    visualInteractiveDirty = false;
+    visualInteractiveDraft = null;
+    dialog.close();
+  }
   if (target?.hasAttribute("data-download-certificate")) {
     const assignment = assignmentFor(target.dataset.downloadCertificate);
     const url = URL.createObjectURL(new Blob([certificateHtml(assignment)], { type: "text/html" }));
@@ -3559,7 +3927,227 @@ async function uploadBackendCourseFiles(input) {
   }
 }
 
+let visualDragId = "";
+
+document.addEventListener("dragstart", (event) => {
+  const component = event.target.closest(".visual-component-card");
+  if (component) { visualDragId = component.dataset.visualComponentId; component.classList.add("dragging"); event.dataTransfer?.setData("text/plain", visualDragId); }
+  const reorderRow = event.target.closest(".visual-choice-row, .visual-sort-editor li, .visual-match-row");
+  if (reorderRow) reorderRow.classList.add("dragging");
+});
+
+document.addEventListener("dragover", (event) => {
+  if (event.target.closest(".visual-component-list, #visual-choice-list, #visual-sort-list, #visual-match-list")) event.preventDefault();
+});
+
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  const component = event.target.closest(".visual-component-card");
+  if (component && visualDragId) {
+    const list = component.parentElement;
+    const dragged = [...list.querySelectorAll(".visual-component-card")].find((row) => row.dataset.visualComponentId === visualDragId);
+    if (dragged) {
+      list.insertBefore(dragged, component);
+      const courseId = dialog.querySelector("#visual-interactive-builder")?.dataset.courseId;
+      const ids = [...list.querySelectorAll(".visual-component-card")].map((row) => row.dataset.visualComponentId);
+      if (courseId) apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive-order`, { method: "PATCH", body: { componentIds: ids } }).then(({ course }) => {
+        backendCourses = backendCourses.map((item) => (item.id === course.id ? course : item));
+        notify("Component order saved.");
+      }).catch((error) => notify(error.message));
+    }
+  }
+  const reorderRow = event.target.closest(".visual-choice-row, .visual-sort-editor li, .visual-match-row");
+  const draggedRow = document.querySelector(".dragging");
+  if (reorderRow && draggedRow && draggedRow !== reorderRow && draggedRow.parentElement === reorderRow.parentElement) reorderRow.parentElement.insertBefore(draggedRow, reorderRow);
+  document.querySelectorAll(".dragging").forEach((row) => row.classList.remove("dragging"));
+  visualDragId = "";
+});
+
+document.addEventListener("dragend", () => {
+  document.querySelectorAll(".dragging").forEach((row) => row.classList.remove("dragging"));
+  visualDragId = "";
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.closest("#interactive-editor-panel")) visualInteractiveDirty = true;
+});
+
+document.addEventListener("click", (event) => {
+  const target = event.target;
+  const previewSortDirection = target.closest?.("[data-preview-sort-direction]");
+  if (previewSortDirection) {
+    const row = previewSortDirection.closest("li");
+    const direction = Number(previewSortDirection.dataset.previewSortDirection);
+    if (direction < 0 && row?.previousElementSibling) row.parentElement.insertBefore(row, row.previousElementSibling);
+    if (direction > 0 && row?.nextElementSibling) row.parentElement.insertBefore(row.nextElementSibling, row);
+  }
+  const previewHotspot = target.closest?.("[data-preview-hotspot-id]");
+  if (previewHotspot) {
+    previewHotspot.setAttribute("aria-pressed", previewHotspot.getAttribute("aria-pressed") === "true" ? "false" : "true");
+  }
+  const previewScenario = target.closest?.("[data-preview-scenario-choice]");
+  if (previewScenario) {
+    const section = previewScenario.closest(".visual-preview-scenario");
+    if (section) {
+      const outcome = previewScenario.dataset.previewScenarioOutcome;
+      const feedback = section.querySelector(".branching-feedback");
+      if (feedback) feedback.textContent = outcome === "correct" ? "Correct path selected." : outcome === "incorrect" ? "Incorrect consequence: review the scenario and try another choice." : "Alternative outcome: this path remains valid.";
+      const nextId = previewScenario.dataset.previewScenarioNext;
+      if (nextId && visualInteractiveDraft?.config?.steps) {
+        const next = visualInteractiveDraft.config.steps.find((step) => step.id === nextId);
+        if (next) {
+          section.querySelector("h3").textContent = next.title;
+          const body = section.querySelector(":scope > p");
+          if (body) body.textContent = next.body;
+          section.querySelector(".branching-choices").innerHTML = (next.choices || []).map((choice) => `<button type="button" class="btn secondary interactive-choice" data-preview-scenario-choice="${escapeHtml(choice.id)}" data-preview-scenario-next="${escapeHtml(choice.nextStepId || "")}" data-preview-scenario-outcome="${escapeHtml(choice.outcome || "alternative")}"><strong>${escapeHtml(choice.label)}</strong><span>${escapeHtml(choice.consequence || choice.feedback || "")}</span></button>`).join("");
+        }
+      }
+    }
+  }
+  if (target?.dataset?.courseAction === "preview-course-interactive") {
+    const panel = document.querySelector("#interactive-editor-panel");
+    if (panel) { panel.hidden = false; panel.innerHTML = '<div class="notice warning">Developer course preview · loading components.</div><div class="actions"><button type="button" class="btn secondary small" data-course-action="close-interactive-editor">Back to editor</button></div>'; }
+  }
+  if (target.id === "visual-add-choice") {
+    const list = document.querySelector("#visual-choice-list");
+    if (!visualInteractiveDraft || !list) return;
+    const index = list.querySelectorAll(".visual-choice-row").length;
+    if (visualInteractiveDraft.type === "multiple-choice") {
+      list.insertAdjacentHTML("beforeend", `<div class="visual-choice-row" data-choice-index="${index}" draggable="true"><span class="visual-choice-drag" aria-hidden="true">⋮⋮</span><input class="visual-choice-text" value="Answer choice ${index + 1}" aria-label="Answer choice ${index + 1}"><label class="visual-choice-correct"><input type="radio" name="visual-correct-choice" value="${index}"> Correct</label><button type="button" class="btn danger small" data-visual-remove-choice="${index}">Remove</button></div>`);
+    } else {
+      list.insertAdjacentHTML("beforeend", `<div class="visual-choice-row" data-choice-index="${index}" draggable="true"><span class="visual-choice-drag" aria-hidden="true">⋮⋮</span><input class="visual-choice-text" value="Choice ${index + 1}" aria-label="Choice ${index + 1}"><label class="visual-choice-correct"><input type="checkbox" value="${index}"> Correct</label><button type="button" class="btn danger small" data-visual-remove-choice="${index}">Remove</button></div>`);
+    }
+  }
+  const removeChoice = target.closest("[data-visual-remove-choice]");
+  if (removeChoice) { removeChoice.closest(".visual-choice-row")?.remove(); }
+  if (target.id === "visual-add-sort-item") {
+    const list = document.querySelector("#visual-sort-list");
+    const index = list?.querySelectorAll("li").length || 0;
+    const id = `item-${index + 1}-${Date.now()}`;
+    list?.insertAdjacentHTML("beforeend", `<li draggable="true" data-sort-id="${id}"><span>Sortable item ${index + 1}</span><input class="visual-sort-label" value="Sortable item ${index + 1}" aria-label="Sortable item ${index + 1}"><button type="button" class="btn secondary small" data-sort-edit-direction="-1" aria-label="Move item up">↑</button><button type="button" class="btn secondary small" data-sort-edit-direction="1" aria-label="Move item down">↓</button><button type="button" class="btn danger small" data-sort-remove="${id}">Remove</button></li>`);
+  }
+  const removeSort = target.closest("[data-sort-remove]");
+  if (removeSort) removeSort.closest("li")?.remove();
+  const sortDirection = target.closest("[data-sort-edit-direction]");
+  if (sortDirection) {
+    const row = sortDirection.closest("li");
+    const direction = Number(sortDirection.dataset.sortEditDirection);
+    if (direction < 0 && row?.previousElementSibling) row.parentElement.insertBefore(row, row.previousElementSibling);
+    if (direction > 0 && row?.nextElementSibling) row.parentElement.insertBefore(row.nextElementSibling, row);
+  }
+  if (target.id === "visual-add-match") {
+    const list = document.querySelector("#visual-match-list");
+    const id = `pair-${Date.now()}`;
+    list?.insertAdjacentHTML("beforeend", `<div class="visual-match-row" data-pair-id="${id}"><input class="visual-match-left" value="New left item" aria-label="Left item"><span aria-hidden="true">→</span><input class="visual-match-right" value="New matching item" aria-label="Right item"><button type="button" class="btn danger small" data-match-remove="${id}">Remove</button></div>`);
+  }
+  const removeMatch = target.closest("[data-match-remove]");
+  if (removeMatch) removeMatch.closest(".visual-match-row")?.remove();
+  const removeHotspot = target.closest("[data-hotspot-remove]");
+  if (removeHotspot) {
+    const row = removeHotspot.closest(".visual-hotspot-row");
+    const id = row?.dataset.hotspotId;
+    row?.remove();
+    if (visualInteractiveDraft && Array.isArray(visualInteractiveDraft.config.hotspots)) {
+      visualInteractiveDraft.config.hotspots = visualInteractiveDraft.config.hotspots.filter((spot) => spot.id !== id);
+      refreshVisualHotspotCanvas();
+    }
+  }
+  if (target.id === "visual-add-scenario-step") {
+    const list = document.querySelector("#visual-scenario-steps");
+    const id = `step-${Date.now()}`;
+    list?.insertAdjacentHTML("beforeend", `<article class="visual-scenario-step" data-step-id="${id}"><div class="visual-scenario-step-head"><strong>New step</strong><button type="button" class="btn danger small" data-scenario-remove-step="${id}">Remove step</button></div><div class="form-grid"><div class="field"><label>Step title</label><input class="visual-step-title" value="New step"></div><div class="field full"><label>Scenario text</label><textarea class="visual-step-body" rows="3">Describe the decision situation.</textarea></div><div class="field full"><label>Step options</label><div class="visual-scenario-choices"><div class="visual-scenario-choice" data-choice-id="choice-${Date.now()}"><input class="visual-choice-label" value="Choice" placeholder="Decision label"><input class="visual-choice-consequence" value="" placeholder="Consequence"><input class="visual-choice-feedback" value="" placeholder="Feedback"><select class="visual-choice-outcome"><option value="alternative">Alternative</option><option value="correct">Correct</option><option value="incorrect">Incorrect</option></select><select class="visual-choice-next"><option value="">End scenario</option></select><button type="button" class="btn danger small" data-scenario-remove-choice="${id}">Remove</button></div></div><button type="button" class="btn secondary small" data-scenario-add-choice="${id}">Add choice</button></div></div></article>`);
+  }
+  const removeStep = target.closest("[data-scenario-remove-step]");
+  if (removeStep) removeStep.closest(".visual-scenario-step")?.remove();
+  const addChoice = target.closest("[data-scenario-add-choice]");
+  if (addChoice) {
+    const choices = addChoice.parentElement.querySelector(".visual-scenario-choices");
+    choices?.insertAdjacentHTML("beforeend", `<div class="visual-scenario-choice" data-choice-id="choice-${Date.now()}"><input class="visual-choice-label" value="Choice" placeholder="Decision label"><input class="visual-choice-consequence" value="" placeholder="Consequence"><input class="visual-choice-feedback" value="" placeholder="Feedback"><select class="visual-choice-outcome"><option value="alternative">Alternative</option><option value="correct">Correct</option><option value="incorrect">Incorrect</option></select><select class="visual-choice-next"><option value="">End scenario</option></select><button type="button" class="btn danger small" data-scenario-remove-choice="choice">Remove</button></div>`);
+  }
+  const removeScenarioChoice = target.closest("[data-scenario-remove-choice]");
+  if (removeScenarioChoice) removeScenarioChoice.closest(".visual-scenario-choice")?.remove();
+  const hotspotCanvas = target.closest("#visual-hotspot-canvas");
+  if (hotspotCanvas && !target.closest(".visual-hotspot-marker") && visualInteractiveDraft) {
+    const image = hotspotCanvas.querySelector("img");
+    if (image) {
+      const rect = image.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+      const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+      const hotspots = Array.isArray(visualInteractiveDraft.config.hotspots) ? visualInteractiveDraft.config.hotspots : [];
+      hotspots.push({ id: `hotspot-${Date.now()}`, label: `Hotspot ${hotspots.length + 1}`, correct: true, feedback: "", x, y, width: .12, height: .12 });
+      visualInteractiveDraft.config.hotspots = hotspots;
+      refreshVisualHotspotCanvas();
+      visualInteractiveDirty = true;
+    }
+  }
+  if (target.closest(".preview-check-answer")) {
+    const feedback = document.querySelector(".preview-feedback");
+    const preview = target.closest("[data-preview-mode='developer']");
+    const previewType = preview?.dataset.previewType;
+    const selectedCorrect = [...document.querySelectorAll(".interactive-controls [data-correct='true']")].some((input) => input.checked);
+    const selectedIncorrect = [...document.querySelectorAll(".interactive-controls [data-correct='false']")].some((input) => input.checked);
+    let correct = selectedCorrect && !selectedIncorrect;
+    if (previewType === "sorting") {
+      const sortRows = [...document.querySelectorAll("[data-preview-sort] [data-preview-sort-id]")];
+      const actual = sortRows.map((row) => row.dataset.previewSortId);
+      const expected = visualInteractiveDraft?.config?.correctOrder || [];
+      correct = expected.length === actual.length && expected.every((id, index) => String(id) === String(actual[index]));
+    }
+    if (previewType === "hotspot") {
+      const selected = [...document.querySelectorAll("[data-preview-hotspot-id][aria-pressed='true']")];
+      const selectedCorrect = selected.filter((spot) => spot.dataset.previewHotspotCorrect === "true").length;
+      const selectedIncorrect = selected.filter((spot) => spot.dataset.previewHotspotCorrect === "false").length;
+      const required = Number(visualInteractiveDraft?.config?.correctHotspots?.length || 0);
+      correct = selectedCorrect > 0 && selectedIncorrect === 0 && (!required || selectedCorrect === required);
+    }
+    if (previewType === "matching") {
+      const pairs = [...document.querySelectorAll("[data-preview-match-key]")];
+      const config = visualInteractiveDraft?.config || {};
+      correct = pairs.length > 0 && pairs.every((select) => String(config.correctPairs?.[select.dataset.previewMatchKey] || "") === String(select.value));
+    }
+    if (["text", "image", "video"].includes(previewType)) correct = true;
+    if (feedback) { feedback.hidden = false; feedback.className = `notice preview-feedback ${correct ? "success" : "warning"}`; feedback.textContent = correct ? "✓ Correct or completed preview. No learner record was changed." : "× Incorrect preview response. Try again; no learner record was changed."; }
+  }
+});
+
 document.addEventListener("change", (event) => {
+  if (event.target.closest("#interactive-editor-panel")) visualInteractiveDirty = true;
+  if (event.target.id === "visual-component-type") {
+    const nextType = event.target.value;
+    if (!visualInteractiveDraft || nextType === visualInteractiveDraft.type) return;
+    if (!window.confirm(`Change this component to ${visualComponentName(nextType)}? Appropriate fields will replace the previous editor fields.`)) {
+      event.target.value = visualInteractiveDraft.type;
+      return;
+    }
+    const current = collectVisualInteractiveDraft();
+    const courseId = dialog.querySelector("#visual-interactive-builder")?.dataset.courseId;
+    const course = backendCourses.find((item) => item.id === courseId);
+    if (course) openVisualInteractiveEditor(course, { ...current, id: visualInteractiveDraft.id, type: nextType, config: defaultVisualConfig(nextType) }, nextType);
+  }
+  if (event.target.id === "visual-media-select") {
+    const url = event.target.value;
+    if (!url || !visualInteractiveDraft) return;
+    if (visualInteractiveDraft.type === "video") visualInteractiveDraft.config.videoUrl = url;
+    else visualInteractiveDraft.config.imageUrl = url;
+    visualInteractiveDraft.config.mediaUrl = url;
+    refreshVisualMediaPreview(backendCourses.find((item) => item.id === dialog.querySelector("#visual-interactive-builder")?.dataset.courseId), visualInteractiveDraft.type, visualInteractiveDraft.config);
+    refreshVisualHotspotCanvas();
+  }
+  if (event.target.id === "visual-media-upload" && event.target.files?.[0]) {
+    const courseId = dialog.querySelector("#visual-interactive-builder")?.dataset.courseId;
+    uploadVisualMedia(courseId, event.target.files[0]).then((url) => {
+      if (visualInteractiveDraft.type === "video") visualInteractiveDraft.config.videoUrl = url;
+      else visualInteractiveDraft.config.imageUrl = url;
+      visualInteractiveDraft.config.mediaUrl = url;
+      refreshVisualMediaPreview(backendCourses.find((item) => item.id === courseId), visualInteractiveDraft.type, visualInteractiveDraft.config);
+      refreshVisualHotspotCanvas();
+      visualInteractiveDirty = true;
+    }).catch((error) => {
+      const status = document.querySelector("#visual-upload-status");
+      if (status) status.textContent = error.message;
+      showVisualEditorError(error.message);
+    });
+  }
   if (event.target.id === "backend-course-files" && event.target.files?.length) uploadBackendCourseFiles(event.target);
   if (event.target.id === "account-status-filter") renderAccountTable();
   if (event.target.id === "course-show-archived") loadBackendCourses();
