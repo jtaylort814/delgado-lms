@@ -146,6 +146,8 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 - **CSV Imports**: Import bulk employees and question banks via CSV
 
 #### Course-Specific Question Banks & Assessments (administrators)
+- In the authenticated application, **Create course** opens the full visual builder with an unpublished draft. Components and files save as they are added; course information and assessment settings save with **Save course**. Closing the builder retains the draft for later editing or archiving. An untitled draft cannot be published.
+- The standalone static prototype has no Phase 3 backend and retains its separate browser-local course form; use the authenticated application for the visual builder.
 - **One bank per course**: creating a course automatically provisions a dedicated question bank linked by course ID; the course editor has a **Manage question bank** button and the centralized Question bank page includes a course selector for switching between course banks
 - **Assessment settings per course**: number of questions, minimum passing percentage, random selection (new draw per attempt) or a fixed administrator-defined order, question-order and answer-order shuffling, maximum attempts, optional time limit
 - **Server-side generation and grading**: assessments draw only from the course's bank, never include duplicates or questions from other courses, cannot be published without enough active questions, and are saved per attempt so refreshing/resuming never regenerates them; correct answers are never sent before submission

@@ -516,6 +516,8 @@ function chooseQuestions(test, pool) {
 
 export async function publishTest(db, testId) {
   const test = await getTest(db, testId);
+  const draft = await db.query("SELECT 1 FROM courses c JOIN tests t ON t.course_id=c.id WHERE t.id=$1 AND c.source='builder-draft'", [testId]);
+  if (draft.rows.length) throw new ClientError("Save the course information before publishing its assessment.", 409);
   const questions = await eligibleQuestions(db, test);
   ensureQuestionCounts(test, questions);
   const result = await db.query(
