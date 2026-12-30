@@ -309,10 +309,13 @@ async function recordAudit(db, user, action, affectedRecord, previousValues = nu
 }
 
 async function assertStaffAssignable(db, user, testId, audience) {
-  if (roleAllowed(user, "developer")) return;
   const test = (await db.query(
-    `SELECT t.published, t.audience, c.archived_at FROM tests t LEFT JOIN courses c ON c.id=t.course_id WHERE t.id=$1`, [testId]
+    `SELECT t.course_id, t.published, t.audience, c.archived_at FROM tests t LEFT JOIN courses c ON c.id=t.course_id WHERE t.id=$1`, [testId]
   )).rows[0];
+  if (test?.course_id && (!test.published || test.archived_at)) {
+    throw Object.assign(new Error("Choose a published, available training course for this employee type."), { status: 400 });
+  }
+  if (roleAllowed(user, "developer")) return;
   if (!test?.published || test.archived_at || ![audience, "Both"].includes(test.audience || "Both")) {
     throw Object.assign(new Error("Choose a published, available training course for this employee type."), { status: 400 });
   }

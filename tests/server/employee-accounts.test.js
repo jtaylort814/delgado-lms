@@ -29,6 +29,19 @@ async function signIn(credentials) {
   return { response, body, cookie };
 }
 
+async function createPublishedCourse(title) {
+  const result = await request("/api/courses", { method: "POST", body: JSON.stringify({ title, questionCount: 1 }) });
+  assert.equal(result.response.status, 201, JSON.stringify(result.body));
+  const course = result.body.course;
+  const question = await request(`/api/question-banks/${course.questionBankId}/questions`, {
+    method: "POST", body: JSON.stringify({ prompt: "Is this training required?", type: "true-false", correctAnswer: 0 })
+  });
+  assert.equal(question.response.status, 201, JSON.stringify(question.body));
+  const published = await request(`/api/courses/${course.id}/publish`, { method: "POST" });
+  assert.equal(published.response.status, 200, JSON.stringify(published.body));
+  return course;
+}
+
 before(async () => {
   db = new PGlite();
   await initializeDatabase(db);
@@ -46,9 +59,9 @@ after(async () => {
 test("the demo driver login is re-linked to the existing Avery Morgan (DRV-101) record without duplicating records or losing assignments", async () => {
   // Existing demo personnel (as imported from the prototype) plus an assignment for each, before the re-link.
   await db.query("INSERT INTO drivers (id, employee_id, name, status) VALUES ('DRV-101', 'DRV-101', 'Avery Morgan', 'Active') ON CONFLICT (id) DO NOTHING");
-  const course = await request("/api/courses", { method: "POST", body: JSON.stringify({ title: "Link Check", questionCount: 1 }) });
+  const course = await createPublishedCourse("Link Check");
   for (const driverId of ["DRV-LOCAL", "DRV-101"]) {
-    const assigned = await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId, testId: course.body.course.testId, dueDate: "2030-01-31" }) });
+    const assigned = await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId, testId: course.testId, dueDate: "2030-01-31" }) });
     assert.equal(assigned.response.status, 201, JSON.stringify(assigned.body));
   }
   const driversBefore = (await db.query("SELECT count(*)::int AS total FROM drivers")).rows[0].total;
@@ -152,9 +165,9 @@ test("administrators provision individual employee logins (employee ID username,
   assert.equal((await db.query("SELECT count(*)::int AS total FROM users WHERE username='DRV-204'")).rows[0].total, 1);
 
   // Assign training to two different drivers, then sign in as one of them with the employee ID.
-  const course = await request("/api/courses", { method: "POST", body: JSON.stringify({ title: "Isolation Check", questionCount: 1 }) });
-  const jordan = (await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-204", testId: course.body.course.testId, dueDate: "2030-02-01" }) })).body.assignment;
-  const avery = (await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-101", testId: course.body.course.testId, dueDate: "2030-02-01" }) })).body.assignment;
+  const course = await createPublishedCourse("Isolation Check");
+  const jordan = (await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-204", testId: course.testId, dueDate: "2030-02-01" }) })).body.assignment;
+  const avery = (await request("/api/training-assignments", { method: "POST", body: JSON.stringify({ driverId: "DRV-101", testId: course.testId, dueDate: "2030-02-01" }) })).body.assignment;
 
   const wrong = await signIn({ email: "DRV-204", password: "not-the-temporary-password" });
   assert.equal(wrong.response.status, 401);

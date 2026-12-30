@@ -97,6 +97,29 @@ test("creating a course provisions its dedicated question bank and assessment dr
     "HOS Q3,true-false,,,,,True,yes\n";
   const imported = await request(`/api/question-banks/${course.questionBankId}/import`, { method: "POST", body: JSON.stringify({ csv }) });
   assert.equal(imported.body.imported, 2);
+  const draftAssignment = await request("/api/training-assignments", {
+    method: "POST",
+    body: JSON.stringify({ driverId: "DRV-LOCAL", testId: course.testId, dueDate: "2030-01-31" })
+  });
+  assert.equal(draftAssignment.response.status, 400);
+  assert.match(draftAssignment.body.error, /published/i);
+  const draftOfficeAssignment = await request("/api/training-assignments", {
+    method: "POST",
+    body: JSON.stringify({ officeEmployeeId: "OFFICE-LOCAL", testId: course.testId, dueDate: "2030-01-31" })
+  });
+  assert.equal(draftOfficeAssignment.response.status, 400);
+  const officeId = (await db.query("SELECT id FROM office_employees WHERE employee_id='OFFICE-LOCAL'")).rows[0].id;
+  for (const [path, recipients] of [
+    ["/api/training-assignments/bulk", { driverIds: ["DRV-LOCAL"] }],
+    ["/api/office-training-assignments/bulk", { officeEmployeeIds: [officeId] }]
+  ]) {
+    const bulk = await request(path, { method: "POST", body: JSON.stringify({ ...recipients, testIds: [course.testId], dueDate: "2030-01-31" }) });
+    assert.equal(bulk.body.summary.successful, 0);
+    assert.equal(bulk.body.summary.failed, 1);
+    assert.match(bulk.body.failed[0].reason, /published/i);
+  }
+  const unauthorized = await request(`/api/courses/${course.id}/publish`, { cookie: driverCookie, method: "POST" });
+  assert.equal(unauthorized.response.status, 403);
   const published = await request(`/api/courses/${course.id}/publish`, { method: "POST" });
   assert.equal(published.response.status, 200, JSON.stringify(published.body));
   assert.equal(published.body.course.published, true);

@@ -90,7 +90,7 @@ No new database/API resource was introduced. Phase 3.1 reuses existing Phase 3 r
 ## Manual Testing
 
 1. Sign in as Developer and open Course library.
-2. Edit or create a course.
+2. Edit a course, or enter its settings and create a draft to continue directly into the same builder. The draft remains unassignable until its assessment is explicitly published.
 3. Confirm all ten visual component types appear in the component library.
 4. Add each component type and save valid content.
 5. Verify no JSON field is required.

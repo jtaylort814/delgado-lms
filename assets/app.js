@@ -917,7 +917,16 @@ async function loadBackendCourses() {
     </article>`).join("") : '<div class="card empty">No courses yet. Create a course to provision its question bank and assessment.</div>';
 }
 
-function backendCourseForm(course = null) {
+function backendCourseForm(course = null, { preserveChanges = false } = {}) {
+  const previousForm = dialog.querySelector("#backend-course-form");
+  const fields = ["title", "category", "audience", "description", "lesson", "durationMinutes", "expirationDays", "acknowledgmentRequired", "requireUploads", "questionCount", "passingScore", "maxAttempts", "timeLimitMinutes", "randomSelection", "randomizeQuestions", "randomizeAnswers"];
+  const values = preserveChanges && previousForm?.dataset.courseId === course?.id
+    ? fields.map((name) => {
+      const field = previousForm.elements.namedItem(name);
+      return [name, field.type === "checkbox" ? field.checked : field.value];
+    })
+    : [];
+  const scrollTop = values.length ? dialog.scrollTop : 0;
   const settings = course?.assessment || { questionCount: 10, passingScore: 80, randomSelection: true, randomizeQuestions: true, randomizeAnswers: true, maxAttempts: 3, timeLimitMinutes: null };
   openDialog(course ? "Edit course" : "Create course", `
     <form id="backend-course-form" class="form-grid" data-course-id="${escapeHtml(course?.id || "")}">
@@ -962,9 +971,16 @@ function backendCourseForm(course = null) {
           </div>
         </div>
       </fieldset>
-      ${course ? `<div class="field full"><div class="notice">${course.activeQuestionCount} active question${course.activeQuestionCount === 1 ? "" : "s"} in <strong>${escapeHtml(course.questionBankName || "the course question bank")}</strong>. <button class="btn secondary small" type="button" data-course-action="manage-bank" data-course-id="${escapeHtml(course.id)}">Manage question bank</button></div></div>` : '<div class="field full"><p class="muted">A dedicated question bank and an assessment draft are created automatically for this course.</p></div>'}
+      ${course ? `<div class="field full"><div class="notice">${course.activeQuestionCount} active question${course.activeQuestionCount === 1 ? "" : "s"} in <strong>${escapeHtml(course.questionBankName || "the course question bank")}</strong>. <button class="btn secondary small" type="button" data-course-action="manage-bank" data-course-id="${escapeHtml(course.id)}">Manage question bank</button></div></div>` : '<div class="field full"><p class="muted">Create a draft to open the full course builder. A dedicated question bank and an assessment draft are created automatically; the course must be published before it can be assigned.</p></div>'}
       <div class="actions field full"><button class="btn" type="submit">${course ? "Save course" : "Create course"}</button><button class="btn secondary" type="button" data-close-dialog>Cancel</button></div>
     </form>`, true);
+  const form = dialog.querySelector("#backend-course-form");
+  for (const [name, value] of values) {
+    const field = form.elements.namedItem(name);
+    if (field.type === "checkbox") field.checked = value;
+    else field.value = value;
+  }
+  if (values.length) dialog.scrollTop = scrollTop;
 }
 
 function visualComponentCatalog() {
@@ -1151,13 +1167,19 @@ async function submitBackendCourseForm(form) {
     randomizeAnswers: form.elements.randomizeAnswers.checked
   };
   const courseId = form.dataset.courseId;
+  const submitButton = form.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
   try {
     const result = await apiRequest(courseId ? `/api/courses/${encodeURIComponent(courseId)}` : "/api/courses", { method: courseId ? "PATCH" : "POST", body });
-    dialog.close();
+    if (!courseId) backendCourses = [...backendCourses, result.course];
     notify(result.warning ? result.warning : courseId ? "Course saved." : `Course created with its own question bank. Add at least ${result.course.assessment.questionCount} questions, then publish.`);
     if (view === "courses") await loadBackendCourses();
+    if (courseId) dialog.close();
+    else backendCourseForm(result.course);
   } catch (error) {
     notify(error.message);
+  } finally {
+    submitButton.disabled = false;
   }
 }
 
@@ -1368,7 +1390,7 @@ async function handleCourseAction(target) {
       visualInteractiveDraft = null;
       visualInteractiveDirty = false;
       backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
-      backendCourseForm(result.course);
+      backendCourseForm(result.course, { preserveChanges: true });
     }
     if (action === "preview-current-interactive") {
       const draft = collectVisualInteractiveDraft();
@@ -1399,14 +1421,14 @@ async function handleCourseAction(target) {
       const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(target.dataset.componentId)}/duplicate`, { method: "POST" });
       notify("Interactive component duplicated.");
       backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
-      backendCourseForm(result.course);
+      backendCourseForm(result.course, { preserveChanges: true });
     }
     if (action === "remove-interactive") {
       if (!window.confirm("Remove this interactive component? Practice responses are removed with it.")) return;
       const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive/${encodeURIComponent(target.dataset.componentId)}`, { method: "DELETE" });
       notify("Interactive component removed.");
       backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
-      backendCourseForm(result.course);
+      backendCourseForm(result.course, { preserveChanges: true });
     }
     if (action === "move-interactive") {
       const ids = [...course.interactive.map((item) => item.id)];
@@ -1416,13 +1438,13 @@ async function handleCourseAction(target) {
       [ids[from], ids[to]] = [ids[to], ids[from]];
       const result = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/interactive-order`, { method: "PATCH", body: { componentIds: ids } });
       backendCourses = backendCourses.map((item) => (item.id === result.course.id ? result.course : item));
-      backendCourseForm(result.course);
+      backendCourseForm(result.course, { preserveChanges: true });
     }
     if (action === "remove-content") {
       if (!window.confirm("Remove this training content item from the course?")) return;
       const { course: updated } = await apiRequest(`/api/courses/${encodeURIComponent(courseId)}/content/${encodeURIComponent(target.dataset.contentId)}`, { method: "DELETE" });
       notify("Training content removed.");
-      backendCourseForm(updated);
+      backendCourseForm(updated, { preserveChanges: true });
       backendCourses = backendCourses.map((item) => (item.id === updated.id ? updated : item));
     }
     if (action === "edit") {
@@ -3923,7 +3945,7 @@ async function uploadBackendCourseFiles(input) {
   if (course) {
     notify(`${files.length} file${files.length === 1 ? "" : "s"} uploaded.`);
     backendCourses = backendCourses.map((item) => (item.id === course.id ? course : item));
-    backendCourseForm(course);
+    backendCourseForm(course, { preserveChanges: true });
   }
 }
 
