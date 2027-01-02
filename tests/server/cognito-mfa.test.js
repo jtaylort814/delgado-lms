@@ -116,6 +116,7 @@ test("privileged routes fail closed while setup is incomplete; self-service is s
   assert.equal((await request("/api/security/mfa", null)).response.status, 401);
   assert.equal((await request("/api/session", "dev")).body.user.mfaSetupRequired, true);
   assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 403);
+  assert.equal((await request("/api/developer/operations", "dev")).response.status, 403);
   assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
   assert.equal((await request("/api/security/mfa/begin", "stale", "POST")).response.status, 403);
   assert.equal((await request("/api/security/mfa/begin", "unscoped", "POST")).response.status, 403);
@@ -161,6 +162,7 @@ test("privileged routes fail closed while setup is incomplete; self-service is s
   assert.equal((await request("/api/admin/accounts", "boss")).response.status, 403);
   enrolled.add("dev-sub");
   assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 200);
+  assert.equal((await request("/api/developer/operations", "dev")).response.status, 200);
   enrolled.delete("dev-sub");
   assert.equal((await request("/api/developer/diagnostics", "dev")).response.status, 403);
 });

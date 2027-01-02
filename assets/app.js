@@ -2508,7 +2508,20 @@ async function loadAuditEvents() {
 async function renderDeveloperDiagnostics(settings = false) {
   if (!isDeveloperWorkspace()) return;
   const expectedView = settings ? "system-settings" : "developer-tools";
-  main.innerHTML = `<div class="page-head"><div><h1>${settings ? "System settings" : "Developer tools"}</h1><p class="lead">${settings ? "Current configuration status. Hosting and identity settings are managed securely outside the LMS." : "Check backend availability and integration health."}</p></div><button class="btn secondary" data-view="${expectedView}">Refresh</button></div><div id="developer-status" class="card empty">Checking the server…</div>`;
+  main.innerHTML = `<div class="page-head"><div><h1>${settings ? "System settings" : "Developer tools"}</h1><p class="lead">${settings ? "Current configuration status. Hosting and identity settings are managed securely outside the LMS." : "Check backend availability and integration health."}</p></div><button class="btn secondary" data-view="${expectedView}">Refresh</button></div><div id="developer-status" class="card empty">Checking the server…</div>${settings ? "" : `<section class="section" id="operations-center"><h2>Developer Operations Center</h2><p class="muted">Read-only telemetry. No message contents, recipients, request data, or credentials are displayed.</p><div id="operations-summary" class="card empty">Loading summary…</div>
+    <section class="section"><h2>Application Error Console</h2><div class="toolbar"><label for="operations-component">Component</label><select id="operations-component"><option value="">All components</option><option>API</option><option>Reminder worker</option><option>Telemetry retention</option></select></div><div id="operations-errors" aria-live="polite">Loading errors…</div></section>
+    <section class="section"><h2>Email Delivery Monitor</h2><p class="muted">SES submission is not confirmed delivery. Delivery, bounce and complaint events are unavailable; event ingestion is not implemented.</p><div class="toolbar"><label for="operations-email-status">Status</label><select id="operations-email-status"><option value="">All statuses</option><option value="Sent">Submitted to SES</option><option>Failed</option><option>Sending</option><option>Simulated</option></select></div><div id="operations-emails" aria-live="polite">Loading email activity…</div></section>
+    <section class="section"><h2>Background Job Monitor</h2><div id="operations-jobs" aria-live="polite">Loading jobs…</div></section></section>`}`;
+  if (!settings) {
+    loadOperationsSummary();
+    for (const section of ["errors", "emails", "jobs"]) loadOperationsSection(section);
+    document.querySelector("#operations-component").addEventListener("change", () => loadOperationsSection("errors"));
+    document.querySelector("#operations-email-status").addEventListener("change", () => loadOperationsSection("emails"));
+    document.querySelector("#operations-center").addEventListener("click", event => {
+      const button = event.target.closest("[data-operations-page]");
+      if (button) loadOperationsSection(button.dataset.section, Number(button.dataset.operationsPage));
+    });
+  }
   try {
     const data = await apiRequest("/api/developer/diagnostics");
     if (view !== expectedView || !isDeveloperWorkspace()) return;
@@ -2519,6 +2532,57 @@ async function renderDeveloperDiagnostics(settings = false) {
   } catch (error) {
     const target = document.querySelector("#developer-status");
     if (target && view === expectedView) target.textContent = error.message;
+  }
+}
+
+function operationJobHealth(job) {
+  if (!job.enabled) return "Disabled";
+  if (!job.lastJob || Date.now() - new Date(job.lastJob.started_at).getTime() > 180_000) return "Unknown (no recent execution)";
+  return job.lastJob.status === "success" ? "Last execution succeeded" : "Last execution failed";
+}
+
+async function loadOperationsSummary() {
+  const target = document.querySelector("#operations-summary");
+  try {
+    const data = await apiRequest("/api/developer/operations?section=summary");
+    if (!target.isConnected) return;
+    const counts = Object.fromEntries(data.email.map(row => [row.delivery_status, row.count]));
+    target.outerHTML = `<div class="grid cards"><article class="card"><h3>Recorded errors (24 hours)</h3><p>${data.errors}</p></article><article class="card"><h3>Recorded SES submissions (24 hours)</h3><p>${counts.Sent || 0}</p><small>Confirmed delivery unavailable</small></article><article class="card"><h3>Recorded failed emails (24 hours)</h3><p>${counts.Failed || 0}</p></article><article class="card"><h3>Reminder worker</h3><p>${escapeHtml(operationJobHealth(data.job))}</p></article></div>`;
+  } catch (error) {
+    if (target.isConnected) target.textContent = `Summary unavailable: ${error.message}`;
+  }
+}
+
+async function loadOperationsSection(section, page = 1) {
+  const target = document.querySelector(`#operations-${section}`);
+  if (!target) return;
+  const requestId = String(Number(target.dataset.requestId || 0) + 1);
+  target.dataset.requestId = requestId;
+  const params = new URLSearchParams({ section, page: String(page) });
+  if (section === "errors") params.set("component", document.querySelector("#operations-component").value);
+  if (section === "emails") params.set("status", document.querySelector("#operations-email-status").value);
+  target.textContent = "Loading…";
+  try {
+    const data = await apiRequest(`/api/developer/operations?${params}`);
+    if (!target.isConnected || target.dataset.requestId !== requestId) return;
+    let columns, rows, prefix = "";
+    if (section === "errors") {
+      columns = ["Timestamp", "Severity", "Component", "Classification", "Frequency (30 days)", "Correlation ID"];
+      rows = data.rows.map(row => [formatDateTime(row.occurred_at), row.severity, row.component, row.error_code, row.frequency, row.id]);
+    } else if (section === "emails") {
+      columns = ["Timestamp", "Type", "Status", "Attempts"];
+      rows = data.rows.map(row => [formatDateTime(row.created_at), `${row.type.replaceAll("_", " ")}${row.reminder ? " reminder" : ""}`, row.delivery_status === "Sent" ? "Submitted to SES" : row.delivery_status, row.attempts]);
+    } else {
+      columns = ["Job", "Execution", "Status", "Duration", "Next scheduled (estimated)"];
+      rows = data.rows.map(row => [row.job_name, formatDateTime(row.started_at), row.status, `${row.duration_ms} ms`, formatDateTime(row.next_at)]);
+      const health = operationJobHealth({ enabled: data.enabled, lastJob: data.latest });
+      const retention = data.retention ? `Last execution ${data.retention.status} at ${formatDateTime(data.retention.started_at)}` : "No recorded execution";
+      prefix = `<div class="grid two"><div class="card"><h3>Training reminders</h3><p>${escapeHtml(health)} · ${escapeHtml(data.schedule)}</p></div><div class="card"><h3>Telemetry retention</h3><p>${escapeHtml(retention)} · Every 24 hours while the server is running</p></div></div><p class="muted">Next execution is an estimate from the last run, not a guarantee. Retry attempts: ${escapeHtml(data.retries)}.</p>`;
+    }
+    const table = rows.length ? `<div class="table-wrap"><table><thead><tr>${columns.map(column => `<th>${escapeHtml(column)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${escapeHtml(String(cell ?? "—"))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>` : '<div class="card empty">No records in the last 30 days.</div>';
+    target.innerHTML = `${prefix}${table}<div class="toolbar section"><button class="btn secondary small" data-section="${section}" data-operations-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>Previous</button><span>Page ${page} · ${data.total} records</span><button class="btn secondary small" data-section="${section}" data-operations-page="${page + 1}" ${page * data.limit >= data.total ? "disabled" : ""}>Next</button></div>`;
+  } catch (error) {
+    if (target.isConnected && target.dataset.requestId === requestId) target.innerHTML = `<div class="notice error">${escapeHtml(error.message)}</div>`;
   }
 }
 
