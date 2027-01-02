@@ -51,7 +51,7 @@ export async function verifySession(token) {
     return { userId: String(payload.sub), source: "local" };
   }
   const claims = await cognitoVerifier.verify(token);
-  return { cognitoSub: claims.sub, authTime: claims.auth_time, scope: claims.scope || "", source: "cognito" };
+  return { cognitoSub: claims.sub, authTime: claims.auth_time, scope: claims.scope || "", amr: claims.amr, source: "cognito" };
 }
 
 export async function createCognitoLogin(res) {

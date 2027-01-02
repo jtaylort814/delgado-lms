@@ -49,42 +49,49 @@ test("MFA provider errors never expose secrets, access tokens or provider messag
 
 let db, server, base, original;
 const sessions = {
-  dev: { source: "cognito", cognitoSub: "dev-sub", scope: COGNITO_SELF_SCOPE },
-  boss: { source: "cognito", cognitoSub: "boss-sub", scope: COGNITO_SELF_SCOPE },
+  dev: { source: "cognito", cognitoSub: "dev-sub", scope: COGNITO_SELF_SCOPE, amr: ["pwd", "otp", "mfa"] },
+  boss: { source: "cognito", cognitoSub: "boss-sub", scope: COGNITO_SELF_SCOPE, amr: ["pwd"] },
   employee: { source: "cognito", cognitoSub: "employee-sub", scope: COGNITO_SELF_SCOPE },
   stale: { source: "cognito", cognitoSub: "boss-sub", scope: COGNITO_SELF_SCOPE },
   unscoped: { source: "cognito", cognitoSub: "boss-sub", scope: "openid email" }
 };
 const enrolled = new Set();
 let begins = 0;
+const messages = [];
+let mailStatus = "Sent";
+let originalUrl;
 before(async () => {
   original = {...config};
-  Object.assign(config, { authMode: "cognito", cognitoMfaEnrollmentEnabled: true, cognitoDomain: "https://example.auth.us-east-2.amazoncognito.com", cognitoClientId: "example-client", cognitoRedirectUri: "https://learning.example.invalid/api/auth/cognito/callback" });
+  originalUrl = process.env.PUBLIC_LMS_URL;
+  process.env.PUBLIC_LMS_URL = "https://learning.example.invalid/";
+  Object.assign(config, { authMode: "cognito", cognitoMfaEnrollmentEnabled: true, cognitoProvisioningEnabled: true, cognitoProvisioningAccessKeyId: "test", cognitoProvisioningSecretAccessKey: "test", emailDeliveryEnabled: true, sesFromEmail: "sender@example.invalid", cognitoDomain: "https://example.auth.us-east-2.amazoncognito.com", cognitoClientId: "example-client", cognitoRedirectUri: "https://learning.example.invalid/api/auth/cognito/callback" });
   db = new PGlite();
   await initializeDatabase(db, { authMode: "cognito" });
   await db.query("INSERT INTO office_employees (id,employee_id,first_name,last_name,email) VALUES ('boss-person','EMP-BOSS','Demo','Administrator','boss@example.invalid'),('employee-person','EMP-STAFF','Demo','Employee','employee@example.invalid')");
-  await db.query("INSERT INTO users (id,email,role,cognito_sub,staff_access,office_employee_id) VALUES ('dev','dev@example.invalid','admin','dev-sub','developer',NULL),('boss','boss@example.invalid','office_employee','boss-sub','admin','boss-person'),('employee','employee@example.invalid','office_employee','employee-sub','none','employee-person')");
+  await db.query("INSERT INTO users (id,email,role,cognito_sub,cognito_username,staff_access,office_employee_id) VALUES ('dev','dev@example.invalid','admin','dev-sub','dev','developer',NULL),('boss','boss@example.invalid','office_employee','boss-sub','boss','admin','boss-person'),('employee','employee@example.invalid','office_employee','employee-sub','employee','none','employee-person')");
   const provider = {
     async status(token, sub) { return { enrolled: enrolled.has(sub), preferred: enrolled.has(sub) }; },
     async begin(token, sub) { begins++; return { secret: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567" }; },
     async complete(token, sub, code, beforeEnable) {
-      assert.equal(token, "boss");
-      assert.equal(sub, "boss-sub");
-      assert.equal(code, "012345");
+      if (code !== "012345") throw Object.assign(new Error("Code rejected."), { status: 400 });
       await beforeEnable();
       enrolled.add(sub);
     }
   };
+  const accountProvider = {
+    async mfaStatus(identity) { return { enrolled: enrolled.has(identity.sub), preferred: enrolled.has(identity.sub) }; },
+    async requireMfa(identity) { if (!enrolled.has(identity.sub)) throw Object.assign(new Error("MFA required."), { status: 409 }); }
+  };
   const now = Math.floor(Date.now()/1000);
   for (const [key, identity] of Object.entries(sessions)) identity.authTime = key === "stale" ? now - 301 : now;
-  server = createApp({ db, objectStore: null, staticPath: "/nonexistent-static-directory", selfMfaProvider: provider, sessionVerifier: async token => {
+  server = createApp({ db, objectStore: null, staticPath: "/nonexistent-static-directory", selfMfaProvider: provider, cognitoProvider: accountProvider, accountMailer: async (db, message) => { messages.push(message); return { deliveryStatus: mailStatus }; }, sessionVerifier: async token => {
     if (!sessions[token]) throw Error("invalid");
     return sessions[token];
   } }).listen(0, "127.0.0.1");
   await once(server, "listening");
   base = "http://127.0.0.1:" + server.address().port;
 });
-after(async () => { if (server) await new Promise(resolve => server.close(resolve)); await db?.close(); Object.assign(config, original); });
+after(async () => { if (server) await new Promise(resolve => server.close(resolve)); await db?.close(); Object.assign(config, original); if (originalUrl === undefined) delete process.env.PUBLIC_LMS_URL; else process.env.PUBLIC_LMS_URL = originalUrl; });
 
 async function request(path, token, method = "GET", body) {
   const response = await fetch(base + path, { method, headers: {
@@ -128,6 +135,8 @@ test("privileged routes fail closed while setup is incomplete; self-service is s
   assert.equal(decodeURIComponent(uri.pathname), "/Delgado LMS:boss@example.invalid");
   assert.equal(uri.searchParams.get("issuer"), "Delgado LMS");
   assert.equal((await request("/api/security/mfa/confirm", "boss", "POST", { code: "12" })).response.status, 400);
+  assert.equal((await request("/api/security/mfa/confirm", "boss", "POST", { code: "999999" })).response.status, 400);
+  assert.equal(enrolled.has("boss-sub"), false);
   const confirmation = await request("/api/security/mfa/confirm", "boss", "POST", { code: "012345", userId: "dev" });
   assert.equal(confirmation.response.status, 200, JSON.stringify(confirmation.body));
   assert.equal(confirmation.body.enrolled, true);
@@ -135,6 +144,15 @@ test("privileged routes fail closed while setup is incomplete; self-service is s
   assert.ok(confirmation.response.headers.getSetCookie().some(v => v.includes("delgado_session=;")));
   assert.equal((await request("/api/session", "boss")).response.status, 401);
   sessions.boss.authTime = Math.ceil(Date.now()/1000)+1;
+  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
+  sessions.boss.amr = ["pwd", "otp", "mfa", "fed"];
+  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
+  delete sessions.boss.amr;
+  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
+  config.cognitoMfaEnrollmentEnabled = false;
+  assert.equal((await request("/api/admin/dashboard", "boss")).response.status, 403);
+  config.cognitoMfaEnrollmentEnabled = true;
+  sessions.boss.amr = ["pwd", "otp", "mfa"];
   const boss = (await request("/api/session", "boss")).body.user;
   assert.equal(boss.mfaSetupRequired, false);
   assert.equal(boss.staffAccess, "admin");
@@ -154,6 +172,34 @@ test("ordinary office accounts remain optional, retain training, and cannot acce
   assert.equal((await request("/api/my/courses", "employee")).response.status, 200);
   assert.equal((await request("/api/admin/dashboard", "employee")).response.status, 403);
   assert.equal((await request("/api/security/mfa", "employee")).body.enrolled, false);
+});
+test("invitations, enrollment and promotion remain separate and developer-only", async () => {
+  enrolled.add("dev-sub");
+  assert.equal((await request("/api/admin/accounts/employee/mfa-invitation", "employee", "POST")).response.status, 403);
+  assert.equal((await request("/api/admin/accounts/employee/staff-access", "employee", "PATCH", { access: "admin" })).response.status, 403);
+  assert.equal((await request("/api/admin/accounts/employee/staff-access", "dev", "PATCH", { access: "admin" })).response.status, 409);
+  assert.equal((await request("/api/admin/accounts/employee/mfa-status", "dev")).body.enrolled, false);
+  assert.equal((await request("/api/admin/accounts/employee/mfa-invitation", "dev", "POST")).response.status, 200);
+  assert.equal((await request("/api/admin/accounts/employee/mfa-invitation", "dev", "POST")).response.status, 200);
+  assert.equal(messages.length, 2);
+  assert.match(messages[0].body, /https:\/\/learning\.example\.invalid/);
+  assert.doesNotMatch(messages[0].body, /ABCDEFGHIJKLMNOPQRSTUVWXYZ234567|012345/);
+  assert.equal((await db.query("SELECT staff_access FROM users WHERE id='employee'")).rows[0].staff_access, "none");
+  mailStatus = "Failed";
+  assert.equal((await request("/api/admin/accounts/employee/mfa-invitation", "dev", "POST")).response.status, 502);
+  mailStatus = "Sent";
+  assert.equal((await request("/api/security/mfa/confirm", "employee", "POST", { code: "012345", userId: "dev" })).response.status, 200);
+  assert.equal((await db.query("SELECT staff_access FROM users WHERE id='employee'")).rows[0].staff_access, "none");
+  assert.equal((await request("/api/admin/accounts/employee/mfa-status", "dev")).body.enrolled, true);
+  assert.equal((await request("/api/admin/accounts/employee/mfa-invitation", "dev", "POST")).response.status, 409);
+  assert.equal((await request("/api/admin/accounts/employee/staff-access", "dev", "PATCH", { access: "admin" })).response.status, 200);
+  const events = await db.query("SELECT action, updated_values FROM audit_events WHERE affected_record='employee'");
+  assert.equal(events.rows.filter(e => e.action === "MFA enrollment invitation").length, 3);
+  assert.equal(events.rows.filter(e => e.action === "MFA enrollment invitation requested").length, 3);
+  assert.ok(events.rows.some(e => e.action === "Authenticator MFA code verified"));
+  assert.ok(events.rows.some(e => e.action === "Authenticator MFA enrolled"));
+  assert.ok(events.rows.some(e => e.action === "Staff access changed"));
+  assert.doesNotMatch(JSON.stringify(events.rows), /ABCDEFGHIJKLMNOPQRSTUVWXYZ234567|012345/);
 });
 test("Cognito logout clears both cookies and returns a browser-navigation URL", async () => {
   const { response, body } = await request("/api/auth/logout", "boss", "POST", { logoutUrl: "https://malicious.invalid" });

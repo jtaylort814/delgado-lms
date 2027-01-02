@@ -65,6 +65,11 @@ export function createCognitoAccountProvider({ send, userPoolId }) {
       await verify(identity);
       await invoke(new AdminSetUserPasswordCommand({ UserPoolId: userPoolId, Username: identity.username, Password: password, Permanent: true }));
     },
+    async mfaStatus(identity) {
+      const current = await verify(identity);
+      return { enrolled: current.UserMFASettingList?.includes("SOFTWARE_TOKEN_MFA") === true,
+        preferred: current.PreferredMfaSetting === "SOFTWARE_TOKEN_MFA" };
+    },
     async requireMfa(identity, { authenticatorOnly = false } = {}) {
       const current = await verify(identity);
       if (authenticatorOnly ? !(current.UserMFASettingList?.includes("SOFTWARE_TOKEN_MFA") && current.PreferredMfaSetting === "SOFTWARE_TOKEN_MFA") : !current.UserMFASettingList?.some(method => ["SOFTWARE_TOKEN_MFA", "SMS_MFA", "EMAIL_OTP"].includes(method)))

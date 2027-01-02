@@ -625,6 +625,7 @@ const ACCOUNT_QUERY = `
          (u.cognito_sub IS NOT NULL) AS cognito_linked, (u.cognito_username IS NOT NULL) AS cognito_managed,
          d.name AS driver_name, d.employee_id AS driver_employee_id,
          o.first_name AS office_first_name, o.last_name AS office_last_name, o.employee_id AS office_employee_code,
+         (SELECT max(a.occurred_at) FROM audit_events a WHERE a.affected_user_id=u.id AND a.action='MFA enrollment invitation' AND a.updated_values->>'deliveryStatus'='Sent') AS mfa_invited_at,
          li.expires_at AS invitation_expires_at, li.accepted_at AS invitation_accepted_at, li.revoked_at AS invitation_revoked_at, li.created_at AS invitation_sent_at
   FROM users u
   LEFT JOIN drivers d ON d.id=u.driver_id
@@ -664,6 +665,7 @@ export function mapAccount(row) {
     hasPassword: Boolean(row.has_password),
     cognitoLinked: Boolean(row.cognito_linked),
     cognitoManaged: Boolean(row.cognito_managed),
+    mfaInvitedAt: row.mfa_invited_at,
     invitedAt: row.invited_at,
     activatedAt: row.activated_at,
     lastLoginAt: row.last_login_at,

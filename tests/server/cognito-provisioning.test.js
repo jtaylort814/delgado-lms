@@ -127,10 +127,14 @@ test("AWS transport suppresses duplicate emails, refuses alias takeover, validat
   const id = { sub, username, email };
   await provider.setPassword(id, password);
   assert.equal(calls.at(-1).input.Permanent, true);
+  assert.deepEqual(await provider.mfaStatus(id), { enrolled: true, preferred: false });
   await provider.requireMfa(id);
+  await assert.rejects(provider.requireMfa(id, { authenticatorOnly: true }), /enroll in Cognito MFA/);
   current = { ...current, UserMFASettingList: [] };
+  assert.deepEqual(await provider.mfaStatus(id), { enrolled: false, preferred: false });
   await assert.rejects(provider.requireMfa(id), /enroll in Cognito MFA/);
   current = { ...current, UserAttributes: attrs.map(a => a.Name === "sub" ? {...a, Value: "wrong"} : a) };
+  await assert.rejects(provider.mfaStatus(id), /no longer matches/);
   await assert.rejects(provider.resetPassword(id), /no longer matches/);
   assert.equal(calls.at(-1).constructor.name, "AdminGetUserCommand");
   const conflict = createCognitoAccountProvider({ userPoolId: "test_pool", send: async () => { throw Object.assign(Error("private provider data"), { name: "UsernameExistsException" }); } });
