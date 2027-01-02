@@ -274,7 +274,7 @@ test("administrators can customize invitation and reset templates, which must ke
   });
   assert.equal(update.response.status, 200);
   const preview = await request("/api/admin/account-email-templates/invitation/preview", { method: "POST", body: JSON.stringify({}) });
-  assert.equal(preview.body.preview.subject, "Welcome to Delgado Logistics, Morgan Test Driver");
+  assert.equal(preview.body.preview.subject, "Welcome to Delgado Logistics, Jason Taylor (Test)");
   assert.ok(preview.body.preview.body.includes("?activate="));
 
   const invite = await request("/api/admin/invitations", {
