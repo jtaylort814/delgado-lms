@@ -131,10 +131,11 @@ import {
 import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
 import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
 import { authenticatorQr } from "./mfa-qr.js";
+import { operationData, recordOperationError } from "./operations.js";
 import { canRetryTraining, queueAssignmentEmail, renderTestEmail, rescheduleTemplateReminders, retryTrainingEmail, sampleTemplateValues, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
-export const API_VERSION = "2026-12-29.1";
+export const API_VERSION = "2027-01-02.1";
 const localLoginWindow = new Map();
 const knownApiEndpoints = new Set([
   "/api/health",
@@ -448,6 +449,17 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       "Content-Security-Policy",
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
     );
+    next();
+  });
+  app.use("/api", (req, res, next) => {
+    const correlationId = randomUUID();
+    res.setHeader("X-Correlation-ID", correlationId);
+    res.on("finish", () => {
+      if (res.statusCode >= 500) {
+        recordOperationError(db, { id: correlationId, component: "API", code: `HTTP ${res.statusCode}` })
+          .catch(() => console.error("Could not record API error telemetry."));
+      }
+    });
     next();
   });
   app.use(express.json({ limit: "4mb" }));
@@ -918,11 +930,20 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
   }));
 
   app.get("/api/developer/diagnostics", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    await recordAudit(db, req.user, "Developer diagnostics accessed", "developer diagnostics");
     await db.query("SELECT 1");
     res.json({ apiVersion: API_VERSION, startedAt, database: "Connected", authMode: config.authMode,
       objectStorage: objectStore?.provider || "local", emailDeliveryEnabled: emailDeliveryConfigured(),
       reminderDeliveryEnabled: emailDeliveryConfigured() && config.trainingRemindersEnabled,
       emailTestRestricted: Boolean(config.sesTestRecipient), cognitoProvisioningEnabled: cognitoProvisioningEnabled() });
+  }));
+
+  app.get("/api/developer/operations", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const data = await operationData(db, req.query);
+    await recordAudit(db, req.user, "Developer operations accessed", "developer operations", null, { section: req.query.section || "summary" });
+    res.json(data);
   }));
 
   // Administrator account management (invitation-based provisioning)
@@ -2100,7 +2121,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     if (error.message === "Test not found." || error.message === "Question not found." || error.message === "Question bank not found.") {
       return sendError(res, error, 404);
     }
-    console.error(`[${randomUUID()}] API error:`, error);
+    console.error(`[${res.getHeader("X-Correlation-ID") || "unavailable"}] API error.`);
     return sendError(res, new Error("The server could not complete this request."), 500);
   });
 

@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { config } from "./config.js";
 import { deliverWithSes, emailDeliveryConfigured, renderTemplate } from "./mailer.js";
+import { runMonitoredReminder } from "./operations.js";
 
 const trainingTypes = new Set(["assignment", "upcoming", "overdue", "completion", "remedial", "recurring", "test"]);
 const fallbackUrl = "https://delgado-logistics.example/lms";
@@ -349,8 +350,8 @@ export function startReminderWorker(db) {
   let inFlight = null;
   const tick = () => {
     if (inFlight) return;
-    inFlight = runDueReminders(db)
-      .catch(err => console.error("Training reminder worker:", err.message))
+    inFlight = runMonitoredReminder(db, () => runDueReminders(db), new Date(Date.now() + 60_000).toISOString())
+      .catch(() => console.error("Training reminder worker failed."))
       .finally(() => { inFlight = null; });
   };
   const timer = setInterval(tick, 60_000);

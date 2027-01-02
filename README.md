@@ -75,6 +75,38 @@ No credentials are stored in the repository: the only fixed demo passwords are t
 
 ## Application Features
 
+### Developer Operations Center
+
+The existing **Developer tools** page includes a read-only operations center. Access uses the same
+server-enforced Developer and Cognito MFA checks as the other developer tools; each successful
+diagnostic read is recorded in the existing append-only audit log. System settings and the existing
+developer diagnostics remain available.
+
+- The error console records HTTP 5xx responses and failures of the instrumented background jobs.
+  Each entry contains only a generated correlation ID, timestamp, fixed component/classification,
+  and severity. It does not collect exception text, URLs, request bodies, account identifiers, or
+  personnel information. The API returns the same ID in `X-Correlation-ID`. Frequency is the count
+  of matching classifications and components in the last 30 days.
+- The email monitor shows the last 30 days of the existing outbox, without recipients, message
+  contents, provider errors, or message IDs. **Submitted to SES** means SES accepted the send,
+  not that the recipient received it; **Simulated** messages are labeled separately. The application
+  does not currently ingest verified SES delivery, bounce, or complaint events, even when an SES
+  configuration set is configured; those outcomes are unavailable, not inferred.
+- The job monitor shows the reminder worker and telemetry-retention task. Next-run timestamps are
+  estimates based on a running process, not durable scheduler guarantees; a stopped or stale worker
+  is shown as unknown. Reminder failures are visible in email activity; automatic job retry counts
+  are not available. Multiple backend instances each run their own timers.
+- New error and job records are retained for 30 days and pruned at startup and daily thereafter while
+  the backend runs. The monitor only displays the last 30 days of existing email history; it does not
+  delete the outbox or change its existing retention. Telemetry collection is best effort: database
+  failures are logged to the server console and may leave gaps in the console.
+
+**Migration:** normal backend startup applies the idempotent `server/schema.sql` changes, creating
+`operation_errors`, `operation_job_runs`, and their indexes. The database role therefore needs the
+same schema-change permissions required by existing startup migrations. No new service, environment
+variable, or paid dependency is required. Existing records are not backfilled, and the operations
+center cannot report historical errors or job runs from before this change.
+
 ### Authenticated Portals
 
 #### Admin Dashboard

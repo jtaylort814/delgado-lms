@@ -58,9 +58,10 @@ export async function sendAccountEmail(db, { type, recipient, subject, body, dri
   let lastError = "";
   let storedBody = body;
   let storedSubject = subject;
+  let messageId = null;
   if (emailDeliveryConfigured()) {
     try {
-      await deliverWithSes({ recipient, subject, body });
+      messageId = await deliverWithSes({ recipient, subject, body });
       deliveryStatus = "Sent";
     } catch (error) {
       deliveryStatus = "Failed";
@@ -77,10 +78,10 @@ export async function sendAccountEmail(db, { type, recipient, subject, body, dri
   }
   await db.query(
     `INSERT INTO notification_outbox
-     (id, notification_type, driver_id, office_employee_id, recipient, subject, body, delivery_status, attempts, last_error, notification_key, sent_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$10,$11)`,
+     (id, notification_type, driver_id, office_employee_id, recipient, subject, body, delivery_status, attempts, last_error, notification_key, sent_at, ses_message_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$10,$11,$12)`,
     [id, type, driverId, officeEmployeeId, recipient, storedSubject, storedBody, deliveryStatus, lastError, key,
-      deliveryStatus === "Sent" ? new Date().toISOString() : null]
+      deliveryStatus === "Sent" ? new Date().toISOString() : null, messageId]
   );
   return { id, deliveryStatus, lastError, simulated: deliveryStatus === "Simulated" };
 }

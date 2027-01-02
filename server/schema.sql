@@ -540,6 +540,27 @@ CREATE INDEX IF NOT EXISTS audit_events_affected_user_id ON audit_events (affect
 CREATE INDEX IF NOT EXISTS audit_events_actor_id ON audit_events (actor_id);
 CREATE INDEX IF NOT EXISTS audit_events_status ON audit_events (status);
 
+-- Operational telemetry deliberately contains no request payloads, user identifiers or error text.
+CREATE TABLE IF NOT EXISTS operation_errors (
+  id TEXT PRIMARY KEY,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  severity TEXT NOT NULL,
+  component TEXT NOT NULL,
+  error_code TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS operation_errors_occurred_at ON operation_errors (occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS operation_job_runs (
+  id TEXT PRIMARY KEY,
+  job_name TEXT NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL,
+  finished_at TIMESTAMPTZ,
+  duration_ms INTEGER,
+  status TEXT NOT NULL,
+  next_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS operation_job_runs_started_at ON operation_job_runs (started_at DESC);
+
 CREATE OR REPLACE FUNCTION prevent_audit_event_changes()
 RETURNS TRIGGER AS $$
 BEGIN

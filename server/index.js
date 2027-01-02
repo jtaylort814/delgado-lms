@@ -4,6 +4,7 @@ import { config, validateConfig } from "./config.js";
 import { createPool, initializeDatabase } from "./database.js";
 import { createObjectStore } from "./object-store.js";
 import { startReminderWorker } from "./training-notifications.js";
+import { startOperationRetention } from "./operations.js";
 
 validateConfig();
 const db = createPool();
@@ -13,10 +14,12 @@ const app = createApp({ db, objectStore });
 
 const server = app.listen(config.port, config.host);
 let stopReminderWorker = async () => {};
+let stopOperationRetention = async () => {};
 
 server.on("listening", async () => {
   console.log(`Delgado LMS backend listening on http://${config.host}:${config.port} (API ${API_VERSION})`);
   stopReminderWorker = startReminderWorker(db);
+  stopOperationRetention = startOperationRetention(db);
   console.log(`Authentication: ${config.authMode}; object storage: ${objectStore.provider}`);
   // Recorded so "npm run start:backend" can replace this process instead of leaving a stale API running.
   await writePidFile(config.port).catch((error) => console.warn(`Could not record the backend PID: ${error.message}`));
@@ -45,6 +48,7 @@ async function shutdown(signal) {
   await removePidFile(config.port).catch(() => {});
   server.close(async () => {
     await stopReminderWorker();
+    await stopOperationRetention();
     await db.end();
     process.exit(0);
   });
