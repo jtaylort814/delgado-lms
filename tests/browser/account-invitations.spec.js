@@ -26,13 +26,13 @@ test.describe.serial("email invitation account provisioning", () => {
     await page.goto("/");
     await signIn(page, accounts.admin);
     await clickNavigation(page, "Drivers");
-    await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
-    await page.getByLabel("Fictional name").fill("Casey Invited");
-    await page.getByLabel("Driver ID").fill(driverId);
+    await page.locator("#main").getByRole("button", { name: "Add driver" }).click();
+    await page.getByLabel("Full name").fill("Casey Invited");
+    await page.getByLabel("Employee ID").fill(driverId);
     await page.getByLabel("Email address").fill(driverEmail);
     await page.getByLabel("Phone number").fill("5555550123");
     await page.getByLabel("Send account invitation").check();
-    await page.getByRole("button", { name: "Add driver" }).click();
+    await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
 
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading", { name: "Invitation sent" })).toBeVisible();

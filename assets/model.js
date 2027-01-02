@@ -592,8 +592,8 @@ export function updateCourse(state, courseId, input, now = new Date()) {
 export function createDriver(state, input, now = new Date()) {
   const name = input.name?.trim();
   const id = input.id?.trim().toUpperCase();
-  if (!name || !id) throw new Error("Enter a fictional driver name and driver ID.");
-  if (state.drivers.some((driver) => driver.id === id)) throw new Error("That demo employee ID already exists.");
+  if (!name || !id) throw new Error("Enter a driver name and employee ID.");
+  if (state.drivers.some((driver) => driver.id === id)) throw new Error(`A driver with employee ID ${id} already exists.`);
   const truckNumber = String(input.truckNumber ?? "").trim();
   const email = input.email?.trim() || "";
   const phoneInput = String(input.phone || "").trim();
@@ -602,7 +602,7 @@ export function createDriver(state, input, now = new Date()) {
   if (phoneInput && phone.length !== 10) throw new Error("US phone numbers must contain exactly 10 digits.");
   const driver = { id, name, status: "Active", truckNumber, email, phone };
   state.drivers.push(driver);
-  addActivity(state, "Demo driver added", `${name} (${id})`, now);
+  addActivity(state, "Driver added", `${name} (${id})`, now);
   return driver;
 }
 
@@ -610,7 +610,7 @@ export function updateDriver(state, driverId, input, now = new Date()) {
   const driver = state.drivers.find((item) => item.id === driverId);
   if (!driver) throw new Error("Driver not found.");
   const name = input.name?.trim();
-  if (!name) throw new Error("Enter a fictional driver name.");
+  if (!name) throw new Error("Enter a driver name.");
   const email = input.email?.trim() || "";
   const phoneInput = String(input.phone || "").trim();
   const phone = normalizePhone(phoneInput);

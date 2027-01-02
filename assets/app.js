@@ -1529,7 +1529,7 @@ async function renderBackendDrivers() {
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Drivers</h1><p class="lead">Driver records are managed on the server and shared with assignments, invitations, and dashboard statistics.</p></div>
-      <button class="btn" data-open="driver-form">Add demo driver</button>
+      <button class="btn" data-open="driver-form">Add driver</button>
     </div>
     <div class="table-wrap drivers-table-wrap"><table class="drivers-table">
       <thead><tr><th>Employee ID</th><th>Name</th><th>Truck/Unit</th><th>Email</th><th>Phone</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
@@ -1572,7 +1572,7 @@ function renderDrivers() {
   main.innerHTML = `
     <div class="page-head">
       <div><h1>Drivers</h1><p class="lead">Use fictional identities only. Records remain in this browser.</p></div>
-      <button class="btn" data-open="driver-form">Add demo driver</button>
+      <button class="btn" data-open="driver-form">Add driver</button>
     </div>
     <div class="table-wrap drivers-table-wrap"><table class="drivers-table">
       <thead><tr><th>Employee ID</th><th>Name</th><th>Truck/Unit</th><th>Email</th><th>Phone</th><th>Status</th><th>Assignments</th><th>Completion</th><th>Actions</th></tr></thead>
@@ -3043,10 +3043,10 @@ function officeEmployeeForm(employee = null) {
 }
 
 function driverForm(driver = null) {
-  openDialog(driver ? "Edit Driver" : "Add a demo driver", `
-    <form id="driver-form" class="form-grid" novalidate>
-      <div class="field full"><label for="driver-name">Fictional name</label><input id="driver-name" name="name" required value="${escapeHtml(driver?.name || "")}"></div>
-      <div class="field"><label for="driver-id">Driver ID</label><input id="driver-id" name="id" required placeholder="DRV-999" value="${escapeHtml(driver?.id || "")}" ${driver ? "readonly" : ""}></div>
+  openDialog(driver ? "Edit Driver" : "Add driver", `
+    <form id="driver-form" class="form-grid" novalidate autocomplete="off">
+      <div class="field"><label for="driver-id">Employee ID</label><input id="driver-id" name="id" required placeholder="DRV-1001" value="${escapeHtml(driver?.employeeId || driver?.id || "")}" ${driver ? "readonly" : ""}></div>
+      <div class="field"><label for="driver-name">Full name</label><input id="driver-name" name="name" required value="${escapeHtml(driver?.name || "")}"></div>
       <div class="field"><label for="driver-truck-number">Truck/Unit number</label><input id="driver-truck-number" name="truckNumber" type="text" inputmode="text" value="${escapeHtml(driver?.truckNumber || "")}"></div>
       <div class="field"><label for="driver-email">Email address</label><input id="driver-email" name="email" type="email" value="${escapeHtml(driver?.email || "")}"></div>
       <div class="field"><label for="driver-phone">Phone number</label><input id="driver-phone" name="phone" type="tel" inputmode="numeric" placeholder="(XXX) XXX-XXXX" value="${escapeHtml(formatPhone(driver?.phone))}"></div>
@@ -3440,7 +3440,15 @@ async function handleForm(form) {
       }
       return;
     } else if (formId === "driver-form" && backendMode) {
-      const payload = { name: data.name, employeeId: data.id, truckNumber: data.truckNumber, email: data.email, phone: data.phone, ...(data.status ? { status: data.status } : {}) };
+      // Employee IDs are fixed once a record exists; edits never send one so the server keeps the original.
+      const payload = { name: data.name, truckNumber: data.truckNumber, email: data.email, phone: data.phone, ...(data.status ? { status: data.status } : {}) };
+      if (!form.dataset.driverId) {
+        const employeeId = String(data.id || "").trim().toUpperCase();
+        if (backendDrivers.some((driver) => String(driver.employeeId || "").toUpperCase() === employeeId)) {
+          throw new Error(`A driver with employee ID ${employeeId} already exists.`);
+        }
+        payload.employeeId = data.id;
+      }
       const saved = form.dataset.driverId
         ? await apiRequest(`/api/drivers/${encodeURIComponent(form.dataset.driverId)}`, { method: "PATCH", body: payload })
         : await apiRequest("/api/drivers", { method: "POST", body: payload });
@@ -3468,7 +3476,7 @@ async function handleForm(form) {
         notify("Driver changes saved.");
       } else {
         createDriver(state, data);
-        notify("Demo driver added.");
+        notify("Driver added.");
         if (backendMode && data.sendInvitation) {
           const created = state.drivers.find((driver) => driver.id === String(data.id || "").trim().toUpperCase()) || state.drivers.at(-1);
           sendPersonnelInvitation(driverInvitation(created || data));

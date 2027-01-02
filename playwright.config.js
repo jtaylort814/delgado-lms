@@ -21,7 +21,7 @@ export default defineConfig({
       name: "authenticated",
       // These specs share the same database and demo accounts, including learner progress.
       workers: 1,
-      testMatch: ["authentication-flow.spec.js", "mfa-enrollment.spec.js", "all-roles-login.spec.js", "backend.spec.js", "account-invitations.spec.js", "course-assessments.spec.js", "course-delivery.spec.js", "course-sync.spec.js", "dashboard.spec.js", "navigation-scroll.spec.js", "navigation-responsive.spec.js", "footer.spec.js", "certificates.spec.js", "employee-accounts.spec.js", "developer-shortcuts.spec.js", "learner-portal.spec.js", "learner-preview.spec.js", "achievements.spec.js", "interactive-learning.spec.js"],
+      testMatch: ["authentication-flow.spec.js", "mfa-enrollment.spec.js", "all-roles-login.spec.js", "backend.spec.js", "account-invitations.spec.js", "course-assessments.spec.js", "course-delivery.spec.js", "course-sync.spec.js", "dashboard.spec.js", "drivers.spec.js", "navigation-scroll.spec.js", "navigation-responsive.spec.js", "footer.spec.js", "certificates.spec.js", "employee-accounts.spec.js", "developer-shortcuts.spec.js", "learner-portal.spec.js", "learner-preview.spec.js", "achievements.spec.js", "interactive-learning.spec.js"],
       use: { baseURL: BACKEND_URL }
     },
     {
