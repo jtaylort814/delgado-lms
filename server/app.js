@@ -84,6 +84,7 @@ import {
   previewEmailTemplate,
   publicBaseUrl,
   reactivateAccount,
+  recordAccountAudit,
   resendInvitation,
   revokeInvitation,
   suspendAccount,
@@ -113,7 +114,7 @@ import {
   updateChallenge
 } from "./achievements.js";
 
-import { emailDeliveryConfigured } from "./mailer.js";
+import { emailDeliveryConfigured, sendAccountEmail } from "./mailer.js";
 import {
   PREVIEW_EXIT_PATH,
   PREVIEW_START_PATH,
@@ -394,12 +395,15 @@ async function updateDriverRecord(db, driverId, input, user = null) {
   return updated;
 }
 
-export function createApp({ db, objectStore, staticPath = config.staticPath, sessionVerifier = verifySession, selfMfaProvider = productionSelfMfaProvider() }) {
+export function createApp({ db, objectStore, staticPath = config.staticPath, sessionVerifier = verifySession, selfMfaProvider = productionSelfMfaProvider(), cognitoProvider = null, accountMailer = sendAccountEmail }) {
   if (!db) throw new Error("A PostgreSQL-compatible database is required.");
   const app = express();
   const currentUser = req => authenticatedUser(db, req, sessionVerifier);
   const selfMfaPaths = new Set(["/security/mfa", "/security/mfa/begin", "/security/mfa/confirm"]);
   const privileged = user => ["admin", "developer"].includes(staffAccess(user));
+  const mfaAuthenticated = user => user.sessionIdentity?.source !== "cognito" ||
+    (Array.isArray(user.sessionIdentity.amr) && ["pwd", "otp", "mfa"].every(method => user.sessionIdentity.amr.includes(method)) && !user.sessionIdentity.amr.includes("fed"));
+  const accountProvider = () => cognitoProvider || productionCognitoProvider();
   function hasSelfScope(user) {
     return user.sessionIdentity?.source === "cognito" &&
       String(user.sessionIdentity.scope || "").split(/\s+/).includes(COGNITO_SELF_SCOPE);
@@ -803,17 +807,17 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       department = person?.department || "";
       employeeId = person?.employee_id || user.office_employee_id;
     }
-    let mfaSetupRequired = false;
+    let mfaSetupRequired = config.authMode === "cognito" && privileged(user) && !mfaAuthenticated(user);
     if (mfaEnabled() && privileged(user)) {
       try {
         const state = await userMfaStatus(req, user);
-        mfaSetupRequired = !state.enrolled || !state.preferred;
+        mfaSetupRequired ||= !state.enrolled || !state.preferred;
       } catch { mfaSetupRequired = true; }
     }
     res.setHeader("Cache-Control", "no-store");
     const preview = await resolveLearnerPreview(db, user, req, res);
     return res.json({
-      user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired },
+      user: { ...mapUser(user), displayName, department, employeeId, mfaSetupRequired, mfaSignInRequired: !mfaAuthenticated(user) && privileged(user) },
       preview: preview ? { ...preview, participant: undefined } : null
     });
   }));
@@ -827,10 +831,14 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     }
     // Privileged accounts without a verified preferred authenticator may reach only security setup,
     // session, and sign-out. Do not trust browser role switching or a locally stored MFA flag.
-    if (mfaEnabled() && privileged(req.user) && !selfMfaPaths.has(req.path)) {
-      const state = await userMfaStatus(req, req.user);
-      if (!state.enrolled || !state.preferred)
-        return sendError(res, new Error("Enroll in Cognito MFA and sign in again before using Administrator or Developer tools."), 403);
+    if (config.authMode === "cognito" && privileged(req.user) && !selfMfaPaths.has(req.path)) {
+      if (!mfaAuthenticated(req.user))
+        return sendError(res, new Error("Sign in with your password and authenticator before using Administrator or Developer tools."), 403);
+      if (mfaEnabled()) {
+        const state = await userMfaStatus(req, req.user);
+        if (!state.enrolled || !state.preferred)
+          return sendError(res, new Error("Enroll in Cognito MFA and sign in again before using Administrator or Developer tools."), 403);
+      }
     }
     // Developer "View as learner": the Developer stays authenticated as themselves; the preview (if any)
     // is attached so learner-portal reads can be served for the selected learner. Writes were already
@@ -855,6 +863,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
 
   app.get("/api/security/mfa", asyncRoute(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (req.preview) return sendError(res, new Error("Exit learner preview to manage your security settings."), 403);
     if (!mfaEnabled()) return sendError(res, new Error("Cognito MFA enrollment is not enabled."), 404);
     res.json(await userMfaStatus(req, req.user));
   }));
@@ -880,7 +889,12 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     const token = readCookie(req, config.sessionCookie);
     const sub = req.user.sessionIdentity.cognitoSub;
     await selfMfaProvider.complete(token, sub, req.body.code, async () => {
-      await db.query("UPDATE users SET cognito_auth_not_before=now(), updated_at=now() WHERE id=$1", [req.user.id]);
+      await db.query(
+        `WITH changed AS (UPDATE users SET cognito_auth_not_before=now(), updated_at=now() WHERE id=$1 RETURNING id)
+         INSERT INTO audit_events (id, actor_id, actor_name, action, affected_record, updated_values)
+         SELECT $2, $1, $3, 'Authenticator MFA code verified', id, $4::jsonb FROM changed`,
+        [req.user.id, randomUUID(), req.user.email, JSON.stringify({ method: "TOTP" })]
+      );
     });
     await recordAudit(db, req.user, "Authenticator MFA enrolled", req.user.id, null, { method: "TOTP" });
     clearCognitoCookies(res);
@@ -917,12 +931,51 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       accounts: await listAccounts(db),
       authMode: config.authMode,
       cognitoProvisioningEnabled: cognitoProvisioningEnabled(),
+      mfaInvitationsEnabled: mfaEnabled() && cognitoProvisioningEnabled() && emailDeliveryConfigured(),
       invitationsEnabled: config.authMode === "local" || (cognitoProvisioningEnabled() && emailDeliveryConfigured()),
       invitationExpiryHours: INVITATION_EXPIRY_HOURS,
       employeeLogins: employeeLoginsEnabled(),
       temporaryPasswords: config.authMode === "local",
       developmentMailbox: canExposeLinks()
     });
+  }));
+
+  async function mfaAccountTarget(userId) {
+    if (!mfaEnabled()) throw Object.assign(new Error("Cognito MFA enrollment must be enabled."), { status: 503 });
+    const target = (await db.query(
+      `SELECT u.id, u.email, u.cognito_sub, u.cognito_username, u.office_employee_id, u.role, u.staff_access,
+              EXISTS (SELECT 1 FROM office_employees o WHERE o.id=u.office_employee_id AND o.employment_status='Active' AND o.deleted_at IS NULL) AS office_active
+       FROM users u WHERE u.id=$1 AND u.account_status='active'
+         AND u.cognito_sub IS NOT NULL AND u.cognito_username IS NOT NULL`, [userId])).rows[0];
+    if (!target) throw Object.assign(new Error("An active, linked Cognito account is required."), { status: 409 });
+    return target;
+  }
+  const identityFor = target => ({ sub: target.cognito_sub, username: target.cognito_username, email: target.email });
+  app.get("/api/admin/accounts/:userId/mfa-status", requireRole("developer"), asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const target = await mfaAccountTarget(req.params.userId);
+    res.json(await accountProvider().mfaStatus(identityFor(target)));
+  }));
+  app.post("/api/admin/accounts/:userId/mfa-invitation", requireRole("developer"), enforceAccountLinkRateLimit, asyncRoute(async (req, res) => {
+    const target = await mfaAccountTarget(req.params.userId);
+    if (target.role !== "office_employee" || !target.office_active || target.staff_access !== "none")
+      return sendError(res, new Error("Only active office employees without staff access can be invited."), 409);
+    if (!emailDeliveryConfigured()) return sendError(res, new Error("Live email delivery must be enabled."), 503);
+    const state = await accountProvider().mfaStatus(identityFor(target));
+    if (state.enrolled) return sendError(res, new Error("This employee already has an authenticator enrolled. Contact the LMS Developer if the MFA preference needs recovery."), 409);
+    let url;
+    try { url = new URL(process.env.PUBLIC_LMS_URL || ""); }
+    catch { throw Object.assign(new Error("A secure PUBLIC_LMS_URL is required for MFA invitations."), { status: 503 }); }
+    if (url.protocol !== "https:" || url.username || url.password) throw Object.assign(new Error("A secure PUBLIC_LMS_URL is required for MFA invitations."), { status: 503 });
+    await recordAccountAudit(db, req.user, "MFA enrollment invitation requested", target.id);
+    const email = await accountMailer(db, {
+      type: "mfa_enrollment_invitation", recipient: target.email, officeEmployeeId: target.office_employee_id,
+      subject: "Set up your Delgado LMS authenticator",
+      body: `Sign in to the Delgado Logistics LMS at ${url.toString()} and open Security Settings to set up an authenticator app.\n\nEnrollment does not grant Administrator access. Never share your password, setup key, QR code, or authenticator codes.`
+    });
+    await recordAccountAudit(db, req.user, "MFA enrollment invitation", target.id, null, { deliveryStatus: email.deliveryStatus });
+    if (email.deliveryStatus !== "Sent") return sendError(res, new Error("MFA invitation delivery failed. Check delivery history and try again."), 502);
+    res.json({ sent: true });
   }));
 
   app.patch("/api/admin/accounts/:userId/staff-access", requireRole("developer"), asyncRoute(async (req, res) => {
@@ -938,7 +991,7 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       return sendError(res, new Error("Grant staff access only after the employee has an active, linked sign-in account and active personnel record."), 409);
     }
     if (next === "admin" && config.authMode === "cognito") {
-      await productionCognitoProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email }, { authenticatorOnly: mfaEnabled() });
+      await accountProvider().requireMfa({ sub: target.cognito_sub, username: target.cognito_username, email: target.email }, { authenticatorOnly: true });
     }
     // Update privileges and audit in a single database statement; do not mutate identity or personnel link.
     await db.query(

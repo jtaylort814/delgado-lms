@@ -2106,6 +2106,8 @@ function accountActionButtons(account) {
   if (account.role === "office_employee") {
     if (account.staffAccess === "admin") buttons.push(["revoke-admin", "Remove admin access", "btn secondary small"]);
     else if (account.status === "active" && (backendAuthMode !== "cognito" || (account.cognitoManaged && accountFeatures.cognitoProvisioningEnabled))) buttons.push(["grant-admin", "Grant admin access", "btn secondary small"]);
+    if (accountFeatures.mfaInvitationsEnabled && account.staffAccess === "none" && account.status === "active" && account.cognitoManaged && account.cognitoLinked)
+      buttons.push(["invite-mfa", account.mfaInvitedAt ? "Resend MFA enrollment invitation" : "Send MFA enrollment invitation", "btn secondary small"]);
   }
   if (account.status === "suspended") {
     buttons.push(["reactivate", "Reactivate account", "btn small"]);
@@ -2131,17 +2133,33 @@ function renderAccountTable() {
     return [account.email, account.username, account.displayName, account.personnelId, account.roleName].some((value) => String(value || "").toLowerCase().includes(search));
   });
   target.innerHTML = rows.length ? `<div class="table-wrap"><table class="account-table">
-    <thead><tr><th>Account</th><th>Username</th><th>Role</th><th>Status</th><th>Invited</th><th>Activated</th><th>Last login</th><th>Actions</th></tr></thead>
+    <thead><tr><th>Account</th><th>Username</th><th>Role</th><th>Status</th>${cognitoMfaEnrollmentEnabled ? "<th>MFA</th>" : ""}<th>Invited</th><th>Activated</th><th>Last login</th><th>Actions</th></tr></thead>
     <tbody>${rows.map((account) => `<tr data-account-row="${escapeHtml(account.email)}">
       <td><strong>${escapeHtml(account.displayName)}</strong><br><span class="muted">${escapeHtml(account.email)}${account.personnelId ? ` · ${escapeHtml(account.personnelId)}` : ""}</span></td>
       <td>${account.username ? `<code class="account-username">${escapeHtml(account.username)}</code>` : '<span class="muted">—</span>'}</td>
       <td>${escapeHtml(account.roleName)}</td>
       <td><span class="badge ${escapeHtml(account.status)}">${escapeHtml(ACCOUNT_STATUS_LABELS[account.status] || account.status)}</span>${accountStatusDetail(account) ? `<br><small class="muted">${escapeHtml(accountStatusDetail(account))}</small>` : ""}</td>
+      ${cognitoMfaEnrollmentEnabled ? `<td><span data-mfa-status="${escapeHtml(account.id)}">${account.status === "active" && account.cognitoLinked && account.cognitoManaged && accountFeatures.cognitoProvisioningEnabled ? "Checking…" : "Not available"}</span>${account.mfaInvitedAt ? `<br><small>Invited ${escapeHtml(formatDateTime(account.mfaInvitedAt))}</small>` : ""}</td>` : ""}
       <td>${escapeHtml(formatDateTime(account.invitedAt))}</td>
       <td>${escapeHtml(formatDateTime(account.activatedAt))}</td>
       <td>${escapeHtml(formatDateTime(account.lastLoginAt))}</td>
       <td>${accountActionButtons(account)}</td>
     </tr>`).join("")}</tbody></table></div>` : '<div class="card empty">No accounts match these filters.</div>';
+  const cells = [...target.querySelectorAll("[data-mfa-status]")].filter(cell => cell.textContent === "Checking…");
+  let next = 0;
+  async function loadStatus() {
+    while (next < cells.length) {
+      const cell = cells[next++];
+      if (!cell.isConnected) continue;
+      try {
+        const status = await apiRequest(`/api/admin/accounts/${encodeURIComponent(cell.dataset.mfaStatus)}/mfa-status`);
+        cell.textContent = status.enrolled ? (status.preferred ? "Enrolled" : "Enrolled; not preferred") : "Not enrolled";
+      } catch {
+        cell.textContent = "Status unavailable";
+      }
+    }
+  }
+  for (let i = 0; i < Math.min(cells.length, 4); i++) void loadStatus();
 }
 
 function renderAccountSummary() {
@@ -2236,7 +2254,7 @@ async function renderAccountManagement() {
     ]);
     accountDirectory = accounts.accounts;
     accountFeatures = { employeeLogins: Boolean(accounts.employeeLogins), temporaryPasswords: Boolean(accounts.temporaryPasswords),
-      invitationsEnabled: Boolean(accounts.invitationsEnabled), cognitoProvisioningEnabled: Boolean(accounts.cognitoProvisioningEnabled) };
+      invitationsEnabled: Boolean(accounts.invitationsEnabled), cognitoProvisioningEnabled: Boolean(accounts.cognitoProvisioningEnabled), mfaInvitationsEnabled: Boolean(accounts.mfaInvitationsEnabled) };
     const inviteButton = document.querySelector('[data-account-action="open-bulk-invite"]');
     if (inviteButton) inviteButton.disabled = !accountFeatures.invitationsEnabled;
     const inviteNotice = document.querySelector("#account-provisioning-notice");
@@ -2366,6 +2384,12 @@ function handleAccountAction(target) {
   const refresh = (message) => () => { notify(message); renderAccountManagement(); };
   if (action === "view-as-learner") {
     void startLearnerPreview(userId);
+    return;
+  }
+  if (action === "invite-mfa") {
+    if (!window.confirm(`Send MFA enrollment instructions to ${target.dataset.email}? This does not grant Administrator access.`)) return;
+    accountRequest(`/api/admin/accounts/${encodeURIComponent(userId)}/mfa-invitation`)
+      .then(refresh("MFA enrollment invitation sent.")).catch(() => {});
     return;
   }
   if (action === "grant-admin" || action === "revoke-admin") {
@@ -2551,6 +2575,10 @@ async function renderSecuritySettings() {
   main.innerHTML = `<div class="page-head"><div><h1>Security Settings</h1><p class="lead">Protect your account using an authenticator app.</p></div></div>
     <section class="card" id="self-mfa-panel" aria-live="polite">Checking MFA status…</section>`;
   const panel = document.querySelector("#self-mfa-panel");
+  if (!cognitoMfaEnrollmentEnabled) {
+    panel.innerHTML = '<p>Sign in again using your password and authenticator to access staff tools. If the problem continues, contact the LMS Developer.</p><a class="btn" href="/api/auth/cognito/login">Sign in again</a>';
+    return;
+  }
   const stillHere = () => panel.isConnected && backendUser === owner && view === "security-settings";
   function showError(error) {
     if (!stillHere()) return;
@@ -2565,14 +2593,14 @@ async function renderSecuritySettings() {
     const status = await apiRequest("/api/security/mfa");
     if (!stillHere()) return;
     if (status.enrolled) {
-      panel.innerHTML = `<h2>Authenticator app</h2><p>${status.preferred ? "MFA is enabled." : "An authenticator is enrolled, but it is not your preferred MFA method. Contact the LMS Developer."}</p>`;
+      panel.innerHTML = `<h2>Authenticator app</h2><p>${status.preferred ? "MFA is enabled." : "An authenticator is enrolled, but it is not your preferred MFA method. Contact the LMS Developer."}</p>${owner.mfaSignInRequired ? '<p>Sign in again with your password and authenticator to use staff tools.</p><a class="btn" href="/api/auth/cognito/login">Sign in again</a>' : ""}`;
       return;
     }
     if (status.needsSignIn || !status.fresh) {
       panel.innerHTML = '<h2>Confirm your identity</h2><p>For security, sign in again before setting up MFA. Then return to Security Settings.</p><a class="btn" href="/api/auth/cognito/login">Sign in again</a>';
       return;
     }
-    panel.innerHTML = `<h2>Set up an authenticator app</h2><p>Use Microsoft Authenticator, Google Authenticator, or another time-based code app. ${owner.mfaSetupRequired ? "MFA is required before accessing privileged tools." : "MFA protects your account and is required before receiving Administrator access."}</p><button class="btn" id="self-mfa-begin" type="button">Enable MFA</button><p id="self-mfa-error" role="alert"></p>`;
+    panel.innerHTML = `<h2>Set up an authenticator app</h2><p>Use Microsoft Authenticator, Google Authenticator, or another time-based code app. ${owner.mfaSetupRequired ? "MFA is required before accessing privileged tools." : "MFA protects your account and is required before receiving Administrator access."}</p><button class="btn" id="self-mfa-begin" type="button">Set Up MFA</button><p id="self-mfa-error" role="alert"></p>`;
     panel.querySelector("#self-mfa-begin").addEventListener("click", async event => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -2627,8 +2655,12 @@ async function renderSecuritySettings() {
           try {
             const result = await apiRequest("/api/security/mfa/confirm", { method: "POST", body: { code: form.elements.code.value } });
             // Clear pairing data even if the browser is slow to follow the logout redirect.
-            panel.textContent = "MFA enrolled. Sign in again using your authenticator.";
-            window.location.assign(result.logoutUrl);
+            panel.textContent = "MFA enrolled successfully. Sign in again using your authenticator.";
+            const link = document.createElement("a");
+            link.className = "btn section";
+            link.href = result.logoutUrl;
+            link.textContent = "Sign in again";
+            panel.append(" ", link);
           } catch (error) {
             if (form.isConnected) { form.elements.code.value = ""; submit.disabled = false; showError(error); }
           }

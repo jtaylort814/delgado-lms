@@ -225,6 +225,8 @@ test("preview sessions are read-only on the server and cause no writes or notifi
       // Routes registered ahead of the shared /api authentication middleware must be refused too.
       ["POST", `/api/users/${driverUser.id}/mfa/setup`, { method: "totp" }],
       ["POST", `/api/users/${driverUser.id}/mfa/verify`, { verified: true }],
+      ["POST", "/api/security/mfa/begin", undefined],
+      ["POST", "/api/security/mfa/confirm", { code: "012345" }],
       ["POST", "/api/auth/change-password", { currentPassword: password, newPassword: "Another-Password-1!" }]
     ];
     for (const [method, path, body] of blocked) {

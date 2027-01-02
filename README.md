@@ -426,7 +426,17 @@ docker compose exec -T postgres psql -U delgado delgado_lms < backup.sql
 - **Change Passwords**: Always change `LOCAL_*_PASSWORD` values before sharing environments
 - **Session Secret**: Change `SESSION_SECRET` to a random value in production
 - **HTTPS**: Always use HTTPS in production with Cognito
-- **MFA Required**: Enable `MFA_REQUIRED_FOR_ADMINS=true` in production
+- **Cognito staff MFA**: Administrator and Developer sessions require Cognito access-token `amr` evidence of a native password and authenticator MFA. Missing, password-only, or federated evidence is denied. Managed login must issue accurate `amr` claims; classic hosted UI is not supported for privileged sessions.
+
+### Cognito authenticator enrollment
+
+Configure the user pool for **optional** MFA with software-token MFA enabled, use Cognito managed login (not classic hosted UI), and enable the `aws.cognito.signin.user.admin` OAuth scope for the app client. Set `COGNITO_MFA_ENROLLMENT_ENABLED=true`, configure Cognito provisioning credentials with `AdminGetUser` permission, and enable SES with a verified sender and an HTTPS `PUBLIC_LMS_URL`. Enrollment invitations are available only for active, linked office employees; they contain a sign-in link and instructions, not credentials or authenticator data.
+
+Employees sign in, open **Security Settings**, and choose **Set Up MFA**. They scan the locally generated QR code and enter a six-digit code. After confirmation they sign out and sign in again with their authenticator. The Developer can resend the invitation and see Cognito's current enrollment status in Account Management; enrollment never grants access. Granting Administrator access remains a separate Developer action, verified against Cognito, and invalidates earlier sessions. Ordinary learner accounts do not require MFA.
+
+Test managed-login tokens and the full sign-in flow in the target user pool before rollout. Cognito classic hosted UI and federated sign-ins cannot satisfy this application's native password-plus-TOTP requirement. Do not rely on the legacy `MFA_REQUIRED_FOR_ADMINS` setting to enforce Cognito MFA.
+
+**Rollout warning:** The staff-session check applies in Cognito mode even when self-service enrollment is disabled. Staff without verified password-plus-TOTP `amr` claims are blocked from staff tools; confirm managed-login and app-client configuration and test a Developer sign-in before deployment. See [Cognito authentication levels and methods](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-step-up-authentication.html). This application does not change the user pool's MFA configuration.
 
 ---
 
