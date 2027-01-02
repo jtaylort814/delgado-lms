@@ -367,14 +367,14 @@ test("creates, validates, edits, and persists driver information", async ({ page
   const existingDriverRow = page.getByRole("row", { name: /Avery Morgan/ });
   await expect(existingDriverRow.locator("a[href^='mailto:']")).toHaveCount(0);
   await expect(existingDriverRow.locator("a[href^='tel:']")).toHaveCount(0);
-  await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
+  await page.locator("#main").getByRole("button", { name: "Add driver" }).click();
   await page.evaluate(() => {
     document.addEventListener("submit", () => {
       window.__driverSubmitTriggered = true;
     }, { once: true });
   });
-  await page.getByLabel("Fictional name").fill("Morgan Test Driver");
-  await page.getByLabel("Driver ID").fill("DRV-999");
+  await page.getByLabel("Full name").fill("Morgan Test Driver");
+  await page.getByLabel("Employee ID").fill("DRV-999");
   await page.getByLabel("Truck/Unit number").fill("00124");
   await page.getByLabel("Email address").fill("invalid-email");
   await page.getByLabel("Phone number").fill("5555550100");
@@ -413,7 +413,7 @@ test("creates, validates, edits, and persists driver information", async ({ page
   await page.getByRole("row", { name: /Morgan Test Driver/ }).getByRole("button", { name: /^Edit / }).click();
   await expect(page.getByLabel("Truck/Unit number")).toHaveValue("00124");
   await expect(page.locator("#driver-form").locator('a[href="mailto:morgan@example.com"]')).toBeVisible();
-  await page.getByLabel("Fictional name").fill("Morgan Updated");
+  await page.getByLabel("Full name").fill("Morgan Updated");
   await page.getByLabel("Truck/Unit number").fill("00400");
   await page.getByLabel("Email address").fill("updated@example.com");
   await page.getByRole("button", { name: "Save Changes" }).click();
@@ -580,13 +580,13 @@ test("drivers table keeps each driver on one compact row across desktop, tablet,
   await page.evaluate(() => localStorage.clear());
   await page.reload();
   await clickNavigation(page, "Drivers");
-  await page.locator("#main").getByRole("button", { name: "Add demo driver" }).click();
-  await page.getByLabel("Fictional name").fill("Alexandria Longname-Castellanos");
-  await page.getByLabel("Driver ID").fill("DRV-LAYOUT");
+  await page.locator("#main").getByRole("button", { name: "Add driver" }).click();
+  await page.getByLabel("Full name").fill("Alexandria Longname-Castellanos");
+  await page.getByLabel("Employee ID").fill("DRV-LAYOUT");
   await page.getByLabel("Truck/Unit number").fill("00901");
   await page.getByLabel("Email address").fill("alexandria.castellanos@delgado-logistics.example");
   await page.getByLabel("Phone number").fill("5555550177");
-  await page.getByRole("button", { name: "Add driver" }).click();
+  await page.locator("#driver-form").getByRole("button", { name: "Add driver" }).click();
   await expect(page.getByRole("row", { name: /Alexandria Longname-Castellanos/ })).toBeVisible();
 
   for (const [width, height] of [[1366, 900], [768, 1024], [375, 812]]) {

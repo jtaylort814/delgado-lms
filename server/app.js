@@ -365,8 +365,23 @@ async function queueNotification(db, user, input) {
   }
 }
 
+// Employee IDs are unique across active and retired driver records (retired records keep training history).
+async function assertDriverEmployeeIdAvailable(db, employeeId, excludeDriverId = null) {
+  const existing = await db.query(
+    "SELECT id, deleted_at FROM drivers WHERE upper(employee_id)=upper($1) AND ($2::text IS NULL OR id<>$2) LIMIT 1",
+    [employeeId, excludeDriverId]
+  );
+  const match = existing.rows[0];
+  if (!match) return;
+  const message = match.deleted_at
+    ? `Employee ID ${employeeId} belongs to a retired driver record that is kept for training history. Choose a different employee ID.`
+    : `A driver with employee ID ${employeeId} already exists.`;
+  throw Object.assign(new Error(message), { status: 409 });
+}
+
 async function createDriverRecord(db, input, user = null) {
   const driver = validateDriver(input);
+  await assertDriverEmployeeIdAvailable(db, driver.employeeId);
   const id = randomUUID();
   const result = await db.query(
     `INSERT INTO drivers (id, employee_id, name, truck_number, email, phone, status)
@@ -383,6 +398,7 @@ async function updateDriverRecord(db, driverId, input, user = null) {
   if (!existing.rows[0]) throw Object.assign(new Error("Driver not found."), { status: 404 });
   const previous = mapDriver(existing.rows[0]);
   const driver = validateDriver({ ...existing.rows[0], employeeId: existing.rows[0].employee_id, truckNumber: existing.rows[0].truck_number, ...input });
+  if (driver.employeeId !== existing.rows[0].employee_id) await assertDriverEmployeeIdAvailable(db, driver.employeeId, driverId);
   const result = await db.query(
     `UPDATE drivers
      SET employee_id=$2, name=$3, truck_number=$4, email=$5, phone=$6, status=$7, updated_at=now()
