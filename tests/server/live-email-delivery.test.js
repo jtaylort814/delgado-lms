@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   canRetryTraining, deadlineForDate, reminderDates, retryTrainingEmail,
-  queueAssignmentEmail, sendTrainingEmail
+  queueAssignmentEmail, renderTestEmail, sampleDate, sendTrainingEmail,
+  SAMPLE_RECIPIENT_NAME, TEST_EMAIL_DISCLAIMER, TEST_EMAIL_SUBJECT_PREFIX
 } from "../../server/training-notifications.js";
 
 // A deliberately narrow fake database exercises the email state machine without
@@ -103,6 +104,38 @@ test("driver and office assignments render the correct recipient and template", 
   assert.equal(e.subject, "Assigned: Securement");
   office.assignment.employment_status = "Inactive";
   assert.equal(await queueAssignmentEmail(office, { type: "assignment", assignmentId: "a1" }, { live: true, deliver: send }), null);
+});
+
+test("manual test emails are clearly marked and use fictional sample data in MM/DD/YYYY format", () => {
+  const now = new Date("2027-01-02T15:00:00Z");
+  const template = { subject: "{{companyName}}: {{courseName}} assigned", body: "Hello {{driverName}}, assigned {{assignmentDate}}, due {{dueDate}}." };
+  const rendered = renderTestEmail(template, { now, live: false });
+  assert.equal(rendered.subject, "[TEST EMAIL] Delgado Logistics: Driver Safety Orientation assigned");
+  assert.ok(rendered.body.startsWith(`${TEST_EMAIL_DISCLAIMER}\n\n`), "disclaimer opens the body");
+  assert.match(rendered.body, /Hello Jason Taylor \(Test\), assigned 01\/02\/2027, due 01\/31\/2027\./);
+  assert.doesNotMatch(rendered.body, /Morgan Test Driver|2027-01-/);
+  assert.equal(SAMPLE_RECIPIENT_NAME, "Jason Taylor (Test)");
+  assert.equal(sampleDate("2027-01-31"), "01/31/2027");
+  assert.equal(sampleDate(now), "01/02/2027");
+
+  // The prefix is applied exactly once, and the default (no template) text differs by delivery mode.
+  const prefixed = renderTestEmail({ subject: "[TEST EMAIL] Already marked", body: "x" }, { now, live: false });
+  assert.equal(prefixed.subject, "[TEST EMAIL] Already marked");
+  const simulated = renderTestEmail(null, { now, live: false });
+  const live = renderTestEmail(null, { now, live: true });
+  assert.equal(simulated.subject, `${TEST_EMAIL_SUBJECT_PREFIX} Delgado Logistics: Test email`);
+  assert.match(simulated.body, /simulated test email/);
+  assert.match(live.body, /live test email/);
+  assert.ok(live.body.startsWith(TEST_EMAIL_DISCLAIMER));
+});
+
+test("production assignment notifications are not altered by the test-email markers", async () => {
+  const base = { id: "a1", course_name: "Securement", due_date: "2027-01-31", created_at: "2027-01-17", test_id: "t1" };
+  const db = new MailDatabase({ ...base, driver_id: "d1", driver_name: "Driver Tester", driver_status: "Active", driver_email: "driver@example.test" });
+  const row = await queueAssignmentEmail(db, { type: "assignment", assignmentId: "a1" }, { live: true, deliver: async () => "id" });
+  assert.equal(row.subject, "Assigned: Securement");
+  assert.equal(row.body, "Hello Driver Tester. Due 2027-01-31.");
+  assert.doesNotMatch(row.subject + row.body, /TEST EMAIL|Jason Taylor/);
 });
 
 test("training deadlines use local Central time in winter and summer; reminders are before or after the deadline as labeled", () => {

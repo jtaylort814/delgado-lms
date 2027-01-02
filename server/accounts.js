@@ -160,8 +160,8 @@ export function previewEmailTemplate(template, baseUrl = "https://delgado-logist
 
 function sampleValues(baseUrl, extra) {
   return {
-    "{{recipientName}}": "Morgan Test Driver",
-    "{{recipientEmail}}": "morgan.driver@example.com",
+    "{{recipientName}}": "Jason Taylor (Test)",
+    "{{recipientEmail}}": "jason.taylor.test@example.com",
     "{{companyName}}": "Delgado Logistics",
     "{{lmsLoginLink}}": baseUrl,
     ...extra

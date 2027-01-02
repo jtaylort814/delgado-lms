@@ -131,7 +131,7 @@ import {
 import { cognitoProvisioningEnabled, productionCognitoProvider } from "./cognito-accounts.js";
 import { COGNITO_SELF_SCOPE, isFreshAuthentication, mfaEnabled, productionSelfMfaProvider } from "./cognito-mfa.js";
 import { authenticatorQr } from "./mfa-qr.js";
-import { canRetryTraining, queueAssignmentEmail, rescheduleTemplateReminders, retryTrainingEmail, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
+import { canRetryTraining, queueAssignmentEmail, renderTestEmail, rescheduleTemplateReminders, retryTrainingEmail, sampleTemplateValues, scheduleReminders, sendTrainingEmail } from "./training-notifications.js";
 
 // Bump when routes change so a stale backend process is easy to spot from /api/health.
 export const API_VERSION = "2026-12-29.1";
@@ -1555,15 +1555,11 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
     const result = await db.query("SELECT * FROM notification_templates WHERE id=$1", [req.params.templateId]);
     if (!result.rows[0]) throw Object.assign(new Error("Template not found."), { status: 404 });
     const template = result.rows[0];
-    const values = {
-      "{{driverName}}": req.body?.driverName || "Morgan Test Driver",
-      "{{courseName}}": req.body?.courseName || "Hours of Service Essentials",
-      "{{assignmentDate}}": req.body?.assignmentDate || new Date().toISOString().slice(0, 10),
-      "{{dueDate}}": req.body?.dueDate || "2027-01-31",
-      "{{companyName}}": "Delgado Logistics",
-      "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms",
-      "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
-    };
+    const overrides = Object.fromEntries([
+      ["{{driverName}}", req.body?.driverName], ["{{courseName}}", req.body?.courseName],
+      ["{{assignmentDate}}", req.body?.assignmentDate], ["{{dueDate}}", req.body?.dueDate]
+    ].filter(([, value]) => value));
+    const values = sampleTemplateValues({ overrides });
     res.json({ preview: interpolateNotificationTemplate(template.subject, template.body, values), placeholders: Object.keys(values) });
   }));
 
@@ -1575,17 +1571,8 @@ export function createApp({ db, objectStore, staticPath = config.staticPath, ses
       ? await db.query("SELECT * FROM notification_templates WHERE id=$1", [templateId])
       : null;
     const template = templateResult?.rows[0];
-    const subject = template?.subject || "Delgado Logistics: Test email";
-    const body = template?.body || (emailDeliveryConfigured() ? "This is a live test email from Delgado Logistics LMS." : "This is a simulated test email from Delgado Logistics LMS.");
-    const rendered = interpolateNotificationTemplate(subject, body, {
-      "{{driverName}}": "Morgan Test Driver",
-      "{{courseName}}": "Driver Safety Orientation",
-      "{{assignmentDate}}": new Date().toISOString().slice(0, 10),
-      "{{dueDate}}": "2027-01-31",
-      "{{companyName}}": "Delgado Logistics",
-      "{{lmsLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms",
-      "{{lmsLoginLink}}": process.env.PUBLIC_LMS_URL || "https://delgado-logistics.example/lms"
-    });
+    // Test emails only write a "test" outbox row; they never touch drivers, assignments, or history.
+    const rendered = renderTestEmail(template, { live: emailDeliveryConfigured() });
     const notification = await sendTrainingEmail(db, { type: "test", recipient, ...rendered });
     await recordAudit(db, req.user, "Test email", recipient, null, {
       templateId: templateId || null, deliveryMode: notification.delivery_status
